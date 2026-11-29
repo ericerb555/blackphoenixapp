@@ -1228,3 +1228,55 @@ that is the missing piece rather than the UI.
 
 **Why the two differ.** The calendar had a real ledger one prop away. The
 portal builder has no store at all, so there was nothing to point it at.
+
+---
+
+## The crowding check disagrees with itself between run modes (2026-11-29)
+
+Eric: "when i am on mobile devices the buttoms in the pipeline are not easy to
+use ... can we please make sure everything in the mobile version are not
+crowded and or to close together. what the baest why for you to caught these
+problems?"
+
+`measure()` in `scripts/smoke-entry.tsx` now reports pairs of controls less
+than 8px apart, which is the question none of the existing checks asked: bleed,
+tiny fields, small targets and overlap each look at ONE control, and two
+well-sized buttons two pixels apart pass all four.
+
+It works. The full sweep reports **623 pairs across 132 of 372 pages**, and the
+pattern is exactly what you would expect — `gap-1` (4px) and `gap-1.5` (6px)
+button rows.
+
+**WHAT IS NOT YET TRUSTWORTHY, AND MUST BE SETTLED BEFORE ANYBODY WORKS THE
+LIST.**
+
+1. **The 1.0px pairs look wrong.** `master-schedule` reports "Publish &
+   Notify" 1px from "Search employees…". In the markup those sit in two
+   separate `p-4` blocks either side of a `border-b` — about 33px apart. Same
+   shape of finding on `siding-takeoff`, `unified-calendar` and the four
+   dashboards.
+
+2. **The same page measures differently alone.** Run in the stacked batch of
+   fifteen, `master-schedule` reports 29 crowded pairs and 29 small targets.
+   Run with `--only master-schedule --batch 1`, it reports ZERO of both — and
+   zero controls under 40px, which a page with that many buttons cannot
+   honestly have. So one of the two runs is not rendering the page it claims
+   to be.
+
+3. **The pipeline — the page that prompted all this — measures clean in both
+   modes.** It reports no crowding, no small targets, nothing. Its toolbar is
+   data-driven, so in a harness with no pipeline items the controls Eric is
+   complaining about never exist. The crowding there was found by reading the
+   source (`gap-1` on the source filter and the sort switch) and fixed there.
+
+**Why that matters more than the count.** A sweep that renders pages empty can
+only check the chrome. Every screen in this app whose controls appear once
+there is data — the pipeline, the schedule, the invoice list — is invisible to
+it, and those are the screens with the dense rows.
+
+**What would settle it:** mount one page per document for the mobile sweep
+(the covered-check comment already says fixed-position overlap needs this, so
+it is the same fix twice), and seed the harness with a handful of fixture rows
+so data-driven screens render their real toolbars. Until then the crowding
+numbers are a lead, not an inventory, and the 44px floor still needs a real
+device because it sits behind `@media (pointer: coarse)`.

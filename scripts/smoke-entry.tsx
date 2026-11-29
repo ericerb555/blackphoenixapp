@@ -99,6 +99,39 @@ interface MobileFindings {
   covered: number;
   /** The control, and what is sitting on it. */
   coveredWorst?: string;
+  /**
+   * Pairs of controls close enough that a thumb cannot choose between them.
+   *
+   * THE CHECK THAT WAS MISSING, AGAIN. Eric, 2026-11-29: "when i am on mobile
+   * devices the buttoms in the pipeline are not easy to use ... make sure
+   * everything in the mobile version are not crowded and or to close
+   * together."
+   *
+   * The sweep said the pipeline was clean, and it was — of everything it
+   * knew how to ask. Nothing bled, nothing was covered, no field zoomed, no
+   * box was under 40px. Two perfectly sized buttons two pixels apart pass
+   * every one of those and are still miserable to tap, because the finger
+   * lands on a ~45px contact patch and the gap decides which control it
+   * hits.
+   *
+   * 8px is the floor, which is Material's 8dp and the loosest of the common
+   * recommendations — chosen so a hit means "nobody could reasonably call
+   * this spaced out" rather than "this is tighter than I would have drawn
+   * it". A 0px gap is reported separately below.
+   */
+  crowded: number;
+  /** The tightest pair, named with the gap, so it is actionable without a rerun. */
+  crowdedWorst?: string;
+  /**
+   * Controls sharing an edge exactly.
+   *
+   * Counted apart from `crowded` because flush is often deliberate — a
+   * segmented control, a number stepper, cells in a table — and a rule that
+   * cannot tell those from two buttons jammed together would cry wolf on
+   * every well-built toolbar in the app. Reported as a number to look at,
+   * not as a defect.
+   */
+  flush: number;
 }
 
 /**
@@ -376,9 +409,90 @@ function measure(root: HTMLElement): MobileFindings {
     }
   }
 
+  /**
+   * HOW CLOSE TWO CONTROLS ARE TO EACH OTHER.
+   *
+   * Only pairs that actually sit side by side are compared: boxes that
+   * overlap on one axis, measured on the other. Two buttons in different
+   * columns of the page are not neighbours however near their corners come,
+   * and a diagonal gap is not what a thumb runs into.
+   *
+   * Nesting is skipped — a button inside a link is one control with two
+   * elements, and its "gap" is an artifact of the markup. So are hidden
+   * controls, which have no box to miss.
+   *
+   * The loop is bounded by sorting on `top` and stopping once the second
+   * element starts below the first one's bottom plus the floor: beyond that
+   * nothing can be within 8px vertically, and nothing further down the page
+   * can be either. That turns a quadratic scan over a few hundred controls
+   * into a short one, which matters because this runs for 376 pages.
+   */
+  let crowded = 0;
+  let flush = 0;
+  let crowdedWorst: string | undefined;
+  let tightest = Infinity;
+  const FLOOR = 8;
+
+  const targets = Array.from(root.querySelectorAll<HTMLElement>(CONTROLS))
+    .map((el) => ({ el, r: el.getBoundingClientRect() }))
+    .filter(({ r }) => r.width >= 4 && r.height >= 4)
+    .sort((a, b) => a.r.top - b.r.top);
+
+  const describe = (el: HTMLElement) => {
+    const name = (el as HTMLInputElement).placeholder
+      || el.getAttribute('aria-label')
+      || (el.textContent || '').trim().slice(0, 20)
+      || el.getAttribute('name') || '';
+    return `${el.tagName.toLowerCase()}${name ? ` "${name}"` : ''}`;
+  };
+
+  for (let i = 0; i < targets.length; i++) {
+    const a = targets[i];
+    for (let j = i + 1; j < targets.length; j++) {
+      const b = targets[j];
+      if (b.r.top > a.r.bottom + FLOOR) break;
+      if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+
+      const overlapsVertically = a.r.top < b.r.bottom && b.r.top < a.r.bottom;
+      const overlapsHorizontally = a.r.left < b.r.right && b.r.left < a.r.right;
+
+      let gap: number | null = null;
+      if (overlapsVertically && !overlapsHorizontally) {
+        gap = b.r.left >= a.r.right ? b.r.left - a.r.right : a.r.left - b.r.right;
+      } else if (overlapsHorizontally && !overlapsVertically) {
+        gap = b.r.top >= a.r.bottom ? b.r.top - a.r.bottom : a.r.top - b.r.bottom;
+      }
+      if (gap === null || gap < 0) continue;
+
+      if (gap < 0.5) { flush++; continue; }
+      if (gap >= FLOOR) continue;
+
+      crowded++;
+      if (gap < tightest) {
+        tightest = gap;
+        /*
+         * BOTH BOXES, not just the first one's corner.
+         *
+         * The first run of this check reported "Publish & Notify" 1px from a
+         * search field that is plainly 33px below it in the markup — two
+         * `p-4` blocks either side of a border. Without the second rect there
+         * was no way to tell a real 1px gap from a measurement that had
+         * picked the wrong neighbour, and a list of 623 findings is worth
+         * nothing if its examples cannot be checked.
+         */
+        crowdedWorst = `${describe(a.el)} ${Math.round(a.r.left)},${Math.round(a.r.top)}`
+          + ` ${Math.round(a.r.width)}x${Math.round(a.r.height)}`
+          + ` and ${describe(b.el)} ${Math.round(b.r.left)},${Math.round(b.r.top)}`
+          + ` ${Math.round(b.r.width)}x${Math.round(b.r.height)}`
+          + ` are ${gap.toFixed(1)}px apart`;
+      }
+    }
+  }
+
   return {
     widest: Math.round(widest), bleed, bleedWorst,
     tinyFields, tinyFieldWorst, smallTargets, covered, coveredWorst,
+    crowded, crowdedWorst, flush,
   };
 }
 

@@ -828,6 +828,39 @@ if (MOBILE) {
   console.log(`\n  ${targets} control(s) under 40px — NOT a finding: the 44px floor is`);
   console.log('  behind @media (pointer: coarse), which a desktop browser never matches.');
   console.log('  Confirming that rule needs a real device.');
+
+  /*
+   * CROWDING, which is a finding — unlike the count above it.
+   *
+   * Eric, 2026-11-29: "the buttoms in the pipeline are not easy to use ...
+   * make sure everything in the mobile version are not crowded and or to
+   * close together." The sweep had called those pages clean, because every
+   * check it had asked about one control at a time. Two well-sized buttons
+   * two pixels apart are a pair problem and passed all of them.
+   *
+   * This one IS trustworthy in a desktop browser: it measures the distance
+   * between two boxes, and that distance does not depend on `pointer:
+   * coarse` the way the 44px floor does.
+   */
+  console.log('');
+  const tight = seen.filter((r) => r.mobile?.crowded > 0)
+    .sort((a, b) => b.mobile.crowded - a.mobile.crowded);
+  if (!tight.length) {
+    console.log('  no two controls are closer than 8px — nothing crowded.');
+  } else {
+    const pairs = tight.reduce((n, r) => n + r.mobile.crowded, 0);
+    console.log(`  ${pairs} pair(s) of controls under 8px apart, on ${tight.length} page(s) —`);
+    console.log('  a thumb lands on about 45px and the gap decides which one it hits:');
+    for (const r of tight.slice(0, 20)) {
+      console.log(`    ${r.name.padEnd(34)} ${String(r.mobile.crowded).padStart(3)}  ${r.mobile.crowdedWorst || ''}`);
+    }
+    if (tight.length > 20) console.log(`    …and ${tight.length - 20} more, all in last-run.json`);
+  }
+  const flush = seen.reduce((n, r) => n + (r.mobile?.flush || 0), 0);
+  if (flush) {
+    console.log(`\n  ${flush} pair(s) share an edge exactly — usually deliberate (a segmented`);
+    console.log('  control, a stepper, table cells), so counted and not ranked.');
+  }
 }
 
 writeFileSync(join(tmp, 'last-run.json'), JSON.stringify(all, null, 2));

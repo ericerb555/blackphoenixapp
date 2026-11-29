@@ -1587,7 +1587,18 @@ export default function UnifiedProjectPipeline() {
             </div>
 
             {/* Source filter */}
-            <div className="flex items-center gap-1 bg-black/60 border border-gray-700 rounded-lg p-1">
+            {/*
+              gap-2 ON A PHONE, gap-1 once there is a mouse.
+
+              Eric, 2026-11-29: "the buttoms in the pipeline are not easy to
+              use ... not crowded and or to close together."
+
+              Four filters 4px apart is fine for a cursor, which lands where
+              it is pointed, and poor for a thumb, whose contact patch is
+              about 45px across — at 4px the gap, not the aim, decides which
+              one is hit. 8px is the floor the mobile sweep now enforces.
+            */}
+            <div className="flex items-center gap-2 sm:gap-1 bg-black/60 border border-gray-700 rounded-lg p-1.5 sm:p-1">
               {([
                 { key: 'all', label: 'All Sources', Icon: Filter },
                 { key: 'camera', label: 'Camera', Icon: Camera },
@@ -1604,7 +1615,7 @@ export default function UnifiedProjectPipeline() {
                   <button
                     key={key}
                     onClick={() => setFilterSource(key)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition ${
+                    className={`flex items-center gap-1.5 px-3 py-2.5 sm:py-1.5 rounded-md text-xs font-bold transition ${
                       active ? 'bg-[#ea580c] text-white' : 'text-gray-400 hover:text-white hover:bg-white/5'
                     }`}
                     title={label}
@@ -1901,14 +1912,21 @@ export default function UnifiedProjectPipeline() {
               <span className="text-xs tabular-nums text-gray-500">
                 ${getTotalValue(filteredItems).toLocaleString()}
               </span>
-              <div className="ml-auto flex items-center gap-1">
+              {/*
+                The sort switch was the tightest thing on the screen: three
+                buttons 4px apart, each 11px text in px-2 py-1 — about 22px
+                tall. Spaced and given a real height on a phone; the desktop
+                proportions are kept behind `sm:`, where a cursor makes them
+                fine.
+              */}
+              <div className="ml-auto flex items-center gap-2 sm:gap-1">
                 <span className="mr-1 text-[10px] uppercase tracking-wider text-gray-600">Sort</span>
                 {(['age', 'value', 'customer'] as const).map((key) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => setSortBy(key)}
-                    className={`rounded-md px-2 py-1 text-[11px] font-semibold capitalize transition ${
+                    className={`rounded-md px-3 py-2 text-xs sm:px-2 sm:py-1 sm:text-[11px] font-semibold capitalize transition ${
                       sortBy === key ? 'bg-white/15 text-white' : 'text-gray-500 hover:text-gray-300'
                     }`}
                   >
