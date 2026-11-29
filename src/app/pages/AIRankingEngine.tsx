@@ -516,7 +516,7 @@ export default function AIRankingEngine({ embedded = false }: { embedded?: boole
       )}
 
       {/* Tab Bar */}
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
+      <div className="flex gap-2 sm:gap-1.5 overflow-x-auto pb-1">
         {TABS.map(t => (
           <button key={t.id} onClick={() => setTab(t.id)}
             className={`flex flex-col items-start px-4 py-2.5 rounded-xl whitespace-nowrap text-xs font-semibold transition flex-shrink-0 ${

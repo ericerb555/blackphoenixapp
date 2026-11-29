@@ -697,7 +697,7 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
           ))}
         </div>
 
-        <div className="flex gap-1 p-1 rounded-xl" style={{ background: '#111', border: '1px solid rgba(255,255,255,0.07)' }}>
+        <div className="flex gap-2 sm:gap-1 p-1.5 sm:p-1 rounded-xl" style={{ background: '#111', border: '1px solid rgba(255,255,255,0.07)' }}>
           {(['employees', 'payroll', 'time off'] as const).map(t => (
             <button key={t} onClick={() => setTab(t)} className="flex-1 py-2 rounded-lg text-sm font-bold capitalize transition"
               style={tab === t ? { background: '#ea580c', color: 'white' } : { color: '#6b7280' }}>

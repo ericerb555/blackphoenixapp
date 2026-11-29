@@ -265,7 +265,7 @@ function ServicesTab({
   return (
     <div className="space-y-4">
       {/* Entity selector */}
-      <div className="flex gap-1.5 flex-wrap">
+      <div className="flex gap-2 sm:gap-1.5 flex-wrap">
         {config.entityTypes.map(e => (
           <button
             key={e.id}
