@@ -2298,6 +2298,94 @@ export function QuoteToContractEditor({
    * be worse than no preview.
    */
   const [previewing, setPreviewing] = useState(false);
+  const [sendingLink, setSendingLink] = useState(false);
+
+  /**
+   * SEND THE LINK — the quote, its deposit button and its payment schedule.
+   *
+   * Eric, 2026-11-29: "i see it in the quote editor but i dont see where i can
+   * send the deposit request."
+   *
+   * Because there was nowhere. This editor had three controls that all sound
+   * like the answer and none of which is:
+   *
+   *   Email customer     emails the PDF. A document, with no way to pay.
+   *   View as customer   opens the page in a tab and emails nobody.
+   *   Send to Customer   records `status: sent`. Sends nothing at all.
+   *
+   * The only button on the platform that emailed the signing-and-deposit link
+   * was "Send Quote" on the pipeline card — so a quote reached through the
+   * editor could not be sent to the person it was for, and a quote with no
+   * pipeline card could not be sent at all.
+   *
+   * `generate-link` is the route that owns it: it mints the share token,
+   * builds the email with the total and the deposit, and sends it. This asks
+   * for that and then records the quote as sent.
+   *
+   * THE EMAIL FIRST, THE RECORD SECOND — the order `markQuoteSent` already
+   * argues for. Marking first means a failed email leaves a quote recorded as
+   * sent that the customer never got, and Eric waiting on a reply to
+   * something that never arrived. This way the worst case is visible: they
+   * have it and the record lags.
+   *
+   * AND IT REPORTS WHAT THE MAIL ACTUALLY DID. `emailed` carries the address
+   * or the reason, because "probably sent" is useless here — the customer is
+   * waiting and the only other copy of that token is a clipboard.
+   */
+  const handleSendQuoteLink = async () => {
+    const quoteId = (currentQuote as any)?.id || workRequest.quote?.id;
+    if (!quoteId) { toast.error('Save the quote before sending it.'); return; }
+
+    const to = String(workRequest.customerEmail || '').trim();
+    if (!/^\S+@\S+\.\S+$/.test(to)) {
+      /* The commonest cause by far, and worth naming precisely: a quote
+         drafted from a work request carried no customer email at all until
+         2026-11-21. */
+      toast.error('This quote has no customer email on it.', {
+        description: 'Add one in the customer details above, then send.',
+      });
+      return;
+    }
+
+    setSendingLink(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/quotes/generate-link`, {
+        method: 'POST',
+        headers: await quoteAuthHeaders(true),
+        body: JSON.stringify({ quoteId, email: to }),
+      });
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.link) {
+        toast.error(data?.error || `Could not send the quote link (HTTP ${res.status}).`);
+        return;
+      }
+
+      if (data.emailed?.sent) {
+        toast.success(`Quote sent to ${data.emailed.to}.`, {
+          description: 'They can approve it and pay the deposit from the link. Paying accepts the quote.',
+        });
+      } else {
+        /*
+         * The link exists and the email did not go. Said plainly rather than
+         * reported as a success, and copied to the clipboard so the send can
+         * still happen by hand — which is what everyone was doing before this
+         * route learned to send.
+         */
+        navigator.clipboard?.writeText(data.link).catch(() => {});
+        toast.error(data.emailed?.error || 'The link was created but the email did not send.', {
+          description: 'Link copied to your clipboard — you can send it yourself.',
+        });
+      }
+
+      /* Records `status: sent`, `sentAt` and `sentBy`. May raise the unpriced
+         dialog, which is Eric's decision to make and not this function's. */
+      await markQuoteSent();
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not send the quote link just now.');
+    } finally {
+      setSendingLink(false);
+    }
+  };
 
   const handlePreviewAsCustomer = async () => {
     const quoteId = workRequest.quote?.id;
@@ -4116,6 +4204,28 @@ export function QuoteToContractEditor({
               >
                 <Mail className="h-4 w-4" />
                 Email customer
+              </button>
+            )}
+            {/*
+              THE ONE THAT ACTUALLY SENDS THE DEPOSIT REQUEST.
+
+              Deliberately first in this row and deliberately the only filled
+              button of the three, because "Email customer" (a PDF) and "View
+              as customer" (a tab) both read like the answer and neither sends
+              the link the customer pays from. Eric looked for this and could
+              not find it, which is the whole reason it exists.
+            */}
+            {(workRequest.quote?.id || (currentQuote as any)?.id) && (
+              <button
+                onClick={handleSendQuoteLink}
+                disabled={sendingLink}
+                title="Emails the customer their quote with a link to approve it and pay the deposit. Paying the deposit accepts the quote."
+                className="flex min-h-11 items-center gap-2 rounded-lg bg-[#ea580c] px-4 py-2 text-sm font-bold text-white transition-all hover:bg-[#f97316] disabled:opacity-50"
+              >
+                {sendingLink
+                  ? <Loader2 className="h-4 w-4 animate-spin" />
+                  : <Send className="h-4 w-4" />}
+                {sendingLink ? 'Sending…' : 'Send quote & deposit request'}
               </button>
             )}
             {workRequest.quote?.id && (

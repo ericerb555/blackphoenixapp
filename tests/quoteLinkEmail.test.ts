@@ -120,3 +120,39 @@ test('and the route sends unless a caller opts out', () => {
   assert.match(server, /if \(body\.notify === false\)/);
   assert.match(server, /Not sent: the caller asked for the link only\./);
 });
+
+test('THE QUOTE EDITOR CAN SEND IT — there was no such control', () => {
+  /*
+   * Eric, 2026-11-29: "i see it in the quote editor but i dont see where i can
+   * send the deposit request."
+   *
+   * Because there was nowhere. The editor had three controls that each sound
+   * like the answer: "Email customer" sends the PDF, "View as customer" opens
+   * a tab and emails nobody, "Send to Customer" records `status: sent` and
+   * sends nothing. The only button on the platform that emailed the
+   * signing-and-deposit link lived on the pipeline card — so a quote with no
+   * pipeline card could not be sent at all, which is exactly the state the
+   * demo quote was in.
+   */
+  const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8');
+  const call = editor.slice(editor.indexOf('const handleSendQuoteLink'));
+  const body = call.slice(0, call.indexOf('\n  };'));
+
+  assert.match(body, /quotes\/generate-link/, 'it asks the route that actually sends');
+  assert.ok(!/notify: false/.test(body), 'and does NOT opt out of the email');
+  assert.match(body, /markQuoteSent\(\)/, 'then records the quote as sent');
+
+  // The email must succeed before the record is marked: a quote recorded as
+  // sent that the customer never got leaves Eric waiting on a reply to
+  // something that never arrived.
+  assert.ok(
+    body.indexOf('generate-link') < body.indexOf('markQuoteSent()'),
+    'the email goes first, the record second',
+  );
+
+  // A failure is reported as one, with the link kept recoverable.
+  assert.match(body, /clipboard/, 'a failed send leaves the link in hand');
+
+  // And the button is wired to it.
+  assert.match(editor, /onClick=\{handleSendQuoteLink\}/);
+});
