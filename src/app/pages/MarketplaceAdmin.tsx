@@ -1201,7 +1201,11 @@ export default function MarketplaceAdmin() {
                 </div>
 
                 {/* Actions */}
-                <div className="flex items-center gap-1 flex-shrink-0">
+                {/* The worst row in the app by the crowding check: 126 pairs
+                    of icon buttons 4px apart on one screen. Icon-only controls
+                    are the ones that need the space most — there is no label to
+                    aim at, only a 16px glyph. */}
+                <div className="flex items-center gap-2 sm:gap-1 flex-shrink-0">
                   <button onClick={() => toggleVisible(p.id)}
                     title={p.visible ? 'Hide from store' : 'Show in store'}
                     className={`p-2 rounded-lg transition ${p.visible ? 'text-green-400 hover:bg-green-500/10' : 'text-gray-500 hover:text-gray-300 hover:bg-[#2A2A2A]'}`}>
@@ -1263,14 +1267,14 @@ export default function MarketplaceAdmin() {
                   ) : (
                     <span className="text-xs text-amber-400/90">No file attached</span>
                   )}
-                  <div className="flex gap-1">
+                  <div className="flex gap-2 sm:gap-1">
                     <button onClick={() => toggleVisible(p.id)}
-                      className={`p-1.5 rounded-lg transition ${p.visible ? 'text-green-400' : 'text-gray-500'}`}>
+                      className={`p-2.5 sm:p-1.5 rounded-lg transition ${p.visible ? 'text-green-400' : 'text-gray-500'}`}>
                       {p.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                     </button>
                     <CreateContentMenu product={adminToUnified(p)} compact />
                     <button onClick={() => setEditing(p)}
-                      className="p-1.5 rounded-lg text-gray-400 hover:text-orange-400 transition">
+                      className="p-2.5 sm:p-1.5 rounded-lg text-gray-400 hover:text-orange-400 transition">
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
                     <button onClick={() => handleDelete(p.id)}

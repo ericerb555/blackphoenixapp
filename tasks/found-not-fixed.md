@@ -1280,3 +1280,47 @@ it is the same fix twice), and seed the harness with a handful of fixture rows
 so data-driven screens render their real toolbars. Until then the crowding
 numbers are a lead, not an inventory, and the 44px floor still needs a real
 device because it sits behind `@media (pointer: coarse)`.
+
+---
+
+## The fixture layer gets some screens to render and not others (2026-11-29)
+
+Step two of the mobile plan: the audit found 119 of 383 pages rendering fewer
+than four controls, so a third of the app was being measured as an empty shell
+and scored as a pass.
+
+`scripts/smokeFixtures.ts` now answers every GET with one envelope carrying
+every collection key the app reads, and patches `supabase.auth.getSession` on
+the shared client so a loader does not return at its first line. Under
+`--mobile` only: the commit-time smoke test asks "does this page throw", and a
+page that throws while handling a real fetch failure SHOULD throw there.
+
+**It works where the screen cooperates.** `master-schedule` went from 0
+controls to 42, and the crowding check immediately found 8 real pairs on it
+that nothing could have seen before.
+
+**Three screens still render nothing**, and they are the ones Eric asked
+about: `unified-project-pipeline`, `invoices`, `work-request-hub`. All three
+report `status: ok` and zero controls, so they are mounting and then drawing
+either a spinner or an empty state. The pipeline's spinner had a real cause
+and that is fixed (see below); the other two have not been traced.
+
+**What it would take.** Per-screen work rather than a cleverer generic
+envelope: each of these reads a specific shape, and the fixture has to match
+it or the screen treats the answer as nothing. The honest version is a small
+fixture per data-driven page, declared beside the page's own loader so the two
+cannot drift.
+
+**Until then, read the control count before the defect counts.** A page
+reporting zero of everything is a page the harness never saw. That line is now
+printed first in the report for exactly this reason.
+
+### The real bug it turned up
+
+`UnifiedProjectPipeline`'s loader ended with `setIsLoading(false)` on the happy
+path and had no `finally`. Anything that threw between the fetch and the last
+line — a mapper meeting an unexpected record, a parse, a merge — left the
+spinner up permanently, with no error shown and no retry. "The pipeline never
+loads" is one exception away at any time. Now in a `finally`, with the error
+logged: an empty board with its filters and its refresh button is more use than
+a spinner over data that had already arrived.

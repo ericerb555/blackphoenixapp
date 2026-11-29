@@ -36,6 +36,8 @@ import { Component, Suspense, useEffect, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { pageMap } from '../src/app/routes';
 import { modalMap } from './smokeModals';
+import { installFixtureFetch, installFixtureSession } from './smokeFixtures';
+import { supabase as smokeSupabase } from '../src/app/lib/supabase';
 import { AuthProvider } from '../src/app/contexts/AuthContext';
 import { CompanyContextProvider } from '../src/app/contexts/CompanyContext';
 import { ActiveCompanyProvider } from '../src/app/contexts/ActiveCompanyContext';
@@ -591,6 +593,24 @@ const verdicts = new Map<string, Result>();
 const REPORT_TO = params.get('report') || '';
 /** Set by `npm run smoke -- --mobile`; turns on the phone-width measurements. */
 const MOBILE = params.get('mobile') === '1';
+
+/**
+ * FIXTURES, so a list screen gets past its empty state and draws its toolbar.
+ *
+ * The first audit in one-page-per-document mode found 119 of 383 pages
+ * rendering fewer than four controls — close to a third of the app measured
+ * as an empty shell and scored as a pass. `unified-project-pipeline`, the
+ * page Eric was actually complaining about, rendered none at all.
+ *
+ * Only under `--mobile`, and that restriction is the point. The commit-time
+ * smoke test asks "does this page throw", and a page that throws while
+ * handling a real fetch failure SHOULD throw there — feeding it invented rows
+ * would hide the class of bug that test exists to catch. The layout audit
+ * asks a different question and needs the screen populated to ask it.
+ */
+const restoreFetch = MOBILE ? installFixtureFetch(REPORT_TO) : null;
+if (MOBILE) installFixtureSession(smokeSupabase);
+void restoreFetch;
 
 function publish() {
   const results: Result[] = slice.map(

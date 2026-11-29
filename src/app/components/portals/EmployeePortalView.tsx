@@ -441,7 +441,9 @@ export default function EmployeePortalView() {
           </div>
 
           {/* Navigation Tabs */}
-          <nav className="flex gap-1 -mb-px">
+          {/* gap-2 on a phone. The crowding check found these tabs 4px
+              apart, which is the gap deciding the tap rather than the aim. */}
+          <nav className="flex gap-2 sm:gap-1 -mb-px">
             {[
               { id: 'dashboard', label: 'Dashboard', icon: Home },
               { id: 'schedule', label: 'Schedule', icon: Calendar },

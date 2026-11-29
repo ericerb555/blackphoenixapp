@@ -779,7 +779,7 @@ export default function PropertyAIEnterprise({ seedProperties }: PropertyAIEnter
           </div>
 
           {/* Tab bar */}
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
+          <div className="flex gap-2 sm:gap-1.5 overflow-x-auto pb-1">
             {PHASE_TABS.map(t => {
               const Icon = t.icon;
               const active = tab === t.id;

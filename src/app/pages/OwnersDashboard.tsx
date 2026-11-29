@@ -642,7 +642,7 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
         style={{ top: 'var(--app-header-h, 0px)' }}
       >
         <div className="max-w-[1920px] mx-auto px-6">
-          <div className="flex gap-1 overflow-x-auto scrollbar-thin scrollbar-thumb-[#2A2A2A] scrollbar-track-transparent">
+          <div className="flex gap-2 sm:gap-1 overflow-x-auto scrollbar-thin scrollbar-thumb-[#2A2A2A] scrollbar-track-transparent">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               return (

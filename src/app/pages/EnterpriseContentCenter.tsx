@@ -2061,7 +2061,7 @@ export default function EnterpriseContentCenter() {
           so a half-visible tab reads as "more this way" instead of as a
           mistake.
         */}
-        <div className="flex flex-nowrap items-center gap-1 overflow-x-auto px-6 pt-4 border-b border-[#2A2A2A] -mx-0">
+        <div className="flex flex-nowrap items-center gap-2 sm:gap-1 overflow-x-auto px-6 pt-4 border-b border-[#2A2A2A] -mx-0">
           {[
             { id: 'command', label: '🎯 Command Center', icon: Target },
             { id: 'ad-studio', label: '📣 Ad Studio', icon: Megaphone },

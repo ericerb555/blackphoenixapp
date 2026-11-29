@@ -725,10 +725,32 @@ export default function UnifiedProjectPipeline() {
       const merged = mergePipeline(serverItems, kvItems);
       console.log('[Pipeline] Final items:', merged.length);
       setItems(merged);
-      setIsLoading(false);
     };
 
-    loadPipelineItems();
+    /**
+     * THE SPINNER COMES DOWN WHATEVER HAPPENS.
+     *
+     * `setIsLoading(false)` was the last statement of the happy path, so
+     * anything that threw between the fetch and here — a mapper meeting a
+     * record shaped differently, a parse, a merge — left `isLoading` true
+     * with no error, no retry and no way out. The screen a customer describes
+     * as "the pipeline never loads" is this: one exception, and a permanent
+     * spinner over a board that had already been fetched.
+     *
+     * Found while making the mobile sweep render this page with fixture data.
+     * It rendered a spinner there too, which is the same defect wearing a
+     * harness, and it is why the audit could not see this screen at all.
+     *
+     * The error is logged rather than toasted: this runs on mount, and a
+     * toast on arrival is an alarm the reader cannot act on. An empty board
+     * with its controls is more useful than a spinner, because at least the
+     * filters and the refresh button are there.
+     */
+    void loadPipelineItems()
+      .catch((error: any) => {
+        console.error('[Pipeline] load failed:', error?.message || error);
+      })
+      .finally(() => setIsLoading(false));
   }, []);
 
   // Auto-open item when navigated here from admin alerts — runs after items load
