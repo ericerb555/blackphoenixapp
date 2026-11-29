@@ -105,7 +105,7 @@ import { normalisePhone } from "./staffSms.ts";
 import { signMediaValues } from "./mediaSigning.ts";
 import { invoiceAfterRefund, planRefund, refundableOf } from "./refundMath.ts";
 import { quoteDepositPrice } from "./quoteDepositPrice.ts";
-import { buildQuoteLinkEmail } from "./quoteLinkEmail.ts";
+import { buildQuoteLinkEmail, buildQuoteLinkSms } from "./quoteLinkEmail.ts";
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
@@ -7140,11 +7140,66 @@ app.post('/make-server-3eae23a6/quotes/generate-link', async (c) => {
         emailed = { sent: false, to: sendTo, error: String(err?.message || err).slice(0, 200) };
       }
     }
-    console.log(`[QuoteLink] ${quoteId} → ${emailed.sent ? `emailed ${emailed.to}` : `not emailed (${emailed.error})`}`);
+    /**
+     * AND AS A TEXT.
+     *
+     * Eric, 2026-11-29: "yes add sms leg and verify". The link is where a
+     * customer approves the quote and pays the deposit, and it went out by
+     * email only — so the people who answer a text in two minutes and an
+     * email in two days got it the slow way, or not at all.
+     *
+     * THE SAME RULES AS THE EMAIL, for the same reasons. The phone comes from
+     * the stored quote unless the caller names one. A failure does not undo
+     * the link or fail the request — the token is minted and the URL is in the
+     * response, so a carrier problem leaves the staff member able to send it
+     * by hand. And `texted` reports what actually happened rather than
+     * "probably sent", because the customer is waiting.
+     *
+     * `sendTextMessage`, never `sendBirdSms` — that is the door with the
+     * consent check on it. There is one number on this account and it carries
+     * the on-call emergency pages; a complaint earned by a bypassed check
+     * suspends the emergency line. A customer who has replied STOP gets
+     * `blocked: true` here and the email still goes.
+     */
+    const smsTo = String(
+      body.phone || quote.clientPhone || quote.customerPhone || '',
+    ).trim();
+
+    let texted: { sent: boolean; to?: string; error?: string } = { sent: false };
+    if (body.notify === false || body.sms === false) {
+      texted = { sent: false, error: 'Not sent: the caller asked for the link only.' };
+    } else if (!smsTo || smsTo.replace(/\D/g, '').length < 10) {
+      texted = { sent: false, error: 'This quote has no mobile number on it.' };
+    } else {
+      try {
+        const sms = buildQuoteLinkSms({
+          companyName: stripeAccountBrand('services'),
+          quoteNumber: quote.quoteNumber || quote.number || '',
+          projectTitle: quote.projectTitle || quote.title || '',
+          total: quoteTotalOf(quote) || Number(quote.totalCost) || 0,
+          deposit: quoteDepositPrice(quote)?.amount || 0,
+          link,
+        });
+        /* 'transactional' — a quote they asked for, about work they are
+           buying. Not marketing, which the consent store refuses by default
+           to a number it has never heard of. */
+        const result = await sendTextMessage(toE164(smsTo), sms, 'transactional');
+        texted = result.ok
+          ? { sent: true, to: smsTo }
+          : { sent: false, to: smsTo, error: result.error || 'The carrier refused it.' };
+      } catch (err: any) {
+        texted = { sent: false, to: smsTo, error: String(err?.message || err).slice(0, 200) };
+      }
+    }
+
+    console.log(
+      `[QuoteLink] ${quoteId} → ${emailed.sent ? `emailed ${emailed.to}` : `not emailed (${emailed.error})`}`
+      + ` · ${texted.sent ? `texted ${texted.to}` : `not texted (${texted.error})`}`,
+    );
 
     return c.json({
       success: true, token, link, url: link, approvalUrl: link,
-      expiresInDays: QUOTE_LINK_DAYS, emailed,
+      expiresInDays: QUOTE_LINK_DAYS, emailed, texted,
     });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to generate link.' }, 500); }
 });

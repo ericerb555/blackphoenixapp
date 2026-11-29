@@ -2337,11 +2337,16 @@ export function QuoteToContractEditor({
     if (!quoteId) { toast.error('Save the quote before sending it.'); return; }
 
     const to = String(workRequest.customerEmail || '').trim();
-    if (!/^\S+@\S+\.\S+$/.test(to)) {
-      /* The commonest cause by far, and worth naming precisely: a quote
-         drafted from a work request carried no customer email at all until
-         2026-11-21. */
-      toast.error('This quote has no customer email on it.', {
+    const phone = String(workRequest.customerPhone || '').trim();
+    const hasEmail = /^\S+@\S+\.\S+$/.test(to);
+    const hasPhone = phone.replace(/\D/g, '').length >= 10;
+    /* Either one is enough — the link goes by both legs and the route reports
+       each. Refusing because one is missing would block a send the other
+       could have made. The commonest cause of a missing email, worth naming:
+       a quote drafted from a work request carried none at all until
+       2026-11-21. */
+    if (!hasEmail && !hasPhone) {
+      toast.error('This quote has no customer email or mobile number on it.', {
         description: 'Add one in the customer details above, then send.',
       });
       return;
@@ -2352,7 +2357,11 @@ export function QuoteToContractEditor({
       const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/quotes/generate-link`, {
         method: 'POST',
         headers: await quoteAuthHeaders(true),
-        body: JSON.stringify({ quoteId, email: to }),
+        body: JSON.stringify({
+          quoteId,
+          ...(hasEmail ? { email: to } : {}),
+          ...(hasPhone ? { phone } : {}),
+        }),
       });
       const data = await res.json().catch(() => ({} as any));
       if (!res.ok || !data?.link) {
@@ -2360,9 +2369,22 @@ export function QuoteToContractEditor({
         return;
       }
 
-      if (data.emailed?.sent) {
-        toast.success(`Quote sent to ${data.emailed.to}.`, {
-          description: 'They can approve it and pay the deposit from the link. Paying accepts the quote.',
+      /* Both legs are reported, and separately. "Sent" when only one of the
+         two went is the kind of half-truth that has Eric waiting on a reply
+         to a message that never arrived. */
+      if (data.emailed?.sent || data.texted?.sent) {
+        const went = [
+          data.emailed?.sent ? `emailed ${data.emailed.to}` : null,
+          data.texted?.sent ? `texted ${data.texted.to}` : null,
+        ].filter(Boolean).join(' and ');
+        const missed = [
+          !data.emailed?.sent && data.emailed?.error ? `Email: ${data.emailed.error}` : null,
+          !data.texted?.sent && data.texted?.error ? `Text: ${data.texted.error}` : null,
+        ].filter(Boolean).join(' ');
+        toast.success(`Quote ${went}.`, {
+          description: missed
+            ? `${missed} They can still approve and pay the deposit from the link that did go.`
+            : 'They can approve it and pay the deposit from the link. Paying accepts the quote.',
         });
       } else {
         /*
@@ -2372,9 +2394,10 @@ export function QuoteToContractEditor({
          * route learned to send.
          */
         navigator.clipboard?.writeText(data.link).catch(() => {});
-        toast.error(data.emailed?.error || 'The link was created but the email did not send.', {
-          description: 'Link copied to your clipboard — you can send it yourself.',
-        });
+        toast.error(
+          data.emailed?.error || data.texted?.error || 'The link was created but nothing was sent.',
+          { description: 'Link copied to your clipboard — you can send it yourself.' },
+        );
       }
 
       /* Records `status: sent`, `sentAt` and `sentBy`. May raise the unpriced

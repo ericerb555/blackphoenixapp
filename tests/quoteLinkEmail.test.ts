@@ -156,3 +156,80 @@ test('THE QUOTE EDITOR CAN SEND IT — there was no such control', () => {
   // And the button is wired to it.
   assert.match(editor, /onClick=\{handleSendQuoteLink\}/);
 });
+
+/* ── the text ───────────────────────────────────────────────────────────── */
+
+import { buildQuoteLinkSms } from '../supabase/functions/server/quoteLinkEmail.ts';
+
+const smsBase = {
+  companyName: 'Black Phoenix Builds',
+  quoteNumber: 'Q-2026-0007',
+  projectTitle: 'Back porch rebuild',
+  total: 8450,
+  deposit: 2535,
+  link: 'https://example.test/customer-quote-approval?token=abc',
+};
+
+test('THE TEXT CARRIES THE COMPANY, THE NUMBER, THE PRICE AND THE LINK', () => {
+  const sms = buildQuoteLinkSms(smsBase);
+  assert.match(sms, /^Black Phoenix Builds:/, 'the company first — an unknown number must be legible as real');
+  assert.match(sms, /Q-2026-0007/);
+  assert.match(sms, /\$8,450\.00/);
+  assert.ok(sms.includes(smsBase.link), 'the link is the point of the message');
+});
+
+test('it names no customer, deliberately', () => {
+  // "Hi Denise" from an unknown number reads like a scam, and a message
+  // carrying a payment link is the last one that can afford to.
+  const sms = buildQuoteLinkSms(smsBase);
+  assert.ok(!/\bHi\b/.test(sms));
+});
+
+test('REPLY STOP is there, and last', () => {
+  // Application-to-person traffic to a customer's mobile. `smsConsent.ts`
+  // honours STOP coming back; this is the half that says so. Last, so the
+  // link stays above it on a small screen.
+  const sms = buildQuoteLinkSms(smsBase);
+  assert.match(sms, /Reply STOP to opt out\.$/);
+  assert.ok(sms.indexOf(smsBase.link) < sms.indexOf('Reply STOP'));
+});
+
+test('it fits three segments, and the LINK survives the trim', () => {
+  const sms = buildQuoteLinkSms({
+    ...smsBase,
+    projectTitle: 'Full rear elevation rebuild including the deck, the railings, the stairs, '
+      + 'the footings, the skirting and every last piece of trim on the back of the house',
+  });
+  assert.ok(sms.length <= 480, `too long: ${sms.length}`);
+  assert.ok(sms.includes(smsBase.link), 'a trim must never eat the URL');
+  assert.match(sms, /Reply STOP to opt out\.$/);
+});
+
+test('no price and no deposit still reads properly', () => {
+  // A total of zero is a quote still being priced; "$0.00" in a text reads as
+  // a mistake rather than as an absence.
+  const sms = buildQuoteLinkSms({ companyName: 'Black Phoenix Builds', total: 0, link: smsBase.link });
+  assert.ok(!/\$0\.00/.test(sms));
+  assert.ok(!/undefined|NaN/.test(sms));
+  assert.ok(sms.includes(smsBase.link));
+});
+
+test('THE ROUTE TEXTS THROUGH THE CONSENT DOOR, never around it', () => {
+  // There is one number on this account and it carries the on-call emergency
+  // pages. A complaint earned by a bypassed check suspends that line.
+  const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+  const route = server.slice(server.indexOf("quotes/generate-link'"));
+  const block = route.slice(0, route.indexOf('\napp.'));
+  assert.match(block, /sendTextMessage\(toE164\(smsTo\), sms, 'transactional'\)/);
+  /* A CALL, not a mention — the comment above that line names `sendBirdSms`
+     to say why it is not used, and the first version of this test failed on
+     its own prose. */
+  assert.ok(!/sendBirdSms\s*\(/.test(block), 'never the raw transport');
+  assert.match(block, /buildQuoteLinkSms/);
+  // The phone comes from the record unless the caller names one — the same
+  // rule the email leg follows.
+  assert.match(block, /body\.phone \|\| quote\.clientPhone \|\| quote\.customerPhone/);
+  // And a failed text neither undoes the link nor fails the request.
+  assert.match(block, /texted = \{ sent: false, to: smsTo, error:/);
+  assert.match(block, /expiresInDays: QUOTE_LINK_DAYS, emailed, texted/);
+});
