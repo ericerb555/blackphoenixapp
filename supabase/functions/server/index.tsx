@@ -105,6 +105,8 @@ import { normalisePhone } from "./staffSms.ts";
 import { signMediaValues } from "./mediaSigning.ts";
 import { invoiceAfterRefund, planRefund, refundableOf } from "./refundMath.ts";
 import { quoteDepositPrice } from "./quoteDepositPrice.ts";
+import { buildQuoteLinkEmail } from "./quoteLinkEmail.ts";
+import { acceptanceFromDeposit } from "./depositAcceptance.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
   expectationFrom,
@@ -7044,7 +7046,71 @@ app.post('/make-server-3eae23a6/quotes/generate-link', async (c) => {
      * to send. Returned under all three names rather than renaming one, because
      * `link` and `url` may have other callers.
      */
-    return c.json({ success: true, token, link, url: link, approvalUrl: link, expiresInDays: QUOTE_LINK_DAYS });
+    /**
+     * AND IT IS ACTUALLY SENT, which until now it was not.
+     *
+     * Eric, 2026-11-29: "check if it emails and wire it if not". It did not.
+     * This route minted the token and returned the URL; the pipeline copied
+     * that URL to the clipboard, announced "Quote sent!", and scheduled
+     * follow-ups for a quote the customer had never been shown. The comment
+     * above — the token "exists for the length of this response and then only
+     * in the customer's email" — described an intention.
+     *
+     * WHAT IS REPORTED BACK. `emailed` says what happened, and the caller is
+     * told the address or the reason. A quote link is the one thing where
+     * "probably sent" is useless: the customer is waiting, and the only other
+     * copy of that token is a clipboard that has since been overwritten.
+     *
+     * A FAILURE DOES NOT UNDO THE LINK. The token is already minted and the
+     * URL is in the response, so a mail problem leaves the staff member able
+     * to send it by hand — which is exactly what they were doing before.
+     * Throwing here would take the link away as well as the email.
+     */
+    const sendTo = String(
+      body.email || quote.clientEmail || quote.customerEmail || '',
+    ).trim().toLowerCase();
+
+    let emailed: { sent: boolean; to?: string; error?: string } = { sent: false };
+    if (body.notify === false) {
+      emailed = { sent: false, error: 'Not sent: the caller asked for the link only.' };
+    } else if (!sendTo || !sendTo.includes('@')) {
+      /* The commonest cause by far, and worth naming precisely: a quote
+         drafted from a work request carried no customer email at all until
+         2026-11-21. */
+      emailed = { sent: false, error: 'This quote has no customer email on it.' };
+    } else {
+      try {
+        const mail = buildQuoteLinkEmail({
+          companyName: Deno.env.get('COMPANY_NAME') || 'Black Phoenix Builds',
+          customerName: quote.clientName || quote.customerName || '',
+          quoteNumber: quote.quoteNumber || quote.number || '',
+          projectTitle: quote.projectTitle || quote.title || '',
+          total: quoteTotalOf(quote) || Number(quote.totalCost) || 0,
+          deposit: quoteDepositPrice(quote)?.amount || 0,
+          link,
+          expiresInDays: QUOTE_LINK_DAYS,
+          replyTo: Deno.env.get('NOTIFICATION_FROM_EMAIL') || undefined,
+        });
+        const result = await sendCompanyEmail({
+          to: sendTo,
+          subject: mail.subject,
+          html: mail.html,
+          templateKey: 'quote-link',
+          sentBy: String(actorEmail || ''),
+        });
+        emailed = result.ok
+          ? { sent: true, to: sendTo }
+          : { sent: false, to: sendTo, error: result.error || 'The mail provider refused it.' };
+      } catch (err: any) {
+        emailed = { sent: false, to: sendTo, error: String(err?.message || err).slice(0, 200) };
+      }
+    }
+    console.log(`[QuoteLink] ${quoteId} → ${emailed.sent ? `emailed ${emailed.to}` : `not emailed (${emailed.error})`}`);
+
+    return c.json({
+      success: true, token, link, url: link, approvalUrl: link,
+      expiresInDays: QUOTE_LINK_DAYS, emailed,
+    });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to generate link.' }, 500); }
 });
 
@@ -15484,6 +15550,53 @@ app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
         await kv.set(`invoice:${invoice.id}`, paidInvoice);
         const planId = String(paidInvoice.planId || paidInvoice.maintenancePlanId || '');
         if (planId) await recordEntitlementEvent({ planId, sourceType: 'payment', sourceId: payment.id, amountDelta: Number(payment.amount || 0), invoiceId: paidInvoice.id, note: `Invoice ${paidInvoice.number || paidInvoice.id} paid` });
+      }
+    }
+    /**
+     * A PAID DEPOSIT ACCEPTS THE QUOTE.
+     *
+     * Eric, 2026-11-29: "i would like to send the link if the say they want to
+     * do it and once that is recieved it will be a signed quote".
+     *
+     * Here rather than in the webhook, deliberately. This route has already
+     * asked Stripe itself — `retrieveStripeCheckoutSession`, with
+     * `payment_status === 'paid'` required and the session id matched against
+     * the one we opened — so by this line the money is confirmed by the
+     * payment processor rather than by the browser that came back. A
+     * contract that exists because a redirect said so is not one.
+     *
+     * `acceptanceFromDeposit` decides whether this counts, and returns null
+     * when it does not: a different quote, an invoice payment that merely
+     * names one, a quote the customer already signed, or one they rejected.
+     *
+     * A failure to stamp must not fail the payment. The money has moved; an
+     * unstamped quote is recoverable by asking them to approve it, where an
+     * error here would leave a customer who has paid being told their payment
+     * failed.
+     */
+    if (payment.quoteId) {
+      try {
+        const quote = await kv.get(`quote:${payment.quoteId}`) as any;
+        const stamp = quote
+          ? acceptanceFromDeposit(quote, payment, quoteTotalOf(quote) || Number(quote.totalCost) || 0, payment.paidAt)
+          : null;
+        if (stamp) {
+          await kv.set(`quote:${quote.id}`, { ...quote, ...stamp, updatedAt: payment.paidAt });
+          console.log(`[Deposit] quote ${quote.id} accepted by deposit payment ${payment.id}`);
+          notifyStaffInBackground('payment', {
+            subject: `Quote ${quote.quoteNumber || quote.id} accepted — deposit paid`,
+            heading: '✅ A quote was accepted by paying the deposit',
+            rows: [
+              ['Customer', quote.clientName || quote.customerName || payment.customerEmail || '—'],
+              ['Quote', quote.quoteNumber || quote.id],
+              ['Deposit paid', `$${Number(payment.amount || 0).toFixed(2)}`],
+              ['Contract total', `$${Number(stamp.agreedTotal).toFixed(2)}`],
+            ],
+            dedupeKey: `deposit_accept:${payment.id}`,
+          });
+        }
+      } catch (err: any) {
+        console.error('[Deposit] could not stamp acceptance for', payment.quoteId, err?.message || err);
       }
     }
     return c.json({ success: true, payment });

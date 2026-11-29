@@ -169,6 +169,55 @@ export default function CustomerQuoteApproval() {
     setHasSigned(false);
   };
 
+  /**
+   * Open the deposit checkout. One handler, two buttons.
+   *
+   * Eric, 2026-11-29: "once that is recieved it will be a signed quote". So
+   * this is offered BEFORE approval as the way to accept, and after approval
+   * as the way to get started — the same request either way, because what
+   * makes it an acceptance is the server seeing the money land, not which
+   * button was pressed.
+   *
+   * THE FIGURE IS NOT SENT. The server prices the deposit from the stored
+   * quote through `quoteDepositPrice.ts`, preferring the payment schedule the
+   * customer was shown over a percentage of a total. This page used to post
+   * `depositAmount` and the route charged what arrived, so anyone with the
+   * developer tools open could have paid a one-dollar deposit on a
+   * ten-thousand-dollar job.
+   */
+  const payDeposit = async () => {
+    if (!quote) return;
+    setPayingDeposit(true);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`,
+        {
+          method: 'POST',
+          headers: await authedHeadersOrAnon(publicAnonKey),
+          body: JSON.stringify({
+            quoteId: tokenRecord?.quoteId || quote.id,
+            description: `${Math.round(DEPOSIT_RATE * 100)}% Deposit — ${quote.projectTitle || 'your project'}`,
+            clientName: quote.customerName,
+            clientEmail: quote.customerEmail,
+            clientPhone: quote.customerPhone,
+            workRequestId: tokenRecord?.workRequestId || quote.id,
+          }),
+        },
+      );
+      const data = await res.json().catch(() => ({} as any));
+      /* `checkoutUrl` is what the route returns; `url` is kept because an
+         older build answered under that name and a customer mid-payment is
+         the worst moment to find out which. */
+      const next = data.checkoutUrl || data.url;
+      if (next) { window.location.href = next; return; }
+      toast.error(data.error || 'Payment setup in progress — we will send you a payment link shortly');
+    } catch (error: any) {
+      toast.error(error?.message || 'We could not open the secure checkout just now.');
+    } finally {
+      setPayingDeposit(false);
+    }
+  };
+
   const handleSign = async (decision: 'approved' | 'rejected' = 'approved') => {
     const params = new URLSearchParams(window.location.search);
     const token = params.get('token');
@@ -286,6 +335,7 @@ export default function CustomerQuoteApproval() {
   // Sent with the quote by the server. Nothing here decides it.
   const [discount, setDiscount] = useState<ResolvedDiscount | null>(null);
   const [itemiseDiscount, setItemiseDiscount] = useState(true);
+  const [payingDeposit, setPayingDeposit] = useState(false);
   const discountPct = Number(discount?.percent || 0);
   /*
    * What the customer is SHOWN about the saving, as opposed to what they are
@@ -1206,47 +1256,8 @@ export default function CustomerQuoteApproval() {
             <h3 className="text-2xl font-bold text-white mb-2">Quote Approved & Signed!</h3>
             <p className="text-gray-400 mb-6">Thank you! Secure your project by paying your deposit now.</p>
           <button
-            onClick={async () => {
-              /**
-               * The same `depositAmount` the schedule above shows.
-               *
-               * This read `quote.totalCost * 0.30` — the total the page crosses
-               * out when a subscription discount applies — so a subscriber was
-               * charged a deposit on a price we had just told them they were
-               * not paying, and the figure on the button disagreed with the
-               * figure in the schedule.
-               */
-              const res = await fetch(
-                `${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`,
-                {
-                  method: 'POST',
-                  headers: await authedHeadersOrAnon(publicAnonKey),
-                  body: JSON.stringify({
-                    /*
-                     * The FIGURE is no longer sent. The server prices the
-                     * deposit from the stored quote — `quoteDepositPrice.ts`,
-                     * preferring the payment schedule the customer was shown
-                     * over a percentage of a total.
-                     *
-                     * This posted `depositAmount` and the route charged it as
-                     * given, because there was no invoice to check it against.
-                     * The figure on the button is still `depositAmount`, which
-                     * is computed from the same schedule, so the two agree —
-                     * but the server no longer takes anybody's word for it.
-                     */
-                    quoteId: tokenRecord?.quoteId || quote.id,
-                    description: `${Math.round(DEPOSIT_RATE * 100)}% Deposit — ${quote.projectTitle || 'your project'}`,
-                    clientName: quote.customerName,
-                    clientEmail: quote.customerEmail,
-                    clientPhone: quote.customerPhone,
-                    workRequestId: tokenRecord?.workRequestId || quote.id,
-                  }),
-                }
-              );
-              const data = await res.json();
-              if (data.url) window.location.href = data.url;
-              else toast.error(data.error || 'Payment setup in progress — we\'ll send you a payment link shortly');
-            }}
+            onClick={payDeposit}
+            data-deposit-button
             className="flex items-center justify-center gap-3 px-8 py-4 bg-gradient-to-r from-green-600 to-emerald-700 hover:from-green-500 hover:to-emerald-600 text-white font-bold text-lg rounded-xl transition shadow-xl shadow-green-500/30"
           >
             <CreditCard className="w-6 h-6" />
@@ -1257,8 +1268,50 @@ export default function CustomerQuoteApproval() {
           <div className="bg-[#1A1A1A] border border-[#2A2A2A] rounded-2xl p-6 space-y-5">
             <h2 className="text-xl font-bold text-white flex items-center gap-2">
               <Shield className="w-5 h-5 text-orange-400" />
-              Sign to Approve This Quote
+              Approve this quote
             </h2>
+
+            {/*
+              PAYING THE DEPOSIT IS THE OTHER WAY TO SAY YES.
+
+              Eric, 2026-11-29: "i would like to send the link if the say they
+              want to do it and once that is recieved it will be a signed
+              quote."
+
+              The deposit button used to appear only AFTER signing, so a
+              customer who had decided — who rang up and said go ahead — still
+              had to draw on a phone screen before they could pay. Paying a
+              deposit against a priced quote is a more deliberate act than a
+              finger-drawn line, and the server treats it as one: `payments/
+              confirm` verifies the session with Stripe and stamps the quote
+              approved, with `signature.method` recording that it was accepted
+              by payment rather than by a signature nobody drew.
+
+              The signature block below stays, because some customers want to
+              sign and pay later, and some jobs need the paperwork first.
+            */}
+            {depositAmount > 0 && (
+              <div className="rounded-xl border border-orange-500/40 bg-orange-500/5 p-4">
+                <p className="text-sm font-semibold text-white">Happy to go ahead?</p>
+                <p className="mt-1 text-sm text-gray-400">
+                  Paying the deposit accepts this quote — there is nothing else to sign.
+                </p>
+                <button
+                  onClick={payDeposit}
+                  disabled={payingDeposit}
+                  className="mt-3 w-full rounded-xl bg-gradient-to-r from-orange-600 to-orange-700 px-6 py-4 font-bold text-white transition hover:from-orange-500 hover:to-orange-600 disabled:opacity-60"
+                >
+                  {payingDeposit
+                    ? 'Opening secure checkout…'
+                    : `Accept and pay ${Math.round(DEPOSIT_RATE * 100)}% deposit — $${depositAmount.toLocaleString()}`}
+                </button>
+                <p className="mt-2 text-center text-xs text-gray-500">
+                  Secure checkout. You will see the exact amount before you pay.
+                </p>
+              </div>
+            )}
+
+            <p className="text-xs uppercase tracking-wider text-gray-600">Or sign it instead</p>
 
             {/* Mode selector */}
             <div className="flex gap-2">
