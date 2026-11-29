@@ -506,7 +506,16 @@ function measure(root: HTMLElement): MobileFindings {
       if (overlapsVertically) crowdedAcross++; else crowdedDown++;
 
       crowded++;
-      if (gap < tightest) {
+      /*
+       * THE NAMED EXAMPLE COMES FROM THE LIST IT IS PRINTED UNDER.
+       *
+       * The first version tracked the tightest pair of either kind, while the
+       * report counts and ranks side-by-side pairs only — so
+       * `digital-products-admin` was listed under "side by side" and
+       * illustrated with two buttons stacked 1px apart. A count that says one
+       * thing and an example that shows another is worse than no example.
+       */
+      if (overlapsVertically && gap < tightest) {
         tightest = gap;
         /*
          * BOTH BOXES, not just the first one's corner.
@@ -522,7 +531,7 @@ function measure(root: HTMLElement): MobileFindings {
           + ` ${Math.round(a.r.width)}x${Math.round(a.r.height)}`
           + ` and ${describe(b.el)} ${Math.round(b.r.left)},${Math.round(b.r.top)}`
           + ` ${Math.round(b.r.width)}x${Math.round(b.r.height)}`
-          + ` are ${gap.toFixed(1)}px apart`;
+          + ` are ${gap.toFixed(1)}px apart side by side`;
       }
     }
   }
