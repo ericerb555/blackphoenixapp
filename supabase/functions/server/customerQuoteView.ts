@@ -106,6 +106,22 @@ export interface CustomerCredit {
 
 /** One payment the customer is being asked to make, and what triggers it. */
 export interface CustomerDraw {
+  /**
+   * The draw's own id, so the customer can PAY this one.
+   *
+   * Eric, 2026-11-29: "yes do the link for the final payment too". The
+   * approval page posts a `drawId` to `quotes/by-token/:token/pay` and the
+   * server prices that draw off the stored schedule. Without the id here the
+   * page has nothing to name, so it renumbered the list `draw-1`, `draw-2`
+   * for React keys and there was no way back to the real schedule — the
+   * final-payment button could not have worked at all.
+   *
+   * Safe to send. It is an opaque schedule label, not a credential: the route
+   * validates it against this quote's own schedule, and the holder of the
+   * token is already authorised for this quote and nothing else. It discloses
+   * no rate, no margin and no cost.
+   */
+  id: string;
   label: string;
   trigger: string;
   amount: number;
@@ -592,6 +608,8 @@ export function customerQuoteView(quote: any): CustomerQuote {
      */
     paymentSchedule: sections.paymentSchedule
       ? (Array.isArray(quote?.paymentSchedule) ? quote.paymentSchedule : []).map((draw: any) => ({
+          /* Needed to pay this draw from the link — see CustomerDraw. */
+          id: str(draw?.id),
           label: str(draw?.label) || str(draw?.phase) || 'Payment',
           trigger: str(draw?.trigger),
           amount: num(draw?.amount),

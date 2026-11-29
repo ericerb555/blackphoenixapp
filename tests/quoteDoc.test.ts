@@ -260,3 +260,29 @@ test('no burden saves as zero, not as a missing field', () => {
   // a computed figure that collapses to zero.
   assert.equal(doc.laborBurdenPercent, null);
 });
+
+/**
+ * A PAID DRAW KEEPS THE PROOF IT WAS PAID.
+ *
+ * Eric, 2026-11-29: the quote link now takes the deposit and the final
+ * payment. `withDrawPaid` stamps `paidAt` and `paymentId` on the draw when
+ * Stripe confirms the money, and this whitelist did not name either — so
+ * `status: 'paid'` survived an editor save and the timestamp and the payment
+ * id did not. The record would still have said paid, with nothing to say when
+ * or by what, the next time anybody opened the quote.
+ */
+test('a settled draw keeps its paidAt and its paymentId through a save', () => {
+  const doc: any = normalizeQuoteDoc({
+    paymentSchedule: [
+      { id: 'demo-d1', type: 'deposit', label: 'Deposit', amount: 5, status: 'paid', paidAt: '2026-11-29T12:00:00.000Z', paymentId: 'pay_abc' },
+      { id: 'demo-d2', type: 'balance', label: 'Final payment', amount: 5, status: 'pending' },
+    ],
+  });
+  assert.equal(doc.paymentSchedule[0].status, 'paid');
+  assert.equal(doc.paymentSchedule[0].paidAt, '2026-11-29T12:00:00.000Z');
+  assert.equal(doc.paymentSchedule[0].paymentId, 'pay_abc');
+  assert.equal(doc.paymentSchedule[0].id, 'demo-d1', 'and the id the payment names it by');
+  // An unpaid draw gains neither field rather than gaining an empty one.
+  assert.equal(doc.paymentSchedule[1].paidAt, undefined);
+  assert.equal(doc.paymentSchedule[1].paymentId, undefined);
+});

@@ -501,3 +501,41 @@ test('a junk or empty quote does not throw', () => {
   assert.doesNotThrow(() => customerQuoteSummary({}));
   assert.doesNotThrow(() => customerQuoteSummary(null));
 });
+
+/**
+ * THE DRAW ID SURVIVES THE PROJECTION.
+ *
+ * Eric, 2026-11-29: "yes do the link for the final payment too". The approval
+ * page names a draw and the server prices it off the stored schedule — so if
+ * this allowlist drops `id`, the final-payment button cannot exist. It did
+ * drop it, and this was found before the link was sent rather than after.
+ *
+ * This is the eighth time a whitelist in this project has silently eaten a
+ * field somebody had just added. Hence a test on the field itself.
+ */
+test('the payment schedule keeps each draw id, so the customer can pay one', () => {
+  const out: any = customerQuoteView({
+    ...fullQuote,
+    paymentSchedule: [
+      { id: 'demo-d1', label: 'Deposit', trigger: 'On accepting this quote', amount: 5, status: 'pending', invoiceId: 'inv_internal' },
+      { id: 'demo-d2', label: 'Final payment', trigger: 'On completion', amount: 5, status: 'paid' },
+    ],
+  });
+  assert.equal(out.paymentSchedule.length, 2);
+  assert.equal(out.paymentSchedule[0].id, 'demo-d1');
+  assert.equal(out.paymentSchedule[1].id, 'demo-d2');
+  assert.equal(out.paymentSchedule[1].status, 'paid', 'and what is already settled');
+  // The internal identifier beside it still does not travel.
+  assert.equal(out.paymentSchedule[0].invoiceId, undefined);
+});
+
+test('a draw with no id comes through as an empty string, not undefined', () => {
+  // Older schedules were built before the draws had ids. The page checks for a
+  // non-empty id before offering the button, so the absence has to be a value
+  // it can test rather than a missing key.
+  const out: any = customerQuoteView({
+    ...fullQuote,
+    paymentSchedule: [{ label: 'Deposit', amount: 100, status: 'pending' }],
+  });
+  assert.equal(out.paymentSchedule[0].id, '');
+});

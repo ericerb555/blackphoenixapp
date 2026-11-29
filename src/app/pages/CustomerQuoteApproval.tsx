@@ -472,8 +472,13 @@ export default function CustomerQuoteApproval() {
    * the schedule is built in money — the percentage is a reading aid, and
    * deriving it keeps it honest when a draw is edited by hand.
    */
-  const storedDraws: Array<{ id?: string; label?: string; trigger?: string; amount?: number; status?: string }> =
-    Array.isArray((quote as any)?.paymentSchedule) ? (quote as any).paymentSchedule : [];
+  /*
+   * `readQuote` carries these now. It did not, and this line read
+   * `(quote as any).paymentSchedule` off an object that never had it — so the
+   * real draws were always empty and the synthetic 30/70 split below always
+   * won, on every quote, however many stages it really had.
+   */
+  const storedDraws = quote?.paymentSchedule ?? [];
 
   /**
    * The next payment actually owed, with the id the SERVER knows it by.
