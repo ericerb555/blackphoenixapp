@@ -505,6 +505,14 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
      */
     'my-estimate',
 
+    /*
+     * The email confirmation link. PUBLIC because it has to be: the person
+     * clicking it is usually on a phone that has never signed in, and the
+     * token in the URL is the credential. Gating it behind a session would
+     * make the link useless exactly where it is most often opened.
+     */
+    'verify-email',
+
     // Pricing page (so visitors can see plans before signing up)
     'pricing',
     'plans',

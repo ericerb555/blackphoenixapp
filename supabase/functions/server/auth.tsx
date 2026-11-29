@@ -5,6 +5,11 @@
 
 import { Hono } from "npm:hono@4.13.19";
 import { afterResponse } from "./afterResponse.ts";
+import {
+  mintVerification, verificationUsable, verifyTokenKey, verifiedKey, verifyUrl,
+  verifyEmailHtml, VERIFY_EMAIL_SUBJECT, hashToken,
+} from "./emailVerification.ts";
+import { sendCompanyEmail } from "./email-center.tsx";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { linkInvoicesByEmail } from "./invoice-linking.tsx";
@@ -384,6 +389,124 @@ const getSupabaseClient = () => {
 };
 
 // Sign up endpoint
+/**
+ * POST /auth/verify-email — prove the address, and claim what was waiting.
+ *
+ * PUBLIC on purpose: the token IS the credential, and the person clicking a
+ * link in their inbox may well not be signed in on that device. Requiring a
+ * session would make the link useless on a phone that has never logged in,
+ * which is most of them.
+ *
+ * WHAT VERIFYING UNLOCKS, AND WHY IT HAD TO WAIT FOR THIS
+ *
+ * `confirm-anonymous` in `trash-estimator.tsx` deliberately files a
+ * stranger's typed contact details under `anonContact` and refuses to put
+ * them in `customerEmail`, because "an unverified address would let anybody
+ * claim somebody else's estimate". That refusal was right and it is why
+ * pricing a job anonymously and then signing up left the estimate behind.
+ *
+ * Once the address is PROVED, the objection is gone and only then. So this
+ * is the one place an anonymous estimate may be attached to an account, and
+ * it attaches only estimates whose own `anonContact.email` is the address
+ * just proved.
+ */
+authRouter.post("/make-server-3eae23a6/auth/verify-email", async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const token = String((body as any)?.token || "").trim();
+    /* One answer for every dead link. Telling somebody "expired" confirms it
+       was once real, which is a fact about another person's account. */
+    const gone = () => c.json({ success: false, error: "This link is not available." }, 404);
+    if (!token) return gone();
+
+    const hash = await hashToken(token);
+    const key = verifyTokenKey(hash);
+    const record = (await kv.get(key)) as any;
+    if (!verificationUsable(record, Date.now())) return gone();
+
+    const email = String(record.email || "").trim().toLowerCase();
+    const nowIso = new Date().toISOString();
+
+    /* Burned first. If the claim below throws, the link is still spent —
+       the alternative is a link that can be replayed until something
+       succeeds. */
+    await kv.set(key, { ...record, usedAt: nowIso });
+    await kv.set(verifiedKey(email), { email, userId: record.userId || "", verifiedAt: nowIso });
+
+    /*
+     * Now the estimates. Only ones whose own contact address is the address
+     * just proved, and only ones nobody owns yet — an estimate that already
+     * has a `customerEmail` belongs to an account and is not up for grabs.
+     */
+    let claimed = 0;
+    try {
+      const rows = (await kv.getByPrefix("estimate:")) as any[];
+      for (const est of rows || []) {
+        if (!est?.id) continue;
+        if (String(est.customerEmail || "").trim()) continue;
+        const theirs = String(est?.anonContact?.email || "").trim().toLowerCase();
+        if (!theirs || theirs !== email) continue;
+        await kv.set(`estimate:${est.id}`, {
+          ...est,
+          customerEmail: email,
+          claimedAt: nowIso,
+          claimedBy: "email-verification",
+        });
+        claimed += 1;
+      }
+    } catch (err: any) {
+      /* The address is proved either way; that is the thing that had to
+         stick. A claim that failed can be retried by asking for another
+         link, and saying nothing here would hide it. */
+      console.log(`[auth] verified ${email} but could not claim estimates: ${err?.message || err}`);
+    }
+
+    console.log(`[auth] ${email} verified; ${claimed} estimate(s) claimed`);
+    return c.json({ success: true, email, claimed });
+  } catch (error: any) {
+    console.log(`[auth] verify-email failed: ${error?.message || error}`);
+    return c.json({ success: false, error: "This link is not available." }, 404);
+  }
+});
+
+/**
+ * POST /auth/verify-email/resend — another link, for the signed-in owner.
+ *
+ * Only ever to the address on the token. Taking a recipient from the body
+ * would make this a way to send mail from the company to anybody, which is
+ * the hole `/email-center/send` was just closed for.
+ */
+authRouter.post("/make-server-3eae23a6/auth/verify-email/resend", async (c) => {
+  try {
+    const token = String(c.req.header("Authorization") || "").replace(/^Bearer\s+/i, "");
+    if (!token) return c.json({ success: false, error: "Sign in first." }, 401);
+    /* Per-request, like every other handler here — the client is built from
+       env on demand rather than held at module scope. */
+    const { data, error } = await getSupabaseAdmin().auth.getUser(token);
+    const email = String(data?.user?.email || "").trim().toLowerCase();
+    if (error || !email) return c.json({ success: false, error: "Sign in first." }, 401);
+
+    const already = (await kv.get(verifiedKey(email))) as any;
+    if (already?.verifiedAt) return c.json({ success: true, alreadyVerified: true });
+
+    const now = new Date();
+    const { token: fresh, hash, record } = await mintVerification(email, data.user.id, now);
+    await kv.set(verifyTokenKey(hash), record);
+    const appUrl = Deno.env.get("APP_URL") || "https://theblackphoenixcompany.com";
+    const sent = await sendCompanyEmail({
+      to: email,
+      subject: VERIFY_EMAIL_SUBJECT,
+      html: verifyEmailHtml(verifyUrl(appUrl, fresh)),
+      templateKey: "email-verification",
+      sentBy: email,
+    });
+    if (!sent.ok) return c.json({ success: false, error: "Could not send the email just now." }, 502);
+    return c.json({ success: true });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || "Could not send the email." }, 500);
+  }
+});
+
 authRouter.post("/make-server-3eae23a6/auth/signup", async (c) => {
   try {
     const signupBody = await c.req.json();
@@ -496,6 +619,36 @@ authRouter.post("/make-server-3eae23a6/auth/signup", async (c) => {
      * `afterResponse` rather than a bare promise so the isolate is kept alive
      * until the CRM write actually lands.
      */
+    /*
+     * THE ADDRESS GETS PROVED, which it never has been.
+     *
+     * `email_confirm: true` above confirms the account without checking that
+     * anybody owns the address — the comment says why, and its premise has
+     * expired: `sendCompanyEmail` goes out through Resend and already carries
+     * quotes and QR codes.
+     *
+     * Behind the reply, like the CRM write below it, because the account
+     * exists by this line and nothing here decides that. A mail provider
+     * having a bad minute must not fail a signup.
+     */
+    afterResponse((async () => {
+      const now = new Date();
+      const { token, hash, record } = await mintVerification(email, userId, now);
+      await kv.set(verifyTokenKey(hash), record);
+      const appUrl = Deno.env.get("APP_URL") || "https://theblackphoenixcompany.com";
+      const sent = await sendCompanyEmail({
+        to: email,
+        subject: VERIFY_EMAIL_SUBJECT,
+        html: verifyEmailHtml(verifyUrl(appUrl, token)),
+        templateKey: "email-verification",
+      });
+      if (!sent.ok) {
+        /* Logged, not thrown. They can ask for another one, and the account
+           works regardless — verification gates privileges, not access. */
+        console.log(`[auth] verification email not sent to ${email}: ${sent.error}`);
+      }
+    })(), `verify-email:${email}`);
+
     afterResponse(
       ensureCrmCustomer({
         email,

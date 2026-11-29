@@ -40,6 +40,7 @@ const ArchitectReview = lazy(() => import("./pages/ArchitectReview"));
 const JunkQuoteLink = lazy(() => import("./pages/JunkQuoteLink"));
 const JunkPricer = lazy(() => import("./pages/JunkPricer"));
 const MyEstimate = lazy(() => import("./pages/MyEstimate"));
+const VerifyEmail = lazy(() => import("./pages/VerifyEmail"));
 const AutopilotCampaigns = lazy(() => import("./pages/AutopilotCampaigns"));
 const VideoStudio = lazy(() => import("./pages/VideoStudio"));
 const CustomerPortalApp = lazy(() => import("./components/portals/CustomerPortalView"));
@@ -750,6 +751,7 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
   // the path. Possession of the link is the authorisation — see
   // estimatePortal.ts for why it is not a login.
   "my-estimate":             MyEstimate,
+  "verify-email":            VerifyEmail,
   // Public: shoppers check out as guests, so the portal must be reachable
   // without a login. The order number alone proves nothing — the server also
   // requires the email on the order to match.
