@@ -53,6 +53,9 @@ import {
 import { ATTESTATION, estimateBasis } from "./estimateBasis.ts";
 import { SURCHARGES } from "./hazardRules.ts";
 import { signupOfferFor } from "./signupIncentive.ts";
+import { resolveDiscountFor } from "./discount-grants.tsx";
+import { applyEstimateDiscount, signupComponent } from "./trashEstimateDiscount.ts";
+import { QUOTE_DISCOUNT_CAP_PERCENT } from "./discounts.ts";
 import {
   mintJunkLink, keyForToken, junkLinkState, junkLinkKey, principalFor, junkLinkUrl,
   JUNK_LINK_MAX_USES,
@@ -1008,7 +1011,16 @@ trashEstimatorRouter.get("/estimates", async (c: any) => {
     .filter((r) => r && (staff || String(r.customerEmail || "").toLowerCase() === email))
     .sort((a, b) => String(b?.createdAt || "").localeCompare(String(a?.createdAt || "")));
 
-  return c.json({ success: true, estimates: visible, staff });
+  /*
+   * Resolved ONCE for the caller, then applied to each of their own. Staff get
+   * the list undiscounted — see `discountForCustomer`.
+   */
+  const resolved = staff ? null : await discountForCustomer(email);
+  const priced = resolved
+    ? visible.map((r) => withDiscount(r, resolved))
+    : visible;
+
+  return c.json({ success: true, estimates: priced, staff });
 });
 
 /**
@@ -1518,6 +1530,74 @@ trashEstimatorRouter.post("/estimates/:id/schedule", async (c: any) => {
   return c.json({ success: true, estimate: updated, appointment });
 });
 
+/**
+ * WHAT THIS CUSTOMER ACTUALLY PAYS, DISCOUNTS INCLUDED.
+ *
+ * Eric: "lets make sure the pricer is linked to the customer portal then
+ * checkout with all discounts."
+ *
+ * The 5% was advertised by `signupOfferFor` and deducted by nothing. This is
+ * where it becomes real for somebody who HAS an account: the discount is
+ * resolved through `resolveDiscountFor` — their plan, their grants, the 20%
+ * cap, all of it the one engine that already decides money here — with the
+ * signup offer added as a component so it stacks rather than being a second
+ * kind of discount applied a second way.
+ *
+ * It is COMPUTED ON READ, never written onto the estimate. A percentage
+ * frozen onto a record goes stale the moment a plan changes or a grant
+ * expires, and the stale copy is the one somebody quotes back at you. The
+ * figure is fixed when a price is ACCEPTED, which is the only moment it
+ * should stop moving.
+ *
+ * Resolved once per request and applied to every estimate in the list,
+ * because it is the same customer each time and `resolveDiscountFor` reads
+ * the store.
+ */
+function withDiscount(record: any, resolved: any): any {
+  if (!record) return record;
+  /*
+   * No discount on a job that needs a site visit, for the same reason
+   * `signupOfferFor` returns null for one: the price is not settled, so a
+   * percentage off it is a figure off a figure nobody has agreed.
+   */
+  if (record.needsSiteVisit) return record;
+  const applied = applyEstimateDiscount(record.lines, resolved);
+  if (applied.percent <= 0) return record;
+  return { ...record, discount: applied };
+}
+
+/**
+ * The discount for one customer, or nothing for staff reading somebody else's.
+ *
+ * Staff see the undiscounted estimate deliberately: the office is looking at
+ * what the job is worth, and a customer's plan discount shown on the staff
+ * list would be read as the job having got cheaper.
+ */
+async function discountForCustomer(email: string): Promise<any | null> {
+  if (!email) return null;
+  try {
+    const resolved = await resolveDiscountFor({ customerEmail: email, context: "quote" });
+    /*
+     * The signup offer is theirs by virtue of having an account — which is
+     * what it was offered for. Added here rather than stored as a grant per
+     * customer, because a grant row per signup is bookkeeping for a rule that
+     * is the same for everybody.
+     */
+    const withSignup = {
+      ...resolved,
+      components: [...(resolved.components || []), signupComponent()],
+    };
+    const requested = withSignup.components.reduce((sum: number, x: any) => sum + Number(x?.percent || 0), 0);
+    /* Re-capped, because adding a component after the resolver ran would
+       otherwise slip past the ceiling it exists to enforce. */
+    const cap = QUOTE_DISCOUNT_CAP_PERCENT;
+    return { ...withSignup, requestedPercent: requested, percent: Math.min(cap, requested), capped: requested > cap };
+  } catch (err) {
+    console.log(`[trash-estimator] could not resolve a discount: ${(err as any)?.message || err}`);
+    return null;
+  }
+}
+
 /** GET /trash-estimator/estimates/:id — the caller's own, or nothing. */
 trashEstimatorRouter.get("/estimates/:id", async (c: any) => {
   const email = c.get("actorEmail");
@@ -1532,6 +1612,9 @@ trashEstimatorRouter.get("/estimates/:id", async (c: any) => {
    * way out, an hour at a time — the rule `mediaSigning.ts` already sets for
    * every other piece of job media on this platform.
    */
+  const resolvedOne = await discountForCustomer(email);
+  const priced = withDiscount(record, resolvedOne);
+
   let media: string[] = [];
   try {
     const signed = await signMediaValues(serviceClient(), record.mediaRefs || []);
@@ -1541,5 +1624,6 @@ trashEstimatorRouter.get("/estimates/:id", async (c: any) => {
     media = [];
   }
 
-  return c.json({ success: true, estimate: { ...record, media } });
+  /* `priced`, not `record` — the discount is the point of reading this. */
+  return c.json({ success: true, estimate: { ...priced, media } });
 });
