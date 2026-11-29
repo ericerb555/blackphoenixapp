@@ -75,7 +75,33 @@ const REPORT_PORT = Number(process.env.SMOKE_REPORT_PORT) || 9911;
 // afford one browser each and get an honest answer. The full sweep still
 // batches, because three hundred and thirty browsers is not a trade worth
 // making.
-const BATCH = Number(argFor('--batch') || (process.argv.includes('--all') ? 15 : 1));
+/**
+ * ONE PAGE PER DOCUMENT IN MOBILE MODE, whatever `--batch` says.
+ *
+ * Eric, 2026-11-29, after the crowding check landed: "so whats the plan to fix
+ * this". This is the first part of it, because every number the mobile sweep
+ * produced was suspect until it was true.
+ *
+ * Stacking fifteen pages into one document breaks the measurement these
+ * checks depend on. A page laid out with `h-full` or `h-screen` has nothing
+ * to be full OF when it is the fourth of fifteen in a tall scroll container,
+ * so its rows collapse onto each other — which is how `master-schedule` came
+ * to report a button 1px from a search field that its own markup puts two
+ * `p-4` blocks and a border apart. It also reported 29 crowded pairs stacked
+ * and zero on its own, and a measurement that disagrees with itself is not
+ * evidence of anything.
+ *
+ * The existing `covered` check already says fixed-position overlap "needs one
+ * page per document, which is what the browser sweep is for". It needed it
+ * here too, for the same reason and one layer down.
+ *
+ * It costs time — 372 documents instead of 25 — so it applies only to
+ * `--mobile`, which is an audit somebody asks for, not the check that runs
+ * before every commit.
+ */
+const BATCH = process.argv.includes('--mobile')
+  ? 1
+  : Number(argFor('--batch') || (process.argv.includes('--all') ? 15 : 1));
 // A targeted run has only a handful of batches, so it can afford to wait.
 // Sixty seconds because the design centre and the deck designer now carry
 // WebGL viewers, and software-rendered 3D in a headless browser is slow —
@@ -842,20 +868,65 @@ if (MOBILE) {
    * between two boxes, and that distance does not depend on `pointer:
    * coarse` the way the 44px floor does.
    */
+  /*
+   * PAGES THE HARNESS NEVER REALLY SAW, named before anything else is
+   * believed about them.
+   *
+   * Every count above is a count of defects, so zero reads as a pass — and a
+   * page that rendered no controls scores zero on all of them. That is how
+   * `unified-project-pipeline` came back clean while being the page Eric was
+   * complaining about: its toolbar appears when there are items, and the
+   * harness has none.
+   *
+   * Four is the line because a real screen has more than that and a shell has
+   * fewer; it is a smell test, not a measurement, and it is reported as one.
+   */
   console.log('');
-  const tight = seen.filter((r) => r.mobile?.crowded > 0)
-    .sort((a, b) => b.mobile.crowded - a.mobile.crowded);
-  if (!tight.length) {
-    console.log('  no two controls are closer than 8px — nothing crowded.');
+  const empty = seen.filter((r) => (r.mobile?.controls ?? 0) < 4);
+  if (empty.length) {
+    console.log(`  ${empty.length} page(s) rendered almost no controls — a clean score here means`);
+    console.log('  the harness never saw the screen, not that the screen is fine:');
+    for (const r of empty.slice(0, 15)) {
+      console.log(`    ${r.name.padEnd(34)} ${String(r.mobile?.controls ?? 0).padStart(3)} control(s)`);
+    }
+    if (empty.length > 15) console.log(`    …and ${empty.length - 15} more, all in last-run.json`);
   } else {
-    const pairs = tight.reduce((n, r) => n + r.mobile.crowded, 0);
+    console.log('  every page rendered controls — nothing scored clean by being empty.');
+  }
+
+  console.log('');
+  const tight = seen.filter((r) => r.mobile?.crowdedAcross > 0)
+    .sort((a, b) => b.mobile.crowdedAcross - a.mobile.crowdedAcross);
+  if (!tight.length) {
+    console.log('  no two controls sit closer than 8px side by side — nothing crowded.');
+  } else {
+    const pairs = tight.reduce((n, r) => n + r.mobile.crowdedAcross, 0);
     console.log(`  ${pairs} pair(s) of controls under 8px apart, on ${tight.length} page(s) —`);
     console.log('  a thumb lands on about 45px and the gap decides which one it hits:');
     for (const r of tight.slice(0, 20)) {
-      console.log(`    ${r.name.padEnd(34)} ${String(r.mobile.crowded).padStart(3)}  ${r.mobile.crowdedWorst || ''}`);
+      console.log(`    ${r.name.padEnd(34)} ${String(r.mobile.crowdedAcross).padStart(3)}  ${r.mobile.crowdedWorst || ''}`);
     }
     if (tight.length > 20) console.log(`    …and ${tight.length - 20} more, all in last-run.json`);
   }
+  /*
+   * Stacked pairs, counted and held back.
+   *
+   * The harness gives a page a scroll container rather than a viewport, so
+   * every `h-full` or `h-screen` layout collapses and its rows land on top of
+   * each other. `master-schedule` draws a button its own `py-3` makes about
+   * 44px tall as 26px, with the next row flush beneath it — that is the 1px
+   * pair reported on six pages, and it is the harness rather than the page.
+   *
+   * Width does not have this problem: the column really is 390px. So the
+   * side-by-side list above is a worklist and this is a list for a device.
+   */
+  const down = seen.reduce((n, r) => n + (r.mobile?.crowdedDown || 0), 0);
+  if (down) {
+    console.log(`\n  ${down} more pair(s) are stacked under 8px apart — NOT a finding here:`);
+    console.log('  page height collapses in this harness, so a vertical gap is a candidate');
+    console.log('  for a real device rather than a measurement.');
+  }
+
   const flush = seen.reduce((n, r) => n + (r.mobile?.flush || 0), 0);
   if (flush) {
     console.log(`\n  ${flush} pair(s) share an edge exactly — usually deliberate (a segmented`);

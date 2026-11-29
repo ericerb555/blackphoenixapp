@@ -120,8 +120,26 @@ interface MobileFindings {
    * it". A 0px gap is reported separately below.
    */
   crowded: number;
+  /** Pairs side by side. The 390px width is real, so these are a worklist. */
+  crowdedAcross: number;
+  /** Pairs stacked. Height collapses in this harness, so these are candidates. */
+  crowdedDown: number;
   /** The tightest pair, named with the gap, so it is actionable without a rerun. */
   crowdedWorst?: string;
+  /**
+   * How many controls this page actually put on screen.
+   *
+   * WITHOUT THIS, A PAGE THAT RENDERED NOTHING LOOKS LIKE A PAGE WITH NOTHING
+   * WRONG. Every count in this report is a count of defects, so zero reads as
+   * good news — and `unified-project-pipeline` and `master-schedule` both
+   * reported a clean sweep while rendering no controls at all, one because
+   * its toolbar needs data and one because it had not finished mounting.
+   *
+   * A screen with twenty buttons reporting zero of everything is not a pass,
+   * it is a page the harness never saw, and the two have to be told apart
+   * before anybody works a list.
+   */
+  controls: number;
   /**
    * Controls sharing an edge exactly.
    *
@@ -428,6 +446,8 @@ function measure(root: HTMLElement): MobileFindings {
    * into a short one, which matters because this runs for 376 pages.
    */
   let crowded = 0;
+  let crowdedAcross = 0;
+  let crowdedDown = 0;
   let flush = 0;
   let crowdedWorst: string | undefined;
   let tightest = Infinity;
@@ -467,6 +487,24 @@ function measure(root: HTMLElement): MobileFindings {
       if (gap < 0.5) { flush++; continue; }
       if (gap >= FLOOR) continue;
 
+      /*
+       * SIDE BY SIDE IS EVIDENCE; STACKED IS A LEAD.
+       *
+       * The width here is real — the page is laid out in a 390px column, and
+       * two buttons 4px apart across are 4px apart on a phone.
+       *
+       * The height is not. This harness gives a page a scroll container, not
+       * a viewport, so anything laid out with `h-full`, `h-screen` or a
+       * `flex-1` column collapses: `master-schedule` draws a button that its
+       * own `py-3` makes about 44px tall as 26px, and the row below it lands
+       * flush underneath. That is the 1px pair reported on six pages, and it
+       * is the harness, not the page.
+       *
+       * So they are counted apart. The horizontal number is a worklist; the
+       * vertical one is a list of candidates for a real device.
+       */
+      if (overlapsVertically) crowdedAcross++; else crowdedDown++;
+
       crowded++;
       if (gap < tightest) {
         tightest = gap;
@@ -492,7 +530,7 @@ function measure(root: HTMLElement): MobileFindings {
   return {
     widest: Math.round(widest), bleed, bleedWorst,
     tinyFields, tinyFieldWorst, smallTargets, covered, coveredWorst,
-    crowded, crowdedWorst, flush,
+    crowded, crowdedAcross, crowdedDown, crowdedWorst, flush, controls: targets.length,
   };
 }
 
