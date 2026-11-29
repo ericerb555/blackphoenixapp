@@ -88,3 +88,35 @@ test('a silly expiry is clamped rather than printed', () => {
     assert.ok(!/works for (0|-5|NaN) days/.test(html), String(days));
   }
 });
+
+/* ── who the email is sent to, and who it is NOT ────────────────────────── */
+
+import { readFileSync } from 'node:fs';
+
+test('A PREVIEW DOES NOT EMAIL THE CUSTOMER', () => {
+  /*
+   * `generate-link` began sending this email on 2026-11-29. "Preview as
+   * customer" in the quote editor calls that same route — and did not say it
+   * was a preview, so from that deploy until this test every preview sent the
+   * customer their quote: a link, a price and a deposit request they had not
+   * been shown on purpose, from a button whose whole promise is that it only
+   * looks.
+   *
+   * Asserted at the call site rather than on the route, because the route is
+   * right: sending is the default, and a caller that must not send has to say
+   * so.
+   */
+  const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8');
+  const call = editor.slice(editor.indexOf('const handlePreviewAsCustomer'));
+  const body = call.slice(0, call.indexOf('});') + 3);
+  assert.match(body, /quotes\/generate-link/);
+  assert.match(body, /notify: false/, 'the preview must opt out of the email');
+});
+
+test('and the route sends unless a caller opts out', () => {
+  // The default is the point: a quote link that is minted and not sent is how
+  // customers were left waiting while the pipeline announced "Quote sent!".
+  const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+  assert.match(server, /if \(body\.notify === false\)/);
+  assert.match(server, /Not sent: the caller asked for the link only\./);
+});

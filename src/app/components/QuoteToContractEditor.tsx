@@ -2307,7 +2307,22 @@ export function QuoteToContractEditor({
       const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/quotes/generate-link`, {
         method: 'POST',
         headers: await quoteAuthHeaders(true),
-        body: JSON.stringify({ quoteId }),
+        /**
+         * `notify: false` — A PREVIEW MUST NOT EMAIL THE CUSTOMER.
+         *
+         * `generate-link` started sending the quote-link email on 2026-11-29
+         * ("check if it emails and wire it if not"), and this call did not say
+         * it was a preview. So from that deploy until this fix, a staff member
+         * pressing "Preview as customer" sent the customer their quote — a
+         * link, a price and a deposit request they had not been shown on
+         * purpose, triggered by a button whose whole promise is that it only
+         * LOOKS.
+         *
+         * The link is still minted, and the warning above still stands: a
+         * preview issues a real, sendable credential. What it no longer does
+         * is put that credential in somebody's inbox.
+         */
+        body: JSON.stringify({ quoteId, notify: false }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.link) {
