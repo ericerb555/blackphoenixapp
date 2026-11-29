@@ -86,8 +86,44 @@ interface QREntry {
 
 const STORAGE_KEY = 'bp_qr_codes';
 
+/**
+ * The codes deliberately deleted, by id.
+ *
+ * Eric: "make sure when i create a new qr code that it stays in the app qr
+ * section unless i delete it so make sure i can delete if i need to."
+ *
+ * The first half was already fixed, and the fix is what broke the second.
+ * `persistCodes` posts the WHOLE list and the load MERGES rather than
+ * replaces — so anything the server still holds is kept, which is what
+ * stopped new codes vanishing. But a delete whose save is refused leaves the
+ * code gone here and present there, and the next load brings it straight
+ * back. Worse, the self-healing push then re-sends it, so the code returns
+ * and is re-saved as though it had never been deleted.
+ *
+ * The merge cannot tell "the server has one I have not seen" from "the
+ * server has one I removed" without being told, so a deletion is recorded.
+ * A tombstone is dropped as soon as the server agrees the code is gone, so
+ * this list stays short and cannot resurrect an id somebody later reuses.
+ */
+const DELETED_KEY = 'bp_qr_deleted';
+
 function loadSaved(): QREntry[] {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
+}
+
+function loadDeleted(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DELETED_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : [];
+  } catch { return []; }
+}
+
+function rememberDeleted(ids: string[]) {
+  try {
+    // Bounded. A tombstone list that grows forever is a storage leak in the
+    // one place that is already short of room.
+    localStorage.setItem(DELETED_KEY, JSON.stringify(ids.slice(-200)));
+  } catch (err) { console.error('[QRCodeGenerator] could not record the deletion:', err); }
 }
 
 function persistCodes(codes: QREntry[]) {
@@ -131,7 +167,12 @@ function persistCodes(codes: QREntry[]) {
     .then((headers) => fetch(`${QR_SERVER}/qr-codes`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ codes }),
+      /*
+       * The deletions travel with the save. The server records them and
+       * refuses any later re-add, so a deletion made here cannot be undone
+       * by another device whose cache still holds the code.
+       */
+      body: JSON.stringify({ codes, deletedIds: loadDeleted() }),
     }))
     .then(async (res) => {
       const json = await res.json().catch(() => ({} as any));
@@ -239,9 +280,29 @@ export default function QRCodeGenerator() {
         const json = await res.json();
         if (!json?.success || !Array.isArray(json.codes)) return;
 
-        const serverCodes: QREntry[] = json.codes;
+        const allServer: QREntry[] = json.codes;
+
+        /*
+         * A code this browser deleted does not come back, even though the
+         * server still has it. Without this the merge below treats it as one
+         * more code to keep — and then re-pushes it, re-saving something that
+         * was deliberately removed.
+         */
+        const tombstoned = new Set(loadDeleted());
+        const serverCodes = allServer.filter((c) => !tombstoned.has(String(c?.id)));
+        const stillThere = allServer.filter((c) => tombstoned.has(String(c?.id))).length;
+
+        /*
+         * Tombstones the server has already honoured are dropped. Keeping them
+         * forever would mean an id reused later could never appear, and the
+         * list is in localStorage, which is short of room as it is.
+         */
+        const serverHas = new Set(allServer.map((c) => String(c?.id)));
+        const stillNeeded = loadDeleted().filter((id) => serverHas.has(id));
+        if (stillNeeded.length !== tombstoned.size) rememberDeleted(stillNeeded);
+
         const serverIds = new Set(serverCodes.map((c) => c?.id));
-        const localOnly = loadSaved().filter((c) => c?.id && !serverIds.has(c.id));
+        const localOnly = loadSaved().filter((c) => c?.id && !serverIds.has(c.id) && !tombstoned.has(String(c?.id)));
         const merged = [...serverCodes, ...localOnly];
 
         setSaved(merged);
@@ -253,8 +314,19 @@ export default function QRCodeGenerator() {
 
         // Anything the server was missing goes back up, so a failed earlier
         // save heals itself rather than waiting to be noticed.
-        if (localOnly.length > 0) {
-          console.warn(`[QRCodeGenerator] ${localOnly.length} code(s) were only on this device — re-saving.`);
+        /*
+         * Pushed back up when the server is behind in EITHER direction: it is
+         * missing something this browser has, or it is still holding something
+         * this browser deleted. The second was the gap — a refused delete used
+         * to sit there until somebody noticed the code had reappeared.
+         */
+        if (localOnly.length > 0 || stillThere > 0) {
+          if (stillThere > 0) {
+            console.warn(`[QRCodeGenerator] ${stillThere} deleted code(s) are still on the server — removing again.`);
+          }
+          if (localOnly.length > 0) {
+            console.warn(`[QRCodeGenerator] ${localOnly.length} code(s) were only on this device — re-saving.`);
+          }
           persistCodes(merged);
         }
       } catch (err) {
@@ -319,10 +391,20 @@ export default function QRCodeGenerator() {
     toast.success('Downloaded!');
   }
 
+  /**
+   * Delete it here, and remember that it was deleted.
+   *
+   * The tombstone is written BEFORE the save goes out, because the save is
+   * the part that can fail. Recording it afterwards on success only would
+   * mean the one case that needs the record — a refused save — is the one
+   * case that does not get it.
+   */
   function deleteSaved(id: string) {
     const updated = saved.filter(e => e.id !== id);
     setSaved(updated);
+    rememberDeleted([...loadDeleted().filter((x) => x !== id), id]);
     persistCodes(updated);
+    toast.success('QR code deleted.');
   }
 
   function copyUrl(url: string) {

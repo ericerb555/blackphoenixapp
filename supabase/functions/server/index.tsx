@@ -48,10 +48,8 @@ import { companyLogoRoutes } from "./companyLogoRoutes.tsx";
 import { isStaffRequest, verifiedActor } from "./requireStaff.ts";
 import { runStorageBackup, expectedBackupSecret } from "./storageBackupRoutes.ts";
 import { LATEST_MANIFEST_KEY } from "./storageBackup.ts";
-import {
-  QR_CODES_KEY, sanitizeCodes, isSendableUrl, smsTextFor, emailSubjectFor,
-  emailHtmlFor, attachmentNameFor,
-} from "./qrCodes.ts";
+import { QR_CODES_KEY, sanitizeCodes, isSendableUrl, smsTextFor, emailSubjectFor,
+  emailHtmlFor, attachmentNameFor, QR_DELETED_KEY, sanitizeDeletedIds } from "./qrCodes.ts";
 import { sendCompanyEmail } from "./email-center.tsx";
 import { withholdProviderContact } from "./bidRouterContact.ts";
 import { loadQuotePricingContext, repricerDeps } from "./quotePricingContext.ts";
@@ -20266,9 +20264,40 @@ app.post('/make-server-3eae23a6/qr-codes', async (c) => {
    * every time, so refusing the request would cost somebody every code they
    * have.
    */
+  /*
+   * DELETIONS ARE RECORDED AND HONOURED. See `QR_DELETED_KEY`: the list is
+   * shared, the whole thing is posted every save, and the client merges on
+   * load — so without this, one device's stale cache quietly re-adds a code
+   * another device deleted.
+   *
+   * The incoming tombstones are merged in rather than replacing, because the
+   * client sends only what IT knows about and another device may have deleted
+   * something since.
+   */
+  const known = sanitizeDeletedIds(await kv.get(QR_DELETED_KEY).catch(() => null));
+  const incoming = sanitizeDeletedIds((body as any)?.deletedIds);
+  const deleted = sanitizeDeletedIds([...incoming, ...known]);
+
   const codes = sanitizeCodes((body as any)?.codes);
-  await kv.set(QR_CODES_KEY, codes);
-  return c.json({ success: true, saved: codes.length });
+  const tombstoned = new Set(deleted);
+  const kept = codes.filter((entry: any) => !tombstoned.has(String(entry?.id)));
+  const refused = codes.length - kept.length;
+
+  /*
+   * Only the tombstones that still matter are stored. One for a code nobody
+   * is trying to re-add any more is just a row growing forever, and an id can
+   * never come back on its own — they are generated per code.
+   */
+  const live = new Set(kept.map((entry: any) => String(entry?.id)));
+  const stillUseful = deleted.filter((id) => !live.has(id));
+
+  await kv.set(QR_CODES_KEY, kept);
+  if (stillUseful.length || known.length) await kv.set(QR_DELETED_KEY, stillUseful);
+
+  if (refused > 0) {
+    console.log(`[qr-codes] refused ${refused} re-add(s) of deleted code(s)`);
+  }
+  return c.json({ success: true, saved: kept.length, refusedDeleted: refused });
 });
 
 /**
