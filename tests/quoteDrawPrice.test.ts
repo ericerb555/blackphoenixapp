@@ -190,7 +190,10 @@ test('the return leg for a link customer does not ask for a sign-in', () => {
   /* Cut at the next route, or the window runs into `payments/complete`
      below — which does demand a session, correctly, and would have made this
      assertion pass for the wrong reason. */
-  const from = server.slice(server.indexOf("payments/complete-quote'"));
+  /* By its registration, not by the path string — the path also appears in
+     PUBLIC_POST_PATHS above, whose note quotes "Sign in required." and so
+     matched the very thing this test is checking is absent. */
+  const from = server.slice(server.indexOf("app.post('/make-server-3eae23a6/payments/complete-quote'"));
   const route = from.slice(0, from.indexOf('app.post(', 40));
   assert.ok(!/financialActor|Sign in/.test(route), 'no session is demanded');
   // But it is still proved: the presented session id must be the one we opened.
@@ -199,4 +202,27 @@ test('the return leg for a link customer does not ask for a sign-in', () => {
   assert.match(route, /verified\.payment_status !== 'paid'/);
   // And it must never be a way to settle anything else.
   assert.match(route, /!payment\.quoteId \|\| !payment\.depositBasis/);
+});
+
+test('AND IT IS REACHABLE — the auth wall lets that one path through', () => {
+  // Probed on production before this was added: the route answered
+  // "Sign in required." to a customer who had already paid. A 401 here
+  // protects nothing, because the money has already moved; it only loses the
+  // record. Public at the wall, proved at the door — the assertions above are
+  // that door.
+  const list = server.slice(server.indexOf('const PUBLIC_POST_PATHS'));
+  const body = list.slice(0, list.indexOf('\n];'));
+  assert.match(body, /^\s*'\/payments\/complete-quote',$/m);
+  // The authenticated routes must NOT be on it.
+  assert.ok(!/'\/payments\/complete',/.test(body), 'the signed-in route stays behind the wall');
+  assert.ok(!/'\/payments\/confirm',/.test(body), 'and so does the secret one');
+  assert.ok(!/'\/payments\/create-checkout',/.test(body), 'and the general checkout');
+});
+
+test('the by-token pay route needs no wall entry — the prefix already covers it', () => {
+  // `/quotes/by-token/` is a PUBLIC_PREFIX because reading and signing a quote
+  // from a link were already public. Paying one belongs in the same family,
+  // and putting it there means no new surface was opened at the wall.
+  const prefixes = server.slice(server.indexOf('const PUBLIC_PREFIXES'));
+  assert.match(prefixes.slice(0, prefixes.indexOf('\n];')), /'\/quotes\/by-token\/',/);
 });

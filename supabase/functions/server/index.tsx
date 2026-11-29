@@ -1445,6 +1445,36 @@ const PUBLIC_POST_PATHS = [
   '/screening/webhook',
 
   /**
+   * The return leg for a quote paid from a share link.
+   *
+   * Eric, 2026-11-29: "yes do the link for the final payment too then i can
+   * test it".
+   *
+   * The payer has NO ACCOUNT — that is the premise of a quote link, and the
+   * read and the signature on the same quote are already public by token. The
+   * money has already moved by the time Stripe sends them here, so a 401 on
+   * this path does not protect anything: it only loses the record of a
+   * payment that happened. Probed on production before this was added, and
+   * that is exactly what it answered — "Sign in required." to a customer who
+   * had just paid.
+   *
+   * Public at the wall, PROVED at the door — the shape `/sms/test` and
+   * `/screening/webhook` above already use. The handler refuses unless the
+   * caller presents both the payment id we minted and the exact Stripe
+   * session id stored on that payment, then asks Stripe itself whether it was
+   * paid. Nothing the body says about the amount, the status or the quote is
+   * believed.
+   *
+   * It meets the bar this list sets. It can only ever settle a payment that
+   * carries `quoteId` AND `depositBasis` — an invoice, a subscription, a store
+   * order or a gift card is refused outright — it grants the caller no
+   * account and no access, and it answers with their own payment's figures
+   * and nothing else to read. "No such payment" and "not a quote payment"
+   * give the same reply, so it cannot be used to discover which ids exist.
+   */
+  '/payments/complete-quote',
+
+  /**
    * The STORE payment webhook, forwarded from `stripe-webhooks` after it has
    * verified Stripe's signature — and the sibling of the entry above, which
    * is how this was found.
