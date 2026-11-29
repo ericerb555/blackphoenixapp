@@ -40,6 +40,53 @@ export const QR_CODES_KEY = "qr_codes:default";
 export const MAX_SAVED_CODES = 60;
 
 /**
+ * The codes deliberately deleted, by id.
+ *
+ * Eric: "make sure when i create a new qr code that it stays in the app qr
+ * section unless i delete it so make sure i can delete if i need to."
+ *
+ * WHY THE SERVER HAS TO HOLD THIS, not just the browser.
+ *
+ * `QR_CODES_KEY` is ONE list shared by the office, the client posts the whole
+ * list on every save, and `QRCodeGenerator` merges on load rather than
+ * replacing — all three deliberate, and together they resurrect a deletion.
+ * Delete a code on the desktop and the server loses it; open the page on a
+ * phone whose cache still has it and that phone sees a code the server is
+ * "missing", pushes it back up, and the deletion is undone by a device that
+ * was not even involved.
+ *
+ * A browser-side record cannot fix that, because the browser doing the
+ * resurrecting is not the one that deleted. So the deletion is recorded here
+ * and any re-add of that id is refused, whoever sends it.
+ *
+ * Ids are generated fresh per code, so a tombstone never blocks somebody
+ * making the same QR again — only the exact entry that was removed.
+ */
+export const QR_DELETED_KEY = "qr_codes:deleted";
+
+/**
+ * Bounded, and the bound is why it is a plain list of ids.
+ *
+ * Six hundred is ten times the cap on live codes, so it cannot be reached by
+ * ordinary use, and dropping the oldest is safe: a tombstone only matters
+ * while some device still has that code cached.
+ */
+export const MAX_DELETED_IDS = 600;
+
+/** Ids from a request body, trimmed and deduplicated. */
+export function sanitizeDeletedIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const v of raw) {
+    if (typeof v !== "string") continue;
+    const id = v.trim().slice(0, 120);
+    if (id && !out.includes(id)) out.push(id);
+    if (out.length >= MAX_DELETED_IDS) break;
+  }
+  return out;
+}
+
+/**
  * A QR PNG that needs more than this is not a QR PNG.
  *
  * 256 KB against a typical 2–8 KB. Generous enough for a large, high-contrast
