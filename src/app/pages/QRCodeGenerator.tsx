@@ -62,7 +62,29 @@ const PRESET_LINKS = [
   { id: 'local',   label: '📍 Local Offer Page',     url: `${BASE_URL}/local`,        description: '15% off opt-in for ad campaigns' },
   { id: 'loyalty', label: '🔥 Rewards Program',      url: `${BASE_URL}/loyalty`,      description: 'Let customers check/join rewards' },
   { id: 'quote',   label: '📋 Request a Quote',      url: `${BASE_URL}/get-quote`,    description: 'Service leads from flyers & signs' },
-  { id: 'reviews', label: '⭐ Leave a Review',       url: `https://g.page/r/your-google-review-link/review`, description: 'Boost Google reviews from physical ads' },
+  /*
+   * THE JUNK PRICER, AND WHY IT IS ITS OWN PRESET.
+   *
+   * Eric's saved 'Junk Removal' code pointed at
+   * `…vercel.app/sign-up?next=trash-estimate` — a sign-up wall on a
+   * per-deployment host. Both halves are wrong for something printed: the
+   * anonymous pricer exists precisely so a stranger can get a price without
+   * an account ("anyone can try the pricer", three a day per address), and a
+   * build-specific vercel.app URL stops resolving when that build is gone.
+   *
+   * There was no preset for the pricer, which is almost certainly why the
+   * link was hand-built. One click now gives the right destination on the
+   * real domain.
+   */
+  { id: 'junk',    label: '🗑️ Junk Removal Pricer', url: `${BASE_URL}/junk-pricer`,  description: 'Instant price from photos — no account needed' },
+  /*
+   * STILL A PLACEHOLDER. `your-google-review-link` is not a Google place id,
+   * and this URL has been sitting in the preset list ready to be printed on
+   * an invoice or a thank-you card. `handleGenerate` refuses it rather than
+   * producing a code that sends a happy customer to a dead page — the one
+   * QR whose whole purpose is a five-star review.
+   */
+  { id: 'reviews', label: '⭐ Leave a Review',       url: `https://g.page/r/your-google-review-link/review`, description: 'Paste your real Google review link below first' },
   { id: 'social',  label: '📱 Follow on Social',     url: `${BASE_URL}/social`,       description: 'Grow your social following' },
 ];
 
@@ -354,8 +376,32 @@ export default function QRCodeGenerator() {
     } catch { /* silent */ }
   }
 
+  /**
+   * Destinations that must never be printed.
+   *
+   * A QR code is the one link nobody can proof-read: it goes onto a sign or
+   * an invoice and is scanned months later by somebody who cannot see where
+   * it points. So the two mistakes that survive that journey are refused
+   * here rather than explained in a tooltip.
+   */
+  function unprintable(url: string): string | null {
+    if (/your-google-review-link|example\.com|YOUR_|changeme/i.test(url)) {
+      return 'That is still the placeholder link. Paste your real Google review URL into the custom field first.';
+    }
+    /*
+     * A per-deployment host. It resolves today and will not after the next
+     * build, and printed codes outlive builds by years.
+     */
+    if (/vercel\.app/i.test(url)) {
+      return 'That points at a build-specific vercel.app address, which stops working after the next deploy. Use theblackphoenixcompany.com.';
+    }
+    return null;
+  }
+
   async function handleGenerate() {
     if (!activeUrl) { toast.error('Enter a URL first'); return; }
+    const refusal = unprintable(activeUrl);
+    if (refusal) { toast.error(refusal, { duration: 10000 }); return; }
     setGenerating(true);
     try {
       /*
