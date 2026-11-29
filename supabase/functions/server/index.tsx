@@ -107,6 +107,7 @@ import { invoiceAfterRefund, planRefund, refundableOf } from "./refundMath.ts";
 import { quoteDepositPrice } from "./quoteDepositPrice.ts";
 import { buildQuoteLinkEmail } from "./quoteLinkEmail.ts";
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
+import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL } from "./cardFee.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
   expectationFrom,
@@ -15082,6 +15083,38 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
       lineItems[`line_items[${line}][price_data][product_data][name]`] = 'Tip for the crew';
       lineItems[`line_items[${line}][price_data][unit_amount]`] = String(Math.round(tip * 100));
       lineItems[`line_items[${line}][quantity]`] = '1';
+      line += 1;
+    }
+    /**
+     * THE 3% CARD SURCHARGE, which this route never charged.
+     *
+     * Eric, 2026-11-29: "make sure the 3 percent card processing fee is added
+     * to each payment."
+     *
+     * The store cart and the standalone checkout page both applied it. This
+     * route — behind every deposit, every invoice payment and the quote link
+     * — did not, while the quote PDF, the invoice and the approval page all
+     * printed the notice saying 3% would be added when paying by card. The
+     * documents promised a surcharge the charge did not take.
+     *
+     * ITS OWN LINE, not folded into the amount. The customer sees it on the
+     * Stripe page before they pay and again on their statement, which is what
+     * makes it a disclosed surcharge rather than a surprise. It is charged on
+     * the whole transaction, tip included, because that is what the processor
+     * takes its percentage of.
+     *
+     * NOT PART OF WHAT THE JOB COSTS. `payment.amount` stays the deposit or
+     * the invoice figure, and the fee is recorded beside it — so the contract
+     * total, the schedule and any refund all go on meaning the same thing
+     * they meant before.
+     */
+    const cardFee = methodCarriesCardFee(paymentMethod) ? cardFeeOn(amount + tip) : 0;
+    if (cardFee > 0) {
+      lineItems[`line_items[${line}][price_data][currency]`] = 'usd';
+      lineItems[`line_items[${line}][price_data][product_data][name]`] = CARD_FEE_LABEL;
+      lineItems[`line_items[${line}][price_data][unit_amount]`] = String(Math.round(cardFee * 100));
+      lineItems[`line_items[${line}][quantity]`] = '1';
+      line += 1;
     }
 
     const session = await stripeCheckoutSession(new URLSearchParams({
@@ -15093,7 +15126,7 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
       'metadata[payment_id]': paymentId, 'metadata[invoice_id]': String(invoice?.id || ''),
       'metadata[tip]': String(tip || 0),
     }), rail);
-    const payment = { id: paymentId, invoiceId: invoice?.id || null, quoteId: quoteId || null, depositBasis, amount, tip, tipWorkRequestId: String(body.workRequestId || invoice?.workRequestId || invoice?.work_request_id || '') || null, tipMessage: String(body.tipMessage || '').slice(0, 500) || null, status: 'pending_confirmation', paymentMethod, customerEmail: user.email, recipientPortal: portal, paymentRail: rail, stripeCheckoutSessionId: session.id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    const payment = { id: paymentId, invoiceId: invoice?.id || null, quoteId: quoteId || null, depositBasis, amount, tip, cardFee, chargedTotal: Math.round((amount + tip + cardFee) * 100) / 100, tipWorkRequestId: String(body.workRequestId || invoice?.workRequestId || invoice?.work_request_id || '') || null, tipMessage: String(body.tipMessage || '').slice(0, 500) || null, status: 'pending_confirmation', paymentMethod, customerEmail: user.email, recipientPortal: portal, paymentRail: rail, stripeCheckoutSessionId: session.id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     await kv.set(`payment:${paymentId}`, payment);
     if (invoice) await kv.set(`invoice:${invoice.id}`, { ...invoice, paymentId, checkoutSessionId: session.id, status: invoice.status === 'draft' ? 'sent' : invoice.status, updatedAt: new Date().toISOString() });
     return c.json({ success: true, paymentId, checkoutUrl: session.url });
