@@ -93,7 +93,12 @@ test('and the payment record keeps the job figure separate from the fee', () => 
 test('the deposit acceptance records the job total, never the charged total', () => {
   // A contract for "the price plus the cost of paying by card" is not the
   // price anybody agreed.
-  const confirm = server.slice(server.indexOf('A PAID DEPOSIT ACCEPTS THE QUOTE'));
-  assert.match(confirm.slice(0, 1600), /quoteTotalOf\(quote\) \|\| Number\(quote\.totalCost\)/);
-  assert.ok(!/chargedTotal/.test(confirm.slice(0, 1600)), 'the fee must not reach the contract total');
+  /* `settleQuotePayment` is where the stamp is now made — one function for
+     all three payment routes. Sliced to its body rather than a fixed window
+     from the heading, which a longer comment quietly outgrew. */
+  const from = server.slice(server.indexOf('async function settleQuotePayment('));
+  const settle = from.slice(0, from.indexOf('\napp.post('));
+  assert.ok(settle.length > 200 && settle.length < 6000, 'the function body was located');
+  assert.match(settle, /quoteTotalOf\(quote\) \|\| Number\(quote\.totalCost\)/);
+  assert.ok(!/chargedTotal/.test(settle), 'the fee must not reach the contract total');
 });
