@@ -533,6 +533,38 @@ function IncludeToggle({ on, onToggle, noun }: { on: boolean; onToggle: () => vo
   );
 }
 
+/**
+ * ONE ROW, ONE SHAPE.
+ *
+ * Eric, 2026-11-30: "can you fix the buttons in the top of the quote editor
+ * as well the are all mis matched".
+ *
+ * They were. Seven controls across that toolbar, each written at a
+ * different moment and each picking its own look: orange filled, orange
+ * outline, purple outline, blue outline, grey outline, red outline — five
+ * accent colours for one row of actions. And only one of them carried
+ * `min-h-11`, so it stood a few pixels taller than its neighbours, which is
+ * the part the eye actually catches.
+ *
+ * THE COLOUR WAS CARRYING NO MEANING. Purple for the estimator and blue for
+ * the customer view did not say anything about either — they were just the
+ * colour that was to hand. Five accents in a row means none of them reads
+ * as emphasis, so the one button that genuinely matters could not stand out
+ * by being coloured, because everything already was.
+ *
+ * So: one quiet shape for everything that merely looks or navigates, ONE
+ * filled button for the action that sends money requests, and red kept for
+ * the only destructive control. `min-h-11` on all of them — the row is used
+ * on a phone, where a 44px target is the difference between pressing a
+ * button and pressing near it.
+ */
+const TOOLBAR_BTN = 'inline-flex min-h-11 items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-all disabled:opacity-50';
+/** Looks, navigates, opens a panel. The default. */
+const TOOLBAR_QUIET = `${TOOLBAR_BTN} border border-[#2A2A2A] bg-[#141414] text-gray-300 hover:border-gray-500 hover:text-white`;
+/** Pressed state for the quiet buttons that toggle something. */
+const TOOLBAR_QUIET_ON = `${TOOLBAR_BTN} border border-[#ea580c]/50 bg-[#ea580c]/15 text-[#ea580c]`;
+/** The one action in this row that asks a customer for money. */
+const TOOLBAR_PRIMARY = `${TOOLBAR_BTN} bg-[#ea580c] text-white hover:bg-[#f97316]`;
 export function QuoteToContractEditor({
   workRequest,
   onClose,
@@ -4317,11 +4349,7 @@ export function QuoteToContractEditor({
           <div className="flex items-center gap-3">
             <button
               onClick={() => setShowWorkRequestDrawer(v => !v)}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition-all ${
-                showWorkRequestDrawer
-                  ? 'bg-orange-600 text-white'
-                  : 'bg-orange-600/20 border border-orange-500/40 text-orange-300 hover:bg-orange-600/30'
-              }`}
+              className={showWorkRequestDrawer ? TOOLBAR_QUIET_ON : TOOLBAR_QUIET}
             >
               👁 {showWorkRequestDrawer ? 'Hide' : 'View'} Work Request
             </button>
@@ -4340,7 +4368,7 @@ export function QuoteToContractEditor({
               <button
                 onClick={() => setPreviewDoc(true)}
                 title="See the quote as a document, print it, or save a PDF"
-                className="flex items-center gap-2 rounded-lg border border-[#2A2A2A] bg-[#141414] px-4 py-2 text-sm font-bold text-gray-300 transition-all hover:border-gray-500 hover:text-white"
+                className={TOOLBAR_QUIET}
               >
                 <FileText className="h-4 w-4" />
                 View / PDF
@@ -4357,7 +4385,7 @@ export function QuoteToContractEditor({
             <button
               onClick={openEstimatorPanel}
               title="Write instructions for the AI estimator and re-price the quote"
-              className="flex items-center gap-2 rounded-lg border border-purple-500/40 bg-purple-600/10 px-4 py-2 text-sm font-bold text-purple-300 transition-all hover:bg-purple-600/20"
+              className={TOOLBAR_QUIET}
             >
               <Sparkles className="h-4 w-4" />
               Ask the estimator
@@ -4378,7 +4406,7 @@ export function QuoteToContractEditor({
               <button
                 onClick={() => setEmailingQuote(true)}
                 title="Email this estimate to the customer as a PDF"
-                className="flex items-center gap-2 rounded-lg border border-[#ea580c]/40 bg-[#ea580c]/10 px-4 py-2 text-sm font-bold text-[#ea580c] transition-all hover:bg-[#ea580c]/20"
+                className={TOOLBAR_QUIET}
               >
                 <Mail className="h-4 w-4" />
                 Email customer
@@ -4468,7 +4496,7 @@ export function QuoteToContractEditor({
                 onClick={handleSendQuoteLink}
                 disabled={sendingLink}
                 title="Emails the customer their quote with a link to approve it and pay the deposit. Paying the deposit accepts the quote."
-                className="flex min-h-11 items-center gap-2 rounded-lg bg-[#ea580c] px-4 py-2 text-sm font-bold text-white transition-all hover:bg-[#f97316] disabled:opacity-50"
+                className={TOOLBAR_PRIMARY}
               >
                 {sendingLink
                   ? <Loader2 className="h-4 w-4 animate-spin" />
@@ -4481,7 +4509,7 @@ export function QuoteToContractEditor({
                 onClick={handlePreviewAsCustomer}
                 disabled={previewing}
                 title="Opens the real customer page in a new tab. Issues a share link, which expires and can be revoked."
-                className="flex items-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/10 px-4 py-2 text-sm font-bold text-blue-300 transition-all hover:bg-blue-600/20 disabled:opacity-50"
+                className={TOOLBAR_QUIET}
               >
                 {previewing
                   ? <Loader2 className="h-4 w-4 animate-spin" />
@@ -4505,11 +4533,11 @@ export function QuoteToContractEditor({
                       ? deleteBlockers.map((b) => b.detail).join(' ')
                       : 'Click again to continue — nothing is deleted until the last step'
                 }
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition-all disabled:opacity-50 ${
+                className={`${TOOLBAR_BTN} ${
                   deleteStep === 0
-                    ? 'bg-red-600/10 border border-red-500/40 text-red-300 hover:bg-red-600/20'
+                    ? 'border border-red-500/40 bg-red-600/10 text-red-300 hover:bg-red-600/20'
                     : deleteStep === 1
-                      ? 'bg-red-600/30 border border-red-500/60 text-red-200 hover:bg-red-600/40'
+                      ? 'border border-red-500/60 bg-red-600/30 text-red-200 hover:bg-red-600/40'
                       : 'bg-red-600 text-white hover:bg-red-500'
                 }`}
               >
