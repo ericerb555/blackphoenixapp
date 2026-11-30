@@ -302,3 +302,62 @@ test('a company rate and a quote override resolve together', () => {
   assert.equal(burdenFor({ laborBurdenPercent: 18 }, settings).rate, 0.18);
   assert.equal(burdenFor({ laborBurdenPercent: 0 }, settings).rate, 0);
 });
+
+/* ── the 100% burden that reached a customer quote ───────────────────────── */
+
+/**
+ * MICHAEL SAVERSE'S QUOTE, 2026-11-29. `laborBurdenPercent: 1`.
+ *
+ * Typed as 100 in the quote editor's burden box, divided by 100 on the way in,
+ * and read back by `asFraction` as a 1.0 fraction — a 100% burden. It added
+ * 15,140 to a 15,140 wage bill and roughly $10,000 to the quote, and the only
+ * hint anywhere was that the burden column happened to equal the labour column.
+ *
+ * Eric: "fix the burden it should be 30%."
+ *
+ * The convention itself is not the bug and is deliberately not changed here:
+ * `asFraction` reads anything above 1 as a percentage and anything at or below
+ * 1 as a fraction, which is unambiguous over every value either convention can
+ * produce — and the alternative, guessing per caller, is the fault that once
+ * shipped 40% overhead on every repriced quote. What was missing is anything
+ * that NOTICES. So these pin the arithmetic that made the typo expensive.
+ */
+test('A STORED 1 IS A HUNDRED PER CENT, and that is why it was so costly', () => {
+  const burden = burdenFor({ laborBurdenPercent: 1 }, { burdenPercent: 30 });
+  assert.equal(burden.rate, 1);
+  assert.equal(burden.factor, 2, 'a wage costs twice itself');
+  assert.equal(burden.overridden, true, "the job's own rate beats the company's");
+  // Michael's exact figures: the burden came to the whole wage bill again.
+  assert.equal(burdenOnSubtotal(15140, burden), 15140);
+});
+
+test('THIRTY PER CENT IS WHAT ERIC ASKED FOR, from either convention', () => {
+  for (const stored of [30, 0.3]) {
+    const burden = burdenOf({ burdenPercent: stored });
+    assert.equal(burden.rate, 0.3, String(stored));
+    assert.equal(burdenOnSubtotal(15140, burden), 4542, String(stored));
+  }
+});
+
+test("and Michael's job now inherits it, because the override is gone", () => {
+  // Cleared in production rather than pinned to another number, so the job
+  // tracks the company rate from here on.
+  const burden = burdenFor({ laborBurdenPercent: null }, { burdenPercent: 30 });
+  assert.equal(burden.overridden, false);
+  assert.equal(burden.rate, 0.3);
+  assert.equal(burdenOnSubtotal(15140, burden), 4542);
+  // What came off the job: 15,140 of burden down to 4,542.
+  assert.equal(15140 - burdenOnSubtotal(15140, burden), 10598);
+});
+
+test('a rate above 60% is still ALLOWED — it is implausible, not impossible', () => {
+  /*
+   * The warning added to the editor is a question, not a block. A union shop
+   * in a high-comp trade can genuinely be high, and refusing a number somebody
+   * means is worse than asking about it. `laborBurden.ts` keeps its 100% cap
+   * for the typo that is an order of magnitude out, not for this.
+   */
+  const high = burdenOf({ burdenPercent: 75 });
+  assert.equal(high.rate, 0.75);
+  assert.equal(high.configured, true);
+});

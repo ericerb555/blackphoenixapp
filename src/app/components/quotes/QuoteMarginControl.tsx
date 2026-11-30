@@ -269,6 +269,32 @@ export default function QuoteMarginControl({ quote, onApply, companyBurden, acce
                   ? <>Inherited — {describeBurden(burden)}</>
                   : <>No burden set. Wages are being costed bare, which understates what labour costs.</>}
             </p>
+            {/*
+              AN IMPLAUSIBLE RATE SAYS SO, because one got all the way to a
+              customer-facing quote without anything noticing.
+              `laborBurdenPercent: 1` was stored on Michael Saverse's job —
+              typed as 100 in this box, divided by 100, and read as a 100%
+              burden. It added 15,140 to a 15,140 wage bill and about $10,000
+              to the quote, and the only hint anywhere was that the burden
+              column happened to equal the labour column.
+              `laborBurden.ts` puts real construction burden at 20-60% and caps
+              at 100, so anything above 60 is legal and almost certainly a typo.
+              Not blocked — a union shop in a high-comp trade can be high, and
+              refusing a number somebody means is worse than asking about it.
+            */}
+            {burden.rate > 0.6 && (
+              <p className="text-[11px] font-semibold text-amber-400">
+                {asPercent(burden.rate)}% is unusually high — burden is normally 20–60% of wages.
+                That adds {money(burdenAmount)} to {money(wages)} of wages. Did you mean{' '}
+                <button
+                  type="button"
+                  onClick={() => setBurdenText(String(asPercent(burden.rate) / 10))}
+                  className="underline hover:text-amber-300"
+                >
+                  {asPercent(burden.rate) / 10}%
+                </button>?
+              </p>
+            )}
           </div>
         )}
 
