@@ -437,9 +437,21 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
               range {money(estimate.cost?.low || 0)} – {money(estimate.cost?.high || 0)}
             </span>
           </div>
+          {/*
+            Crew hours only when we were sent them.
+
+            They are the divisor for the labour rate, so a customer copy of
+            an estimate arrives without them — see `withoutRateCard` in
+            `estimatePortal.ts`. Staff pricing a job in the field still get
+            them, and the line reads correctly either way rather than printing
+            "undefined crew hours" to the one audience that must not see it.
+          */}
           <p className="mt-2 text-sm text-gray-400">
             About {estimate.volumeCuYd?.likely} cubic yards · {estimate.loads} truck
-            {estimate.loads === 1 ? '' : 's'} · {estimate.labourHours} crew hours
+            {estimate.loads === 1 ? '' : 's'}
+            {Number.isFinite(Number(estimate.labourHours))
+              ? ` · ${estimate.labourHours} crew hours`
+              : ''}
           </p>
           <p className="mt-1 text-xs text-gray-500">
             Valid until {String(estimate.validUntil || '').slice(0, 10)}. This is an estimate from your
@@ -574,7 +586,16 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
                       {l.label}
                       <span className="block text-[10px] text-gray-600">{l.from}</span>
                     </td>
-                    <td className="p-3 text-right text-gray-400 whitespace-nowrap">{l.quantity} {l.unit}</td>
+                    {/*
+                      A line with no quantity is the merged one: labour,
+                      loading and disposal in one amount, because an amount
+                      beside its quantity IS the rate it was worked out
+                      from. The trip, the minimum and the per-item
+                      surcharges keep theirs.
+                    */}
+                    <td className="p-3 text-right text-gray-400 whitespace-nowrap">
+                      {l.quantity == null ? '' : `${l.quantity} ${l.unit || ''}`}
+                    </td>
                     <td className="p-3 text-right font-bold text-white whitespace-nowrap">{money(l.cost)}</td>
                   </tr>
                 ))}

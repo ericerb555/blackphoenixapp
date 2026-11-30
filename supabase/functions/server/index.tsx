@@ -413,6 +413,11 @@ import { cohortsRouter } from "./cohorts.tsx";
 import { ensureProviderOrg, isProviderType, makeUserFinder, providerName, providerEmail } from "./provider-orgs.tsx";
 import { vendorRecordFrom, vendorIdForApplication, conflictingVendor } from "./vendorRecord.ts";
 import { mintShareToken, hashToken, shareTokenRecord, shareTokenUsable, alreadyDecided, QUOTE_LINK_DAYS } from "./shareToken.ts";
+import { estimateTokenKey, estimatePortalUsable } from "./estimatePortal.ts";
+import {
+  JUNK_DEPOSIT_DOLLARS, JUNK_DEPOSIT_TERMS, JUNK_DEPOSIT_METADATA_KEY,
+  junkDepositPaid, junkDepositStamp, junkDepositView, junkBalanceDue,
+} from "./junkDeposit.ts";
 import { safeFetch } from "./outboundGuard.ts";
 import { summarise as summariseComplianceRecords, COMPLIANCE_LABELS, validExpiry, remindersDue } from "./compliance.ts";
 import { deliverablePurchaseOrder, alreadyDelivered, deliveryFromResponse, purchaseOrderEmailText } from "./purchaseOrderDelivery.ts";
@@ -1084,6 +1089,68 @@ const PUBLIC_PREFIXES = [
   '/change-orders/by-token/',
 
   /**
+   * The junk estimate portal: reading it, and the two answers it takes.
+   *
+   * Eric, 2026-11-29: *"i would like to choose a few dates and times and send
+   * it to the customer to confirm or request back a date and time"*.
+   *
+   * Listed here rather than in PUBLIC_GET_PREFIXES, where it started, because
+   * confirming a date and asking for a different one are POSTs — and a
+   * GET-only exemption answered 401 to both of them. The read was found the
+   * same way it was fixed before: by asking for a made-up token and reading the
+   * STATUS CODE, since 401 and 404 both look like "no" from a distance.
+   *
+   * A PREFIX because the token is in the path and the exact-match POST list
+   * cannot state a parameterised one. Everything under it is addressed BY that
+   * token, which is 32 random bytes stored only as a hash and expiring, and
+   * each handler resolves the estimate from the STORED token rather than from
+   * the request. There are three routes and no others:
+   *
+   *   GET  portal/:token               their own estimate, projected.
+   *   POST portal/:token/accept-slot   books one of the slots WE offered; the
+   *                                    body may name a slot id and nothing
+   *                                    else, so no date, person or price in it
+   *                                    can become a booking.
+   *   POST portal/:token/request-slot  records "none of those suit, how about
+   *                                    Thursday". It cannot book anything.
+   */
+  '/trash-estimator/portal/',
+
+  /**
+   * The $20 junk booking deposit — all three of its routes.
+   *
+   * Eric, 2026-11-29: *"we will require a deposit to schedule 20bucks"*.
+   *
+   * The payer has NO ACCOUNT, which is the whole premise of the junk estimator:
+   * somebody photographs a garage, gets a price, asks us to confirm it, and the
+   * portal link is the only thing they hold. A 401 anywhere on this prefix
+   * either stops the deposit being taken or loses the record of one that was.
+   *
+   * A PREFIX RATHER THAN THREE EXACT PATHS, because the pay route carries the
+   * token in its path and the POST list above is matched exactly — the same
+   * wall that forced `confirm-anonymous` to be a flat path. Every route under
+   * this prefix proves itself at the door and there are only three:
+   *
+   *   by-token/:token/pay   the portal token, hashed, expiring, good for one
+   *                         estimate read from the stored record and never
+   *                         from the request. It creates a session; it cannot
+   *                         mark anything paid.
+   *   complete              needs the payment id AND the exact session id
+   *                         stored on it, then asks Stripe whether it was
+   *                         paid. Settles nothing else: a payment without
+   *                         `depositBasis: 'junk-booking'` is refused.
+   *   webhook               forwarded from `stripe-webhooks` after signature
+   *                         verification, carrying the service-role key that
+   *                         `intakeActor` resolves no user from. Re-verifies
+   *                         with Stripe and is idempotent.
+   *
+   * None of them grants an account, reads anything but the caller's own
+   * estimate, or believes a figure from the body — the amount is
+   * `JUNK_DEPOSIT_DOLLARS` and nothing else.
+   */
+  '/junk-deposit/',
+
+  /**
    * A prospect filling in a rental application, and reading the screening order
    * that came out of it.
    *
@@ -1119,19 +1186,11 @@ const PUBLIC_GET_PREFIXES = [
   // the sender number and region only to a caller holding SMS_TEST_SECRET.
   '/sms/status',
   /*
-   * The junk estimate portal, opened by a token in the path.
-   *
-   * A PREFIX, because the token is part of the path and the exact-match
-   * list cannot state a parameterised one. It is one read-only route deep
-   * and has no siblings, so this opens nothing else.
-   *
-   * The router allows this too, and that allowance alone was not enough:
-   * this outer gate refuses first, so the portal answered 401 to every
-   * caller including the ones holding a good link. Caught by asking for a
-   * made-up token and reading the status code rather than the fact of a
-   * refusal — 401 and 404 both look like "no" from a distance.
+   * The junk estimate portal has MOVED to PUBLIC_PREFIXES above, because it is
+   * no longer read-only: the customer picks one of the dates we offered, or
+   * asks for a different one, and both of those are POSTs. A GET-only
+   * exemption answered 401 to the two things the page exists to do.
    */
-  '/trash-estimator/portal/',
   // Ads are shown to every visitor including signed-out ones, and a marquee that
   // renders nothing on the public site is an advertiser paying for a blank. The
   // shadow log caught both of these as would-block, which is exactly what shadow
@@ -19413,6 +19472,360 @@ app.post('/make-server-3eae23a6/quotes/by-token/:token/pay', async (c) => {
     });
   } catch (error: any) {
     return c.json({ success: false, error: error.message || 'Unable to start secure checkout.' }, 500);
+  }
+});
+
+/**
+ * THE $20 JUNK DEPOSIT — three routes, one settlement.
+ *
+ * Eric, 2026-11-29: *"we will require a deposit to schedule 20bucks the the
+ * rest do once loaded into the truck"*, *"non refundable"*, *"the we should add
+ * it into our schedule after deposite"*.
+ *
+ * WHY HERE AND NOT IN `trash-estimator.tsx`
+ *
+ * Eric's own rule about Stripe: *"creat checkout sessions on our server with
+ * prices from our database. move all stripe session creation to server endpoint
+ * that ignores any price the front end sends."* The session helpers, the account
+ * resolution and the brand live in this file, and a second copy of session
+ * creation beside the estimator is how one of them stops matching the other.
+ *
+ * WHY ITS OWN PREFIX AND NOT UNDER /trash-estimator/
+ *
+ * That prefix is a mounted router whose middleware requires an account on every
+ * path but two, and the two are matched exactly because the auth wall's public
+ * POST list is an exact-match list. A pay route with a token IN THE PATH cannot
+ * be stated there at all — which is the same wall `confirm-anonymous` ran
+ * into and the reason it is a flat path. `/junk-deposit/` is a prefix nobody
+ * else owns, every route under it proves itself at the door, and listing the
+ * prefix opens nothing that is not token- or Stripe-proved.
+ *
+ * NOTHING ABOUT THE MONEY COMES FROM THE BROWSER. Not the amount, which is
+ * `JUNK_DEPOSIT_DOLLARS`; not the terms, which are `JUNK_DEPOSIT_TERMS`; not
+ * which business is paid, which is the services rail because a junk removal is
+ * work this company does. The body carries a token and nothing that becomes a
+ * figure.
+ *
+ * NO CARD SURCHARGE ON IT, DELIBERATELY. Quote payments add the disclosed 3%
+ * because they are payments on a job total; this is a flat booking fee Eric set
+ * at twenty dollars, and $20.60 at the card screen is not the number he named
+ * or the number the page promised. We absorb the processing cost — always a
+ * safe direction, since a surcharge nobody agreed to is the chargeback.
+ */
+
+/** Dollars to the integer cents Stripe wants. */
+const centsOf = (dollars: number): number => Math.round(dollars * 100);
+
+/**
+ * Record a junk deposit as paid, once.
+ *
+ * Shared by the two legs that can confirm one — the customer coming back from
+ * Stripe with the tab still open, and the webhook that catches the one who
+ * closed it. Both verify with Stripe first and both land here, so there is a
+ * single place that decides what a paid deposit does to the job.
+ *
+ * Idempotent through `junkDepositStamp`: the second caller writes nothing and
+ * still answers success, because a retry met with an error is a retry that
+ * comes back forever.
+ */
+async function settleJunkDeposit(opts: {
+  paymentId: string;
+  session: any;
+  estimateId: string;
+}): Promise<{ ok: boolean; already: boolean; error?: string }> {
+  const { paymentId, session, estimateId } = opts;
+
+  if (String(session?.payment_status || '') !== 'paid') {
+    return { ok: false, already: false, error: 'Stripe has not confirmed this payment.' };
+  }
+
+  const estimate = await kv.get(`estimate:${estimateId}`) as any;
+  if (!estimate?.id) return { ok: false, already: false, error: 'No such estimate.' };
+
+  const paidAt = new Date().toISOString();
+  const stamped = junkDepositStamp(estimate, {
+    paidAt,
+    sessionId: String(session.id || ''),
+    paymentIntentId: String(session.payment_intent || '') || null,
+    amountPaidCents: Number(session.amount_total ?? 0) || null,
+    paymentId,
+  });
+
+  if (!stamped.changed) return { ok: true, already: true };
+
+  await kv.set(`estimate:${estimate.id}`, stamped.record);
+
+  /* The payment record follows the estimate, not the other way round. */
+  const payment = await kv.get(`payment:${paymentId}`) as any;
+  if (payment) {
+    await kv.set(`payment:${paymentId}`, {
+      ...payment,
+      status: 'succeeded',
+      paidAt,
+      stripePaymentIntentId: String(session.payment_intent || '') || null,
+      amountPaidCents: Number(session.amount_total ?? 0) || null,
+      updatedAt: paidAt,
+    });
+  }
+
+  /*
+   * THE OFFICE HAS TO LEARN THIS, because the next move is theirs.
+   *
+   * Eric: "the we should add it into our schedule after deposite". A deposit
+   * nobody is told about is a job that sits paid and unbooked, which is worse
+   * than an unpaid one: the customer believes they have a slot.
+   */
+  try {
+    const alerts = (await kv.get('admin_alerts') as any[]) || [];
+    alerts.unshift({
+      id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      type: 'trash_estimate',
+      title: 'Junk deposit paid — this one needs dates',
+      message:
+        `${stamped.record.anonContact?.name || stamped.record.customerEmail || 'A customer'} paid the ` +
+        `$${JUNK_DEPOSIT_DOLLARS} deposit on ${money(stamped.record.cost?.likely)}. Send them some dates.`,
+      estimateId: stamped.record.id,
+      timestamp: paidAt,
+      status: 'unread',
+    });
+    await kv.set('admin_alerts', alerts.slice(0, 200));
+  } catch (err) {
+    console.log(`[junk-deposit] paid ${estimateId} but could not write the alert: ${err}`);
+  }
+
+  try {
+    notifyStaffInBackground('estimate', {
+      subject: 'Junk deposit paid — send them dates',
+      heading: 'A junk job is paid for and waiting on a day',
+      rows: [
+        ['Name', stamped.record.anonContact?.name || stamped.record.customerEmail || '—'],
+        ['Phone', stamped.record.anonContact?.phone || '—'],
+        ['Deposit', money(JUNK_DEPOSIT_DOLLARS)],
+        ['Price', money(stamped.record.cost?.likely)],
+        ['Left to pay on the day', money(junkBalanceDue(stamped.record))],
+      ],
+      smsRows: ['Name', 'Phone', 'Price'],
+      ctaLabel: 'Open the queue',
+      ctaPath: '/owners-dashboard',
+    });
+  } catch (err) {
+    console.log(`[junk-deposit] paid ${estimateId} but could not notify staff: ${err}`);
+  }
+
+  console.log(`[junk-deposit] ${estimateId} deposit paid ($${JUNK_DEPOSIT_DOLLARS})`);
+  return { ok: true, already: false };
+}
+
+/**
+ * POST /junk-deposit/by-token/:token/pay — the customer opens checkout.
+ *
+ * The portal token is the credential, as it is for the read beside it: 32
+ * random bytes, stored only as a SHA-256 hash, expiring. Holding it authorises
+ * exactly ONE estimate — `record.quoteId`, read from the stored token and
+ * never from the request — so this cannot be pointed at somebody else's job.
+ */
+app.post('/make-server-3eae23a6/junk-deposit/by-token/:token/pay', async (c) => {
+  try {
+    const record = await kv.get(estimateTokenKey(await hashToken(c.req.param('token')))) as any;
+    /* One answer for invalid, expired and revoked. */
+    if (!estimatePortalUsable(record, Date.now())) {
+      return c.json({ success: false, error: 'This link is not available.' }, 404);
+    }
+
+    const estimate = await kv.get(`estimate:${record.quoteId}`) as any;
+    if (!estimate?.id) return c.json({ success: false, error: 'This link is not available.' }, 404);
+
+    /*
+     * A price nobody has asked us to confirm is not a job to take money for.
+     * The same condition the booking route has always had, checked here too
+     * because this is the step that spends somebody's money.
+     */
+    if (!estimate.confirmationRequestedAt) {
+      return c.json({
+        success: false,
+        error: 'Ask us to confirm this price first, then the deposit books your slot.',
+      }, 400);
+    }
+
+    /* Paying twice is not a thing we will let somebody do by refreshing. */
+    if (junkDepositPaid(estimate)) {
+      return c.json({ success: true, alreadyPaid: true, deposit: junkDepositView(estimate) });
+    }
+
+    const paymentId = crypto.randomUUID();
+    /* Junk removal is work this company does. Never the store's rail. */
+    const rail: StripeAccount = 'services';
+    const customerEmail = String(
+      estimate.anonContact?.email || estimate.customerEmail || '',
+    ).trim().toLowerCase();
+
+    /*
+     * Back to a page with NO TOKEN IN IT.
+     *
+     * Stripe stores both URLs on the session, and a credential good for the
+     * life of the portal does not belong in a third party's dashboard — the
+     * rule the quote pay route states. `/payment-complete?junk=1` confirms the
+     * payment from the payment id and the session id instead, which is the same
+     * pair the quote return leg uses in place of a login.
+     */
+    const session = await stripeCheckoutSession(new URLSearchParams({
+      'payment_method_types[]': 'card',
+      mode: 'payment',
+      success_url: `${APP_URL}/payment-complete?payment_id=${paymentId}&session_id={CHECKOUT_SESSION_ID}&junk=1`,
+      cancel_url: `${APP_URL}/my-estimate?payment=cancelled`,
+      'line_items[0][price_data][currency]': 'usd',
+      'line_items[0][price_data][product_data][name]': [
+        stripeAccountBrand(rail),
+        'Junk removal booking deposit',
+      ].join(' — ').slice(0, 120),
+      /* The figure, from the one module that holds it. */
+      'line_items[0][price_data][unit_amount]': String(centsOf(JUNK_DEPOSIT_DOLLARS)),
+      'line_items[0][quantity]': '1',
+      ...(customerEmail.includes('@') ? { customer_email: customerEmail } : {}),
+      'metadata[payment_id]': paymentId,
+      /* What marks this session as ours for the webhook to claim. */
+      [`metadata[${JUNK_DEPOSIT_METADATA_KEY}]`]: String(estimate.id),
+    }), rail);
+
+    const now = new Date().toISOString();
+    await kv.set(`payment:${paymentId}`, {
+      id: paymentId,
+      invoiceId: null,
+      quoteId: null,
+      estimateId: estimate.id,
+      depositBasis: 'junk-booking',
+      amount: JUNK_DEPOSIT_DOLLARS,
+      tip: 0,
+      cardFee: 0,
+      chargedTotal: JUNK_DEPOSIT_DOLLARS,
+      refundable: false,
+      terms: JUNK_DEPOSIT_TERMS,
+      status: 'pending_confirmation',
+      paymentMethod: 'card',
+      customerEmail: customerEmail || null,
+      paidByLink: true,
+      paymentRail: rail,
+      stripeCheckoutSessionId: session.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    console.log(`[junk-deposit] checkout opened for ${estimate.id} ($${JUNK_DEPOSIT_DOLLARS})`);
+    return c.json({
+      success: true,
+      paymentId,
+      checkoutUrl: session.url,
+      deposit: junkDepositView(estimate),
+    });
+  } catch (error: any) {
+    console.log('[junk-deposit] checkout failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Unable to start secure checkout.' }, 500);
+  }
+});
+
+/**
+ * POST /junk-deposit/complete — the return leg, for the tab that stayed open.
+ *
+ * Proved at the door rather than by a session, the shape
+ * `/payments/complete-quote` already uses: the caller must present both the
+ * payment id we minted AND the exact Stripe session id stored on that payment,
+ * and then Stripe itself is asked whether it was paid. Nothing the body says
+ * about the amount or the status is believed, and it can only ever settle a
+ * payment carrying `depositBasis: 'junk-booking'` — an invoice, a quote or a
+ * store order is refused outright.
+ *
+ * "No such payment" and "not a junk deposit" give the same answer, so this
+ * cannot be used to discover which payment ids exist.
+ */
+app.post('/make-server-3eae23a6/junk-deposit/complete', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({} as any));
+    const paymentId = String(body?.paymentId || '').trim();
+    const sessionId = String(body?.sessionId || '').trim();
+    if (!paymentId || !sessionId) {
+      return c.json({ success: false, error: 'This payment link is incomplete.' }, 400);
+    }
+
+    const payment = await kv.get(`payment:${paymentId}`) as any;
+    const mine = payment && String(payment.depositBasis || '') === 'junk-booking' && payment.estimateId;
+    if (!mine || payment.stripeCheckoutSessionId !== sessionId) {
+      return c.json({ success: false, error: 'We could not match that payment.' }, 404);
+    }
+
+    const session = await retrieveStripeCheckoutSession(sessionId, (payment.paymentRail as StripeAccount) || 'services');
+    if (!session?.id || session.id !== payment.stripeCheckoutSessionId) {
+      return c.json({ success: false, error: 'We could not match that payment.' }, 404);
+    }
+
+    const settled = await settleJunkDeposit({
+      paymentId,
+      session,
+      estimateId: String(payment.estimateId),
+    });
+    if (!settled.ok) return c.json({ success: false, error: settled.error }, 400);
+
+    return c.json({
+      success: true,
+      already: settled.already,
+      amount: JUNK_DEPOSIT_DOLLARS,
+      terms: JUNK_DEPOSIT_TERMS,
+    });
+  } catch (error: any) {
+    console.log('[junk-deposit] complete failed:', error?.message || error);
+    return c.json({ success: false, error: 'Unable to confirm that payment.' }, 500);
+  }
+});
+
+/**
+ * POST /junk-deposit/webhook — the leg that catches the closed tab.
+ *
+ * Forwarded by `stripe-webhooks` AFTER it has verified Stripe's signature,
+ * carrying the original bytes and the service-role key — the shape
+ * `/screening/webhook` and `/store/webhook` already use, and listed public for
+ * the same reason: `intakeActor` resolves no user from a service-role key, so
+ * the wall would answer 401 to a real payment event.
+ *
+ * Knowing the path buys nothing. The route re-verifies the session directly
+ * with Stripe and matches it against the session stored on the payment, so a
+ * forged body cannot make a deposit appear, and a replayed real one is
+ * idempotent.
+ */
+app.post('/make-server-3eae23a6/junk-deposit/webhook', async (c) => {
+  try {
+    const raw = await c.req.text();
+    let event: any;
+    try { event = JSON.parse(raw); } catch {
+      return c.json({ received: false, error: 'Invalid payload.' }, 400);
+    }
+    if (event?.type !== 'checkout.session.completed' && event?.type !== 'checkout.session.async_payment_succeeded') {
+      return c.json({ received: true, ignored: event?.type || 'unknown' });
+    }
+
+    const object = event?.data?.object || {};
+    const estimateId = String(object?.metadata?.[JUNK_DEPOSIT_METADATA_KEY] || '');
+    const paymentId = String(object?.metadata?.payment_id || '');
+    if (!estimateId) return c.json({ received: true, ignored: 'not a junk deposit' });
+
+    const payment = paymentId ? await kv.get(`payment:${paymentId}`) as any : null;
+    const sessionId = String(object?.id || payment?.stripeCheckoutSessionId || '');
+    if (!sessionId) return c.json({ received: true, error: 'No session to verify.' });
+
+    /* Re-verified with Stripe rather than trusted from the body. */
+    const session = await retrieveStripeCheckoutSession(
+      sessionId,
+      (payment?.paymentRail as StripeAccount) || 'services',
+    );
+    if (payment?.stripeCheckoutSessionId && session?.id !== payment.stripeCheckoutSessionId) {
+      return c.json({ received: true, error: 'That session does not belong to this deposit.' });
+    }
+
+    const settled = await settleJunkDeposit({ paymentId, session, estimateId });
+    if (!settled.ok) return c.json({ received: true, error: settled.error });
+    return c.json({ received: true, estimateId, duplicate: settled.already });
+  } catch (error: any) {
+    console.log('[junk-deposit] webhook error:', error?.message || error);
+    /* 500 so Stripe retries. Swallowing this would drop a real payment. */
+    return c.json({ received: false, error: 'Webhook processing failed.' }, 500);
   }
 });
 

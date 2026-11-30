@@ -60,6 +60,11 @@ interface Estimate {
   scheduledFor?: { date: string; time: string; employeeName?: string; hours?: number };
   /** Set when they asked us to confirm without making an account. */
   anonContact?: { name?: string; phone?: string; email?: string };
+  /** The $20 booking deposit. Nothing is bookable until this is paid. */
+  deposit?: { paidAt?: string | null; amount?: number };
+  /** The days we offered them, and what they said back. */
+  slotOffer?: { offeredAt?: string; slots?: Array<{ id: string; date: string; time: string; employeeName?: string }> };
+  slotRequest?: { date?: string; time?: string | null; note?: string | null; requestedAt?: string };
   createdAt?: string;
 }
 
@@ -78,6 +83,22 @@ export default function JunkEstimatesPanel() {
   const [roster, setRoster] = useState<Employee[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  /*
+   * The dates being offered, per estimate, and what came back.
+   *
+   * Eric, 2026-11-29: *"i would like to choose a few dates and times and send
+   * it to the customer to confirm or request back a date and time"*.
+   *
+   * `sent` holds the message and the link the server built. Kept on the page
+   * rather than written straight to the clipboard, because a clipboard write
+   * can be refused — Safari withholds it outside a direct gesture — and that
+   * is exactly how a deposit link was lost once already.
+   */
+  const [offerRows, setOfferRows] = useState<Record<string, Array<{ date: string; time: string; employeeId: string; hours: number }>>>({});
+  const [sent, setSent] = useState<Record<string, { message: string; portalUrl: string }>>({});
+  const [offering, setOffering] = useState('');
+  /* A fresh copy of their link, for the one who closed the page before paying. */
+  const [linking, setLinking] = useState('');
   /** Which estimate's form is open, and what is in it. */
   const [booking, setBooking] = useState<Record<string, { date: string; time: string; employeeId: string; hours: number; note: string }>>({});
   const [saving, setSaving] = useState('');
@@ -143,6 +164,73 @@ export default function JunkEstimatesPanel() {
       toast.error(err?.message || 'It could not be booked.', { duration: 8000 });
     } finally {
       setSaving('');
+    }
+  };
+
+  /**
+   * Make them another link.
+   *
+   * The first one was shown once and only its hash was kept, so a customer who
+   * closed that page before paying the deposit cannot get back to it — and
+   * until this existed the office could not help, because the only other route
+   * that minted a link refused until the deposit was paid. See the route's own
+   * note on the deadlock.
+   */
+  const makeLink = async (estimate: Estimate) => {
+    setLinking(estimate.id);
+    try {
+      const res = await fetch(`${SERVER}/trash-estimator/estimates/${encodeURIComponent(estimate.id)}/portal-link`, {
+        method: 'POST',
+        headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || 'A link could not be made.');
+      setSent((s) => ({ ...s, [estimate.id]: { message: json.message || '', portalUrl: json.portalUrl || '' } }));
+      toast.success('Link ready to send.');
+    } catch (err: any) {
+      toast.error(err?.message || 'A link could not be made.', { duration: 8000 });
+    } finally {
+      setLinking('');
+    }
+  };
+
+  const BLANK_ROW = { date: '', time: '08:00', employeeId: '', hours: 2 };
+
+  const rowsFor = (id: string) => offerRows[id] || [{ ...BLANK_ROW }];
+  const setRows = (id: string, rows: Array<{ date: string; time: string; employeeId: string; hours: number }>) =>
+    setOfferRows((o) => ({ ...o, [id]: rows }));
+  const setRow = (id: string, at: number, patchRow: Partial<typeof BLANK_ROW>) =>
+    setRows(id, rowsFor(id).map((r, i) => (i === at ? { ...r, ...patchRow } : r)));
+
+  /**
+   * Send the dates.
+   *
+   * The server checks every one of them against who is actually working before
+   * the customer ever sees it — `offer-slots` refuses the whole set and names
+   * the day that will not work, rather than offering a morning that fails at
+   * the moment somebody taps it.
+   */
+  const offerDates = async (estimate: Estimate) => {
+    const rows = rowsFor(estimate.id).filter((r) => r.date && r.time && r.employeeId);
+    if (rows.length === 0) { toast.error('Fill in at least one day, time and person.'); return; }
+    setOffering(estimate.id);
+    try {
+      const res = await fetch(`${SERVER}/trash-estimator/estimates/${encodeURIComponent(estimate.id)}/offer-slots`, {
+        method: 'POST',
+        headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slots: rows }),
+      });
+      const json = await res.json().catch(() => ({}));
+      /* Shown as written: it knows which day nobody can work and why. */
+      if (!res.ok || !json?.success) throw new Error(json?.error || 'Those dates could not be sent.');
+      setSent((s) => ({ ...s, [estimate.id]: { message: json.message || '', portalUrl: json.portalUrl || '' } }));
+      toast.success(`${rows.length} date${rows.length === 1 ? '' : 's'} ready to send.`);
+      void load();
+    } catch (err: any) {
+      toast.error(err?.message || 'Those dates could not be sent.', { duration: 8000 });
+    } finally {
+      setOffering('');
     }
   };
 
@@ -260,6 +348,112 @@ export default function JunkEstimatesPanel() {
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarClock className="h-4 w-4" />}
               {busy ? 'Booking…' : 'Book it in'}
             </button>
+
+            {/*
+              OR OFFER THEM A FEW DAYS AND LET THEM PICK.
+
+              Eric, 2026-11-29: *"i would like to choose a few dates and times
+              and send it to the customer to confirm or request back a date and
+              time"*.
+
+              Both ways out of this card are deliberate. "Book it in" is for the
+              job agreed on the phone while you are talking to them; this is for
+              the one where nobody has answered yet. The deposit gates both, on
+              the server, through the same function.
+            */}
+            <div className="mt-4 rounded-xl border border-[#2A2A2A] bg-[#0a0a0a] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-black uppercase tracking-wide text-gray-400">Offer them a few days</p>
+                {!e.deposit?.paidAt && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-[11px] text-amber-300">
+                      Waiting on the {money(e.deposit?.amount || 20)} deposit — nothing can be booked or offered yet.
+                    </p>
+                    <button
+                      onClick={() => void makeLink(e)}
+                      disabled={linking === e.id}
+                      className="text-[11px] font-bold text-orange-400 disabled:opacity-60"
+                    >
+                      {linking === e.id ? 'Making a link…' : 'Make a link to send'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {e.slotRequest?.date && (
+                <div className="mt-2 rounded-lg bg-[#141414] p-2 text-xs text-gray-300">
+                  They asked for <span className="font-bold text-white">{e.slotRequest.date}</span>
+                  {e.slotRequest.time ? ` at ${e.slotRequest.time}` : ' (any time)'}
+                  {e.slotRequest.note ? ` — “${e.slotRequest.note}”` : ''}
+                  <button
+                    onClick={() => setRow(e.id, 0, { date: String(e.slotRequest?.date || ''), time: String(e.slotRequest?.time || '08:00') })}
+                    className="ml-2 font-bold text-orange-400"
+                  >
+                    use that day
+                  </button>
+                </div>
+              )}
+
+              {e.slotOffer?.slots?.length ? (
+                <p className="mt-2 text-[11px] text-gray-500">
+                  {e.slotOffer.slots.length} date{e.slotOffer.slots.length === 1 ? '' : 's'} already offered
+                  {e.slotOffer.offeredAt ? ` on ${shortDate(e.slotOffer.offeredAt)}` : ''} — sending again replaces them.
+                </p>
+              ) : null}
+
+              <div className="mt-2 space-y-2">
+                {rowsFor(e.id).map((row, i) => (
+                  <div key={i} className="grid gap-2 sm:grid-cols-5">
+                    <input type="date" value={row.date} onChange={(ev) => setRow(e.id, i, { date: ev.target.value })} className={`${input} w-full sm:col-span-1`} />
+                    <input type="time" value={row.time} onChange={(ev) => setRow(e.id, i, { time: ev.target.value })} className={`${input} w-full sm:col-span-1`} />
+                    <select value={row.employeeId} onChange={(ev) => setRow(e.id, i, { employeeId: ev.target.value })} className={`${input} w-full sm:col-span-2`}>
+                      <option value="">Who is going…</option>
+                      {roster.map((p) => (
+                        <option key={p.id} value={p.id} className="bg-[#1A1A1A]">{p.name || p.email || p.id}</option>
+                      ))}
+                    </select>
+                    <input type="number" min={1} max={12} value={row.hours}
+                      onChange={(ev) => setRow(e.id, i, { hours: Math.min(12, Math.max(1, Number(ev.target.value) || 1)) })}
+                      className={`${input} w-full sm:col-span-1`} />
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                {rowsFor(e.id).length < 4 && (
+                  <button
+                    onClick={() => setRows(e.id, [...rowsFor(e.id), { ...BLANK_ROW }])}
+                    className="text-xs font-bold text-orange-400"
+                  >
+                    Add another date
+                  </button>
+                )}
+                <button
+                  onClick={() => void offerDates(e)}
+                  disabled={offering === e.id}
+                  className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-black text-black disabled:opacity-60"
+                  style={{ background: '#f97316' }}
+                >
+                  {offering === e.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarClock className="h-4 w-4" />}
+                  {offering === e.id ? 'Sending…' : 'Send these dates'}
+                </button>
+              </div>
+
+              {sent[e.id] && (
+                <div className="mt-3 space-y-2">
+                  <p className="text-[11px] text-gray-400">
+                    Copy this to them. The link is shown once and is not recoverable afterwards.
+                  </p>
+                  <textarea
+                    readOnly
+                    rows={5}
+                    value={sent[e.id].message}
+                    onFocus={(ev) => ev.currentTarget.select()}
+                    className={`${input} w-full font-mono text-xs`}
+                  />
+                </div>
+              )}
+            </div>
           </div>
         );
       })}
