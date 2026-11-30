@@ -2299,6 +2299,26 @@ export function QuoteToContractEditor({
    */
   const [previewing, setPreviewing] = useState(false);
   const [sendingLink, setSendingLink] = useState(false);
+  /**
+   * THE LINK, ON SCREEN, when we could not send it for them.
+   *
+   * Eric, 2026-11-30: "i am trying to get a deposit for a job and want it
+   * fuctioning correct."
+   *
+   * The payment side of this works — the customer can approve the quote and
+   * pay the deposit from this link today. What is broken is the mail
+   * provider, and a failed send used to leave the link on the CLIPBOARD and
+   * nowhere else. That is fine until the clipboard write is refused (it needs
+   * a permission, and Safari withholds it outside a direct user gesture), and
+   * then the one thing that would have got the deposit paid is gone and there
+   * is no way to ask for it again.
+   *
+   * So it is also rendered, selectable, with the link visible rather than
+   * described. Shown only after a send that could not deliver — a link
+   * sitting on the page as a matter of course is a credential left lying
+   * about, and this one signs a contract.
+   */
+  const [unsentLink, setUnsentLink] = useState<string | null>(null);
 
   /**
    * CAN THIS PLATFORM SEND EMAIL AT ALL?
@@ -2413,6 +2433,10 @@ export function QuoteToContractEditor({
       /* Both legs are reported, and separately. "Sent" when only one of the
          two went is the kind of half-truth that has Eric waiting on a reply
          to a message that never arrived. */
+      /* A send that worked clears any link left over from one that did not,
+         so a stale credential is not left on screen reading as current. */
+      if (data.emailed?.sent || data.texted?.sent) setUnsentLink(null);
+
       if (data.emailed?.sent || data.texted?.sent) {
         const went = [
           data.emailed?.sent ? `emailed ${data.emailed.to}` : null,
@@ -2435,9 +2459,11 @@ export function QuoteToContractEditor({
          * route learned to send.
          */
         navigator.clipboard?.writeText(data.link).catch(() => {});
+        /* And on screen, because the clipboard can refuse — see `unsentLink`. */
+        setUnsentLink(String(data.link));
         toast.error(
           data.emailed?.error || data.texted?.error || 'The link was created but nothing was sent.',
-          { description: 'Link copied to your clipboard — you can send it yourself.' },
+          { description: 'The link is below — send it yourself and the deposit still works.' },
         );
       }
 
@@ -4297,8 +4323,56 @@ export function QuoteToContractEditor({
                   <p className="mt-1 text-amber-200/80">{mailDomain.action}</p>
                 )}
                 <p className="mt-1 text-amber-200/60">
-                  You can still send: the link is copied to your clipboard so you can pass it on yourself.
+                  The deposit itself still works. Press Send and you will get the link to pass on yourself.
                 </p>
+              </div>
+            )}
+            {/*
+              THE LINK ITSELF, when the mail provider would not take it.
+              Selectable and visible rather than described: the customer can
+              approve and pay from this today, so it is the difference between
+              getting the deposit and not.
+            */}
+            {unsentLink && (
+              <div className="w-full rounded-lg border border-[#ea580c]/40 bg-[#ea580c]/5 px-4 py-3 text-sm">
+                <p className="font-bold text-[#ea580c]">Send this to the customer — it takes the deposit</p>
+                <p className="mt-1 text-gray-400">
+                  Text it or paste it into your own email. They approve the quote and pay from it;
+                  paying the deposit signs it.
+                </p>
+                <input
+                  id="unsent-quote-link"
+                  readOnly
+                  value={unsentLink}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="mt-2 w-full select-all rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-3 py-2 font-mono text-xs text-gray-200"
+                />
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    onClick={() => {
+                      navigator.clipboard?.writeText(unsentLink)
+                        .then(() => toast.success('Link copied.'))
+                        /* Not a silent failure: the field above is the fallback
+                           and the message has to point at it. */
+                        .catch(() => toast.error('Could not copy — select the link above and copy it.'));
+                    }}
+                    className="min-h-11 rounded-lg border border-[#ea580c]/50 px-4 py-2 text-sm font-bold text-[#ea580c] transition hover:bg-[#ea580c]/10"
+                  >
+                    Copy link
+                  </button>
+                  <a
+                    href={`sms:?&body=${encodeURIComponent(`Your quote from Black Phoenix Builds — approve and pay the deposit here: ${unsentLink}`)}`}
+                    className="inline-flex min-h-11 items-center rounded-lg border border-[#2A2A2A] px-4 py-2 text-sm font-bold text-gray-300 transition hover:border-gray-500"
+                  >
+                    Text it
+                  </a>
+                  <button
+                    onClick={() => setUnsentLink(null)}
+                    className="min-h-11 rounded-lg px-3 py-2 text-sm text-gray-500 transition hover:text-gray-300"
+                  >
+                    Done
+                  </button>
+                </div>
               </div>
             )}
             {(workRequest.quote?.id || (currentQuote as any)?.id) && (
