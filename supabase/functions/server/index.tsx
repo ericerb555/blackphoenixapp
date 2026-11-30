@@ -114,7 +114,7 @@ import {
   recallVerdict, voidedInvoice, withDrawRecalled, drawById,
   withDrawsFreedForInvoice, invoiceHasMoney,
 } from "./drawRecall.ts";
-import { paymentProgress } from "./paymentProgress.ts";
+import { paymentProgress, paymentHasLanded } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
   expectationFrom,
@@ -12375,6 +12375,91 @@ app.get('/make-server-3eae23a6/payments/progress', async (c) => {
     return c.json({ success: true, progress: byQuote, count: Object.keys(byQuote).length });
   } catch (error: any) {
     return c.json({ success: false, error: error.message || 'Unable to load payment progress.' }, 500);
+  }
+});
+
+/**
+ * GET /me/payments — a customer's own payments, and what is still to come.
+ *
+ * Eric, 2026-11-30: "can we also make the payemnt populate in the cistomer
+ * portal some how so they can track the payments and upcomming payments".
+ *
+ * The portal's payments tab was built around INVOICES, and a quote deposit
+ * raises no invoice. So Denise paid $5.15, got it recorded, and had nowhere
+ * to see it: the one screen that exists to answer "what have I paid and what
+ * do I owe" could not mention the only payment she had made.
+ *
+ * THEIR OWN RECORDS ONLY. Scoped with `ownsFinancialRecord`, the same
+ * predicate the rest of the financial routes use, rather than by anything the
+ * request says about who is asking. A customer-facing money route that
+ * trusted a body field would be every customer's schedule available to any
+ * signed-in account.
+ *
+ * AND NOT THE STAFF VIEW OF IT. `paymentProgress` reports a `discrepancy`
+ * when the schedule and the payments disagree — that is a bookkeeping
+ * question for the office, and telling a customer "we have recorded less than
+ * our own schedule claims" invites a conversation nobody can finish. It is
+ * stripped here deliberately. What they get is what they paid, when, for
+ * what, and what is next.
+ */
+app.get('/make-server-3eae23a6/me/payments', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in to see your payments.' }, 401);
+    const email = String(user.email).toLowerCase();
+
+    const [quotes, payments] = await Promise.all([
+      kv.getByPrefix('quote:') as Promise<any[]>,
+      kv.getByPrefix('payment:') as Promise<any[]>,
+    ]);
+
+    /* An administrator looking at their own portal sees their own records, not
+       the company's — this is the customer view, and a staff account that saw
+       everything here would make the screen untestable as a customer. */
+    const mineQuotes = (quotes || []).filter((q: any) => q?.id && ownsFinancialRecord(q, email));
+    const minePayments = (payments || []).filter((p: any) => ownsFinancialRecord(p, email));
+
+    const projects = mineQuotes
+      .map((quote: any) => {
+        const progress = paymentProgress(quote, minePayments);
+        if (progress.paidTotal <= 0 && progress.draws.length === 0) return null;
+        const { discrepancy: _internal, ...customerSafe } = progress;
+        return {
+          quoteId: String(quote.id),
+          quoteNumber: String(quote.quoteNumber || quote.number || ''),
+          title: String(quote.projectTitle || quote.title || ''),
+          status: String(quote.status || ''),
+          ...customerSafe,
+        };
+      })
+      .filter(Boolean);
+
+    /* The receipts, flat, newest first — what a customer scrolls for. Only
+       money that landed; an abandoned checkout is not a payment they made. */
+    const receipts = minePayments
+      .filter((p: any) => paymentHasLanded(p))
+      .map((p: any) => ({
+        id: String(p.id),
+        amount: Number(p.amount) || 0,
+        cardFee: Number(p.cardFee) || 0,
+        chargedTotal: Number(p.chargedTotal) || Number(p.amount) || 0,
+        tip: Number(p.tip) || 0,
+        label: String(p.drawLabel || (p.depositBasis ? 'Deposit' : 'Payment')),
+        paidAt: String(p.paidAt || p.createdAt || ''),
+        method: String(p.paymentMethod || 'card'),
+        quoteId: String(p.quoteId || ''),
+        invoiceId: String(p.invoiceId || ''),
+      }))
+      .sort((a, b) => Date.parse(b.paidAt || '0') - Date.parse(a.paidAt || '0'));
+
+    const paidTotal = Math.round(receipts.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+    const dueTotal = Math.round(
+      (projects as any[]).reduce((s, p) => s + (Number(p.remaining) || 0), 0) * 100,
+    ) / 100;
+
+    return c.json({ success: true, projects, receipts, summary: { paidTotal, dueTotal }, staff: admin });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to load your payments.' }, 500);
   }
 });
 

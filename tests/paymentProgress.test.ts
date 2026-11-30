@@ -148,3 +148,120 @@ test('what counts as arrived', () => {
     assert.equal(paymentHasLanded({ status: s }), false, String(s));
   }
 });
+
+/* ── the customer's own view of it ──────────────────────────────────────── */
+
+import { readFileSync } from 'node:fs';
+const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+
+function routeBody(marker: string): string {
+  const from = server.slice(server.indexOf(marker));
+  const end = from.indexOf('\napp.get(', 40);
+  const body = end > 0 ? from.slice(0, end) : from;
+  if (body.length < 200) throw new Error(`route not found: ${marker}`);
+  return body;
+}
+
+test('A CUSTOMER SEES THEIR OWN RECORDS AND NOBODY ELSE\'S', () => {
+  /*
+   * The portal's payments tab was invoice-only, and a quote deposit raises no
+   * invoice — so Denise paid $5.15 and the one screen meant to answer "what
+   * have I paid" could not mention it.
+   *
+   * Scoped by `ownsFinancialRecord` on the server, the predicate the rest of
+   * the financial routes use, and never by anything the request claims about
+   * who is asking: a customer-facing money route that trusted a body field
+   * would be every customer's schedule available to any signed-in account.
+   */
+  const block = routeBody("me/payments'");
+  assert.match(block, /ownsFinancialRecord\(q, email\)/, 'their quotes');
+  assert.match(block, /ownsFinancialRecord\(p, email\)/, 'their payments');
+  assert.match(block, /String\(user\.email\)\.toLowerCase\(\)/, 'the email comes from the verified session');
+  assert.ok(!/body\.(email|customerEmail)/.test(block), 'never from the request');
+});
+
+test('and NOT the staff view: the bookkeeping discrepancy is stripped', () => {
+  // "We have recorded less than our own schedule claims" is a question for
+  // the office. Telling a customer invites a conversation nobody can finish.
+  const block = routeBody("me/payments'");
+  assert.match(block, /const \{ discrepancy: _internal, \.\.\.customerSafe \} = progress;/);
+  assert.match(block, /\.\.\.customerSafe,/);
+});
+
+test('only money that landed appears as a payment they made', () => {
+  // An abandoned checkout is not a receipt. One of those sat at
+  // `pending_confirmation` while the money really was in Stripe.
+  const block = routeBody("me/payments'");
+  assert.match(block, /\.filter\(\(p: any\) => paymentHasLanded\(p\)\)/);
+});
+
+test('the fee and the tip are reported beside the amount, not inside it', () => {
+  // So the receipt list agrees with their card statement instead of quietly
+  // differing from it by the surcharge.
+  const block = routeBody("me/payments'");
+  assert.match(block, /cardFee: Number\(p\.cardFee\) \|\| 0/);
+  assert.match(block, /chargedTotal: Number\(p\.chargedTotal\) \|\| Number\(p\.amount\) \|\| 0/);
+  assert.match(block, /amount: Number\(p\.amount\) \|\| 0/);
+});
+
+test('the portal offers only the NEXT draw, never a later one', () => {
+  // Paying out of order is something the route refuses, so a button for a
+  // later draw is a button that cannot work — worse than no button.
+  const portal = readFileSync('src/app/components/portals/CustomerPortalView.tsx', 'utf8');
+  assert.match(portal, /draw\.id === project\.next\?\.id \? \(/);
+  assert.match(portal, /drawId: draw\.id,/);
+  // And it goes through the consent dialog like every other card payment.
+  assert.match(portal, /void startPayment\(\{\s*quoteId: project\.quoteId,/);
+});
+
+/* ── which portals get it, and which must not ───────────────────────────── */
+
+test('THE PANEL IS IN THE PORTALS WHOSE ACCOUNTS PAY US', () => {
+  // Eric, 2026-11-30: "update all poratls to track payments and upcomming
+  // payments as well". A customer, a landlord, a property manager, a condo
+  // manager and a condo association all HIRE US — they have quotes, draws and
+  // deposits, and this panel is their answer.
+  for (const f of [
+    'src/app/components/portals/PropertyManagerPortalView.tsx',
+    'src/app/components/portals/LandlordPortalView.tsx',
+    'src/app/components/portals/CondoManagerPortalView.tsx',
+    'src/app/components/portals/CondoAssociationPortalView.tsx',
+  ]) {
+    const src = readFileSync(f, 'utf8');
+    assert.match(src, /<MyPaymentsPanel/, `${f} should show payments`);
+    assert.match(src, /import MyPaymentsPanel from '\.\.\/payments\/MyPaymentsPanel'/, `${f} import`);
+  }
+});
+
+test('AND NOT IN THE PORTALS WE OWE MONEY TO', () => {
+  /*
+   * A vendor, a subcontractor and an employee are the other direction: we owe
+   * THEM, out of purchase orders, bids and hours. This panel asks "what have
+   * you paid us", so dropping it there renders an empty box on the screen of
+   * somebody waiting to be paid — worse than nothing, because it reads as an
+   * answer. Their side is a different data source and is not built yet; it is
+   * recorded as outstanding rather than faked with this.
+   */
+  for (const f of [
+    'src/app/components/portals/VendorPortalView.tsx',
+    'src/app/components/portals/EmployeePortalView.tsx',
+    'src/app/components/portals/InvestorPortalView.tsx',
+    'src/app/components/portals/AdvertiserPortalView.tsx',
+  ]) {
+    const src = readFileSync(f, 'utf8');
+    assert.ok(!/MyPaymentsPanel/.test(src), `${f} must not claim to show what they paid us`);
+  }
+});
+
+test('the shared panel takes the account from the session, not from a prop', () => {
+  // The `email` prop only labels the checkout record. Who the figures belong
+  // to is decided on the server, so a portal passing the wrong email — or
+  // none — cannot show somebody else's money.
+  const panel = readFileSync('src/app/components/payments/MyPaymentsPanel.tsx', 'utf8');
+  assert.match(panel, /make-server-3eae23a6\/me\/payments/);
+  assert.match(panel, /Authorization: `Bearer \$\{session\.access_token\}`/);
+  assert.ok(!/email=\$\{/.test(panel), 'the email is never a query parameter');
+  // Nothing on screen when the fetch fails: "you have paid nothing" and "we
+  // could not find out" are different sentences.
+  assert.match(panel, /if \(!projects\.length && !receipts\.length\) return null;/);
+});
