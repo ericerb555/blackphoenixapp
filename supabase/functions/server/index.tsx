@@ -680,6 +680,26 @@ const ORIGIN_LOCK_EXEMPT = [
    */
   '/storage-backup/run',
   /**
+   * The payments reconcile tick.
+   *
+   * Eric, 2026-11-30: *"build the tick"*. A $17,000 deposit was taken by Stripe
+   * and recorded nowhere, because the webhook had been dead for 21 hours and the
+   * customer closed the tab before the return leg could settle it.
+   *
+   * Same shape and same reasoning as the ticks above: pg_cron posts with the
+   * anon key, `intakeActor` resolves no user from it, so the wall would answer
+   * 401 before the route's own check ran. It presents
+   * `X-Payments-Cron-Secret` against a row in `private_cron_config` and refuses
+   * everything while that is unset — so a secret nobody set leaves the endpoint
+   * closed rather than open.
+   *
+   * Knowing the path buys nothing. It takes no figures, settles only what Stripe
+   * confirms as paid against the session id already stored on the payment, and
+   * goes through the same idempotent `/payments/confirm` the webhook and the
+   * browser both use.
+   */
+  '/payments/cron-reconcile',
+  /**
    * GitHub Actions posts the probe result from its own runners, which do not
    * go through Cloudflare, so the origin lock would refuse every report the
    * day it starts enforcing — and the symptom would be a security report that
@@ -1743,6 +1763,22 @@ const PUBLIC_POST_PATHS = [
    * route's own check ran.
    */
   '/storage-backup/run',
+  /**
+   * The payments reconcile tick, and it needs TWO entries, not one.
+   *
+   * This list is the auth wall. The other is ORIGIN_LOCK_EXEMPT, because
+   * pg_cron posts straight at the Supabase origin and never passes through
+   * the Cloudflare worker that stamps the origin-lock header — so a tick
+   * listed only here is refused by the lock, and one listed only there is
+   * refused by the wall. The first version of this had only the second, and
+   * the deployed route answered "Sign in required." to its own secret.
+   *
+   * Same shape as the ticks around it: X-Payments-Cron-Secret against a
+   * private_cron_config row, refusing while that is unset. It takes no
+   * figures and settles only what Stripe confirms as paid against the session
+   * id already stored on the payment.
+   */
+  '/payments/cron-reconcile',
   /**
    * The AI emergency attendant's three Twilio webhooks.
    *
@@ -17112,9 +17148,214 @@ app.get('/make-server-3eae23a6/payments/unconfirmed', async (c) => {
  * Nothing is invented: a session Stripe does not report as paid is reported
  * back untouched, not nudged along.
  */
+/**
+ * Ask Stripe about every payment we opened and never resolved.
+ *
+ * LIFTED OUT OF THE ADMIN ROUTE SO A CLOCK CAN CALL IT TOO
+ *
+ * Eric, 2026-11-30, after a $17,000 deposit sat unrecorded for half an hour:
+ * *"build the tick"*.
+ *
+ * Three things could record a payment and none of them ran on a clock. The
+ * webhook stopped delivering at 00:56Z and nobody knew; the browser return leg
+ * needs the customer to come back and stay; and the sweep below needed an
+ * administrator to press a button on a screen they had no reason to open. So
+ * when the first two missed, the money sat until a person happened to look.
+ *
+ * This is the same work either way, which is the point of it being one
+ * function: a tick that reconciled differently from the button would be a
+ * second settlement path, and the whole fault being fixed here is that there
+ * were already too many.
+ *
+ * STRIPE IS ASKED, NEVER ASSUMED. Each candidate is looked up by its stored
+ * session id and settled only when Stripe says `payment_status: paid`. The
+ * settlement itself goes through `/payments/confirm`, which is the one place
+ * that marks the payment, settles the quote's schedule, stamps acceptance and
+ * sends the receipt — and is idempotent, so a payment the webhook settles a
+ * second later is answered `duplicate` rather than double-counted.
+ */
+async function reconcilePendingPayments(opts: {
+  only?: string;
+  /**
+   * Leave very new checkouts alone.
+   *
+   * A customer who is still on Stripe's card screen has a payment at
+   * `pending_confirmation` that is not stuck at all, and the return leg is
+   * about to settle it. Reconciling it at the same moment is a race for no
+   * reason. The button passes 0 — an administrator pressing it has decided to
+   * look now — and the tick passes ten minutes.
+   */
+  minAgeMs?: number;
+}): Promise<{ ok: boolean; examined: number; settled: number; results: any[]; error?: string }> {
+  const only = String(opts.only || '').trim();
+  const minAgeMs = Number(opts.minAgeMs) || 0;
+  const now = Date.now();
+
+  const rows = (await kv.getByPrefix('payment:').catch(() => [])) as any[];
+  const stuck = (Array.isArray(rows) ? rows : []).filter((p: any) => {
+    if (!p?.id || !p?.stripeCheckoutSessionId) return false;
+    if (only && String(p.id) !== only) return false;
+    const status = String(p.status || '').trim().toLowerCase();
+    /* `processing` as well: a bank debit that never settled late sits there,
+       and it is the same question. */
+    if (status !== 'pending_confirmation' && status !== 'processing') return false;
+    if (minAgeMs > 0) {
+      const opened = Date.parse(String(p.createdAt || p.updatedAt || ''));
+      if (Number.isFinite(opened) && now - opened < minAgeMs) return false;
+    }
+    return true;
+  });
+
+  const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET') || '';
+  const base = Deno.env.get('SUPABASE_URL') || '';
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+  if (!secret || !base || !serviceKey) {
+    return {
+      ok: false,
+      examined: 0,
+      settled: 0,
+      results: [],
+      error: 'Cannot reconcile: PAYMENT_CONFIRMATION_SECRET or the server keys are not configured.',
+    };
+  }
+
+  const results: any[] = [];
+  let settled = 0;
+
+  for (const payment of stuck) {
+    const rail = payment.paymentRail === 'tbpco_ecommerce' ? 'tbpco_ecommerce' : 'services';
+    const sessionId = String(payment.stripeCheckoutSessionId);
+    try {
+      const verified = await retrieveStripeCheckoutSession(sessionId, rail as any);
+      const paidAtStripe = String((verified as any)?.payment_status || '') === 'paid';
+      if (!paidAtStripe) {
+        results.push({
+          paymentId: payment.id, amount: payment.amount,
+          outcome: 'not paid at Stripe',
+          stripeStatus: String((verified as any)?.payment_status || 'unknown'),
+        });
+        continue;
+      }
+
+      const res = await fetch(`${base}/functions/v1/make-server-3eae23a6/payments/confirm`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${serviceKey}`,
+          apikey: serviceKey,
+          'X-Payment-Confirmation-Secret': secret,
+        },
+        body: JSON.stringify({ paymentId: payment.id, sessionId }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !(payload as any)?.success) {
+        results.push({
+          paymentId: payment.id, amount: payment.amount,
+          outcome: 'confirm refused',
+          error: String((payload as any)?.error || `HTTP ${res.status}`),
+        });
+        continue;
+      }
+      settled += 1;
+      results.push({
+        paymentId: payment.id, amount: payment.amount,
+        outcome: (payload as any)?.duplicate ? 'already recorded' : 'settled — receipt sent',
+        quoteId: payment.quoteId || null, drawId: payment.drawId || null,
+      });
+    } catch (err: any) {
+      results.push({
+        paymentId: payment.id, amount: payment.amount,
+        outcome: 'error', error: String(err?.message || err).slice(0, 200),
+      });
+    }
+  }
+
+  return { ok: true, examined: stuck.length, settled, results };
+}
+
+/**
+ * The secret the reconcile tick must present.
+ *
+ * Its own row rather than sharing `PAYMENT_CONFIRMATION_SECRET`: that one is
+ * the internal confirm credential and lives only in the function's environment,
+ * while a cron secret has to be readable by the SQL that posts it. Widening the
+ * confirm secret into the database to save a row would put the key that settles
+ * payments somewhere it did not need to be.
+ *
+ * Same shape as `expectedBackupSecret` — the row first, the environment as a
+ * fallback, and empty means the route refuses everything.
+ */
+async function expectedPaymentsCronSecret(): Promise<string> {
+  try {
+    const { data } = await supabase
+      .from('private_cron_config')
+      .select('value')
+      .eq('key', 'payments_cron_secret')
+      .maybeSingle();
+    const fromRow = String((data as any)?.value || '');
+    if (fromRow) return fromRow;
+  } catch {
+    /* A database blip must not turn a machine endpoint into an open one: the
+       caller still refuses when this comes back empty. */
+  }
+  return Deno.env.get('PAYMENTS_CRON_SECRET') || '';
+}
+
+/**
+ * POST /payments/cron-reconcile — the clock that looks when nobody is looking.
+ *
+ * Eric, 2026-11-30: *"build the tick"*, after a $17,000 deposit was taken by
+ * Stripe and recorded nowhere because the webhook had been dead for 21 hours and
+ * the customer closed the tab. Written up on tasks/found-not-fixed.md.
+ *
+ * MACHINE ENDPOINT, SHARED SECRET, REFUSES WHEN UNSET — the shape
+ * `/storage-backup/run` and the other four ticks already use, and listed in the
+ * public allowlist for the same reason they are: pg_cron posts with the anon
+ * key, which resolves no user, so the wall would answer 401 before the route's
+ * own check ever ran.
+ *
+ * TEN MINUTES OLD BEFORE IT IS TOUCHED. A payment opened thirty seconds ago is
+ * a customer still typing their card number, not a stuck one.
+ *
+ * IT RAISES NOTHING ITSELF. `/payments/confirm` already alerts the office and
+ * sends the customer their receipt, so a tick that announced its own findings
+ * would be a second notification for one payment. What it logs is the one line
+ * that answers "did the clock do anything" — and only when it did, because a
+ * line every fifteen minutes saying "nothing" is how a log stops being read.
+ */
+app.post('/make-server-3eae23a6/payments/cron-reconcile', async (c) => {
+  const expected = await expectedPaymentsCronSecret();
+  const offered = c.req.header('X-Payments-Cron-Secret') || '';
+  if (!expected || offered !== expected) {
+    return c.json({ success: false, error: 'Unauthorized.' }, 401);
+  }
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const minAgeMs = Number((body as any)?.minAgeMs);
+    const outcome = await reconcilePendingPayments({
+      minAgeMs: Number.isFinite(minAgeMs) && minAgeMs >= 0 ? minAgeMs : 10 * 60 * 1000,
+    });
+    if (!outcome.ok) {
+      console.log(`[payments] reconcile tick could not run: ${outcome.error}`);
+      return c.json({ success: false, error: outcome.error }, 500);
+    }
+
+    if (outcome.settled > 0 || outcome.results.some((r) => r.outcome === 'error' || r.outcome === 'confirm refused')) {
+      console.log(
+        `[payments] reconcile tick: examined ${outcome.examined}, settled ${outcome.settled} `
+        + `${JSON.stringify(outcome.results).slice(0, 500)}`,
+      );
+    }
+    return c.json({ success: true, examined: outcome.examined, settled: outcome.settled });
+  } catch (error: any) {
+    console.log('[payments] reconcile tick failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Reconcile failed.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/payments/reconcile-pending', async (c) => {
   try {
-    /* Money and customer records, so the admin tier. */
     const { user, admin } = await financialActor(c);
     if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
     if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
@@ -17122,80 +17363,17 @@ app.post('/make-server-3eae23a6/payments/reconcile-pending', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const only = String((body as any)?.paymentId || '').trim();
 
-    const rows = (await kv.getByPrefix('payment:').catch(() => [])) as any[];
-    const stuck = (Array.isArray(rows) ? rows : []).filter((p: any) => {
-      if (!p?.id || !p?.stripeCheckoutSessionId) return false;
-      if (only && String(p.id) !== only) return false;
-      const status = String(p.status || '').trim().toLowerCase();
-      /* `processing` as well as `pending_confirmation`: a bank debit that
-         settled late sits there, and it is the same question. */
-      return status === 'pending_confirmation' || status === 'processing';
+    /* No age floor: somebody pressing this has decided to look now. */
+    const outcome = await reconcilePendingPayments({ only, minAgeMs: 0 });
+    if (!outcome.ok) return c.json({ success: false, error: outcome.error }, 500);
+
+    console.log(`[payments] ${user.email} reconciled ${outcome.examined} pending; ${outcome.settled} settled`);
+    return c.json({
+      success: true,
+      examined: outcome.examined,
+      settled: outcome.settled,
+      results: outcome.results,
     });
-
-    const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET') || '';
-    const base = Deno.env.get('SUPABASE_URL') || '';
-    const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
-    if (!secret || !base || !serviceKey) {
-      return c.json({
-        success: false,
-        error: 'Cannot reconcile: PAYMENT_CONFIRMATION_SECRET or the server keys are not configured.',
-      }, 500);
-    }
-
-    const results: any[] = [];
-    let settled = 0;
-
-    for (const payment of stuck) {
-      const rail = payment.paymentRail === 'tbpco_ecommerce' ? 'tbpco_ecommerce' : 'services';
-      const sessionId = String(payment.stripeCheckoutSessionId);
-      try {
-        const verified = await retrieveStripeCheckoutSession(sessionId, rail as any);
-        const paidAtStripe = String((verified as any)?.payment_status || '') === 'paid';
-        if (!paidAtStripe) {
-          results.push({
-            paymentId: payment.id, amount: payment.amount,
-            outcome: 'not paid at Stripe',
-            stripeStatus: String((verified as any)?.payment_status || 'unknown'),
-          });
-          continue;
-        }
-
-        /* Through the one settlement path. Idempotent by design. */
-        const res = await fetch(`${base}/functions/v1/make-server-3eae23a6/payments/confirm`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${serviceKey}`,
-            apikey: serviceKey,
-            'X-Payment-Confirmation-Secret': secret,
-          },
-          body: JSON.stringify({ paymentId: payment.id, sessionId }),
-        });
-        const payload = await res.json().catch(() => ({}));
-        if (!res.ok || !(payload as any)?.success) {
-          results.push({
-            paymentId: payment.id, amount: payment.amount,
-            outcome: 'confirm refused',
-            error: String((payload as any)?.error || `HTTP ${res.status}`),
-          });
-          continue;
-        }
-        settled += 1;
-        results.push({
-          paymentId: payment.id, amount: payment.amount,
-          outcome: (payload as any)?.duplicate ? 'already recorded' : 'settled — receipt sent',
-          quoteId: payment.quoteId || null, drawId: payment.drawId || null,
-        });
-      } catch (err: any) {
-        results.push({
-          paymentId: payment.id, amount: payment.amount,
-          outcome: 'error', error: String(err?.message || err).slice(0, 200),
-        });
-      }
-    }
-
-    console.log(`[payments] ${user.email} reconciled ${stuck.length} pending; ${settled} settled`);
-    return c.json({ success: true, examined: stuck.length, settled, results });
   } catch (error: any) {
     return c.json({ success: false, error: error?.message || 'Unable to reconcile payments.' }, 500);
   }

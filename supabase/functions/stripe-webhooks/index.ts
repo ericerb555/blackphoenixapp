@@ -355,6 +355,85 @@ async function stripeWebhookIps(): Promise<{ ips: string[]; source: 'fresh' | 'c
  * silently never applied — strictly worse than the double-processing this
  * guards against.
  */
+/**
+ * WHY A REJECTED DELIVERY HAS TO LEAVE A TRACE
+ *
+ * Eric, 2026-11-30, after a $17,000 deposit was taken and recorded nowhere:
+ * *"i have the webhook set and the endpoints"*.
+ *
+ * He did. Something still refused 21 hours of deliveries, and from inside this
+ * system that was INDISTINGUISHABLE FROM NOBODY PAYING. `stripe_event:` is only
+ * written once a signature verifies, so a wrong secret, a wrong URL and a thin
+ * event destination all leave the same evidence: none. The only record was a
+ * `console.log` in a function nobody can read from a phone.
+ *
+ * So each refusal now writes one bounded row, and the next failed delivery
+ * answers the question from our own data:
+ *
+ *   'path'       Stripe is posting to a URL that does not carry the path
+ *                secret. `hadTrailingSegment` separates "wrong value" from
+ *                "bare URL, secret added afterwards".
+ *   'signature'  it reached the verifier and no configured secret matched.
+ *                `unverifiedType` is the tell: `checkout.session.completed`
+ *                here means the endpoint's secret is not the one in
+ *                STRIPE_WEBHOOK_SECRET_SERVICES, while a `v1.*` type means a
+ *                THIN event destination, which this function does not speak —
+ *                every type it handles is a snapshot event.
+ *   'ip'         the allowlist refused the address.
+ *
+ * WHAT IT DELIBERATELY DOES NOT STORE: no secret, no signature, and not the
+ * path segment that was supplied — a near-miss of a secret is still a secret.
+ * The body is parsed for an id and a type only, bounded, and labelled
+ * unverified, because at this point nothing about the request has been proved.
+ *
+ * ONLY FOR REQUESTS CARRYING A STRIPE SIGNATURE HEADER. This runs before any
+ * authentication, so whatever it writes is writable by a stranger who knows the
+ * URL. Stripe always sends that header; somebody poking at the endpoint does
+ * not, and a probe that cannot write cannot fill the row.
+ */
+const REJECT_KEY = 'stripe_webhook_rejects';
+const REJECTS_KEPT = 25;
+
+async function recordWebhookRejection(
+  req: Request,
+  raw: string,
+  reason: 'path' | 'signature' | 'ip',
+  detail: Record<string, unknown> = {},
+): Promise<void> {
+  try {
+    if (!req.headers.get('stripe-signature')) return;
+
+    let unverifiedId: string | null = null;
+    let unverifiedType: string | null = null;
+    try {
+      const parsed = JSON.parse(raw || '{}');
+      unverifiedId = String(parsed?.id || '').slice(0, 64) || null;
+      unverifiedType = String(parsed?.type || '').slice(0, 64) || null;
+    } catch {
+      /* Not JSON at all, which is itself worth seeing. Both stay null. */
+    }
+
+    const signature = String(req.headers.get('stripe-signature') || '');
+    const row = {
+      at: new Date().toISOString(),
+      reason,
+      unverifiedId,
+      unverifiedType,
+      /* The t= from the signature header: a timestamp, not a secret. */
+      signedAt: (signature.match(/t=(\d+)/) || [])[1] || null,
+      seenFrom: addressHeaders(req),
+      ...detail,
+    };
+
+    const existing = (await kvGet(REJECT_KEY).catch(() => null)) as any;
+    const rows = Array.isArray(existing?.rows) ? existing.rows : [];
+    await kvSet(REJECT_KEY, { rows: [row, ...rows].slice(0, REJECTS_KEPT), updatedAt: row.at });
+  } catch (err) {
+    /* A diagnostic that fails must not change the answer to the delivery. */
+    console.log(`[stripe-webhooks] could not record the rejection: ${err}`);
+  }
+}
+
 const EVENT_KEY = (id: string) => `stripe_event:${id}`;
 
 type ClaimResult = 'claimed' | 'duplicate' | 'unavailable';
@@ -1122,6 +1201,17 @@ Deno.serve(async (req) => {
    * Compared in constant time. A length check first would leak the length,
    * which is why the comparison runs over a fixed span.
    */
+  /*
+   * READ BEFORE THE GATES, so a refusal can say what was being delivered.
+   *
+   * It used to be read after them, which was tidy and cost us the diagnosis:
+   * a 404 on the path or the address left no idea whether Stripe had been
+   * trying to deliver a $17,000 deposit or nothing at all. The body is needed a
+   * few lines down for verification regardless, and reading it here changes no
+   * response and no order of checks — only when the bytes arrive.
+   */
+  const raw = await req.text();
+
   const pathSecret = (Deno.env.get('STRIPE_WEBHOOK_PATH_SECRET') || '').trim();
   if (pathSecret) {
     const supplied = new URL(req.url).pathname.split('/').filter(Boolean).pop() || '';
@@ -1155,6 +1245,25 @@ Deno.serve(async (req) => {
       console.log(
         `[stripe-webhooks] rejected: path secret did not match. tried="${supplied.slice(0, 40)}"`,
       );
+      /* The VALUE is never stored — only whether one was sent at all, which is
+         what separates a stale URL from a rotated secret. */
+      await recordWebhookRejection(req, raw, 'path', {
+        /*
+         * `bareUrl` is the field that answers it, and the first version of this
+         * got it wrong: it recorded `hadTrailingSegment`, which is TRUE for a
+         * bare URL too, because the last segment of
+         * /functions/v1/stripe-webhooks is the function's own name. Proved by
+         * probing the deployed route and reading the row back — it said
+         * "true, length 15", and 15 is "stripe-webhooks".
+         *
+         * So: bare means the endpoint in Stripe was never updated after the
+         * path secret was set, and not-bare means it carries a segment that is
+         * no longer the right one. Two different fixes, and this is the line
+         * that tells them apart. The value itself is still never stored.
+         */
+        bareUrl: supplied === 'stripe-webhooks',
+        suppliedLength: supplied.length,
+      });
       return new Response('Not found', { status: 404 });
     }
   }
@@ -1207,11 +1316,11 @@ Deno.serve(async (req) => {
        * are not allowed to touch.
        */
       console.log(`[stripe-webhooks] REJECTED: ${ip} is not one of Stripe's ${ips.length} published addresses (${source}).`);
+      await recordWebhookRejection(req, raw, 'ip', { address: ip, listSize: ips.length, listSource: source });
       return new Response('Not found', { status: 404 });
     }
   }
 
-  const raw = await req.text();
   const header = req.headers.get('stripe-signature') || '';
 
   // Named, because the name is what attributes a dispute to a company. See the
@@ -1293,6 +1402,18 @@ Deno.serve(async (req) => {
       `[stripe-webhooks] REJECTED: signature did not verify (${lastError}). `
       + `Seen from: ${JSON.stringify(addressHeaders(req))}`,
     );
+    /*
+     * The row that answers "the webhook is set, so why is nothing arriving".
+     * `secretsTried` is NAMES only, and `unverifiedType` tells a secret
+     * mismatch apart from a thin event destination.
+     */
+    await recordWebhookRejection(req, raw, 'signature', {
+      error: lastError,
+      secretsTried: secrets.map((s) => s.name),
+      livemodeClaimed: (() => {
+        try { return Boolean(JSON.parse(raw || '{}')?.livemode); } catch { return null; }
+      })(),
+    });
     return new Response(JSON.stringify({ received: false, error: 'Invalid signature.' }), {
       status: 400,
       headers: { 'Content-Type': 'application/json' },
