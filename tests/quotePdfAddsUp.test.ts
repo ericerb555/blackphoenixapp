@@ -665,3 +665,125 @@ test('and it is not drawn twice when it IS a written step', () => {
   assert.deepEqual(dupes, [], `drawn twice: ${dupes.join(', ')}`);
   assert.equal(phaseSum(doc), 13345.11);
 });
+
+/* ── a quote carrying a labour burden and soft costs ─────────────────────── */
+
+/**
+ * THE FIXTURES ABOVE PREDATE BOTH, which is why the office copy's gap went
+ * unnoticed. `tasks/found-not-fixed.md` records it on Q-2026-0006:
+ *
+ *     drawn lines (18 cost rows)        9,860.70
+ *     markup column                  +    394.45
+ *                                      10,255.15
+ *     printed total                    13,345.11
+ *     gap                               3,089.96
+ *
+ * made of a labour burden with no row (2,421.13), additional costs with no
+ * phase (550.00), and the markup on both (118.83).
+ *
+ * Sarah with a burden and two soft costs, priced so the arithmetic is checkable
+ * by hand: direct cost is 3,910.63 + 8,755.50 + 2,626.65 + 550 = 15,842.78.
+ */
+const burdened = (over: Record<string, unknown> = {}) => sarah({
+  laborBurdenAmount: 2626.65,
+  additionalCosts: [
+    { id: 'permit', description: 'Building permit', amount: 300 },
+    { id: 'disposal', description: 'Dumpster', amount: 250 },
+  ],
+  additionalCostsSubtotal: 550,
+  directCost: 15842.78,
+  preTaxTotal: 15842.78,
+  totalCost: 15842.78,
+  total: 15842.78,
+  ...over,
+});
+
+test('THE OFFICE COPY NAMES THE BURDEN AND THE SOFT COSTS', () => {
+  /*
+   * They are real cost and the internal copy is the cost document — a page
+   * that hides the largest soft cost on the job cannot be used to decide
+   * whether the job is worth doing. The customer's copy carries them inside
+   * the line prices instead, which is Eric's own instruction for that copy:
+   * "i just want all the other items to be devided up and split between all
+   * the lines".
+   */
+  const doc = quoteToPdfDocument(burdened(), { forCustomer: false });
+  const titles = (doc.phases || []).map((p: any) => p.title);
+  assert.ok(titles.some((t: string) => /burden/i.test(t)), `no burden row: ${titles.join(', ')}`);
+  assert.ok(
+    titles.some((t: string) => /cost|permit|disposal/i.test(t)),
+    `no soft-cost row: ${titles.join(', ')}`,
+  );
+});
+
+test('and with them drawn, the office column reaches the printed total', () => {
+  const doc = quoteToPdfDocument(burdened(), { forCustomer: false });
+  assertAddsUp(doc, 'burdened office');
+  // Every figure of cost is on the page, not merely most of it.
+  assert.equal(phaseSum(doc), 15842.78);
+});
+
+test('THE CUSTOMER COPY IS UNCHANGED BY THIS — no burden row on it', () => {
+  // A customer does not get a line called "labour burden". They are paying a
+  // price, and the burden is inside it.
+  const doc = quoteToPdfDocument(burdened(), { forCustomer: true });
+  const titles = (doc.phases || []).map((p: any) => p.title);
+  assert.ok(!titles.some((t: string) => /burden/i.test(t)), `burden leaked: ${titles.join(', ')}`);
+  assertAddsUp(doc, 'burdened customer');
+});
+
+test('a quote with no burden and no soft costs gains no empty rows', () => {
+  // The rows appear because there is money in them, never as furniture.
+  const doc = quoteToPdfDocument(sarah(), { forCustomer: false });
+  const titles = (doc.phases || []).map((p: any) => p.title);
+  assert.ok(!titles.some((t: string) => /burden/i.test(t)), titles.join(', '));
+  assertAddsUp(doc, 'sarah office unchanged');
+});
+
+test('THE OFFICE SUBTOTAL ROW AGREES WITH THE COLUMN ABOVE IT', () => {
+  /*
+   * The same fault one level up, and the one a reader notices second: the
+   * office subtotal was `materialsSubtotal + laborSubtotal`, so drawing the
+   * burden and the soft costs above it would have left the column adding to
+   * 3,176.65 more than the subtotal claimed.
+   */
+  const doc = quoteToPdfDocument(burdened(), { forCustomer: false });
+  assert.equal(doc.subtotal, 15842.78);
+  assert.equal(phaseSum(doc), doc.subtotal);
+});
+
+test('AN ADDITIONAL COST A PHASE ALREADY CLAIMS IS NOT DRAWN TWICE', () => {
+  /*
+   * Billing the permit twice is the failure mode this file exists to stop. A
+   * cost tagged with a phase is already inside that phase's subtotal, so only
+   * the unclaimed ones get the soft-cost row.
+   */
+  const doc = quoteToPdfDocument(burdened({
+    additionalCosts: [
+      { id: 'permit', description: 'Building permit', amount: 300, phase: 'Painting' },
+      { id: 'disposal', description: 'Dumpster', amount: 250 },
+    ],
+  }), { forCustomer: false });
+  const soft = (doc.phases || []).find((p: any) => /other costs/i.test(p.title));
+  assert.equal(soft?.subtotal, 250, 'only the unphased one');
+  assert.equal((soft?.lines || []).length, 1);
+});
+
+test('the soft-cost row is itemised, because "other costs" is what gets queried', () => {
+  const doc = quoteToPdfDocument(burdened(), { forCustomer: false });
+  const soft = (doc.phases || []).find((p: any) => /other costs/i.test(p.title));
+  const names = (soft?.lines || []).map((l: any) => l.description);
+  assert.deepEqual(names, ['Building permit', 'Dumpster']);
+});
+
+test('the burden row carries its markup when the quote has rates', () => {
+  // The gap on Q-2026-0006 included 118.83 of markup on the burden and the
+  // soft costs. A row without its markup would leave that behind.
+  const doc = quoteToPdfDocument(
+    burdened({ overheadPercent: 0.02, profitPercent: 0.01, contingencyPercent: 0.01 }),
+    { forCustomer: false },
+  );
+  const burden = (doc.phases || []).find((p: any) => /burden/i.test(p.title));
+  assert.ok(burden?.markup, 'the burden row must carry markup like any other');
+  assert.equal(burden!.markup!.total, r2(2626.65 * 0.04));
+});

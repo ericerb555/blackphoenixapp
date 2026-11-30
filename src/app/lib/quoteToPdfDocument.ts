@@ -627,6 +627,93 @@ export function quoteToPdfDocument(quote: any, options: QuotePdfOptions = {}): Q
   }
 
   /**
+   * THE TWO COSTS THE OFFICE COPY NEVER DREW: the burden and the soft costs.
+   *
+   * Recorded on `tasks/found-not-fixed.md` against Q-2026-0006 and left as a
+   * design question. The arithmetic settles it:
+   *
+   *     drawn lines                       9,860.70
+   *     labour burden                     2,421.13   in directCost, no row
+   *     additional costs                    550.00   permit + disposal, no phase
+   *                                      ----------
+   *                                      12,831.83   = directCost, exactly
+   *     markup at 4%                   +    513.28
+   *                                      13,345.11   = the printed total
+   *
+   * So the internal copy was not making a different claim from the customer's
+   * — it was missing two rows. Neither word appeared anywhere in this file
+   * before now: it has never known about either.
+   *
+   * ON OUR COPY ONLY, and that is the design decision. The internal copy is
+   * the COST document; a page that hides the largest soft cost on a job cannot
+   * be used to decide whether the job is worth doing. The customer's copy
+   * carries both inside the line prices instead, which is Eric's own
+   * instruction for that copy: "i just want all the other items to be devided
+   * up and split between all the lines in the individual quotes".
+   *
+   * Scaled by `share` like every other figure here, so unticking a line still
+   * takes its share of these with it, and so a quote nobody has edited — where
+   * `share` is 1 — is unaffected.
+   *
+   * A row appears only when there is money in it, never as furniture.
+   */
+  /*
+   * Kept outside the block because the SUBTOTAL ROW needs them too.
+   *
+   * The office subtotal was `materialsSubtotal + laborSubtotal`, so once these
+   * rows are drawn the column above the subtotal adds up to more than the
+   * subtotal does — the same fault one level up, and the one a reader notices
+   * second.
+   */
+  let officeExtra = 0;
+
+  if (!forCustomer) {
+    const burdenCost = round2(share * (Number(quote?.laborBurdenAmount) || 0));
+    if (burdenCost > 0) {
+      phases.push({
+        title: 'Labour burden',
+        label: 'Labour burden',
+        description: sections.processDetail
+          ? 'Payroll taxes, workers’ compensation, liability and benefits on the wages above. Real cost with no line of its own.'
+          : undefined,
+        lines: [],
+        subtotal: burdenCost,
+        markup: showMarkup ? { total: markupOn(burdenCost, rates!).total, label: rateLabel } : undefined,
+      });
+      officeExtra = round2(officeExtra + burdenCost);
+    }
+
+    /*
+     * Only the ones NO phase claims. An additional cost tagged with a phase is
+     * already inside that phase's subtotal, and drawing it again here would
+     * bill the permit twice — the failure mode this whole file exists to stop.
+     */
+    const unphased = (Array.isArray((quote as any)?.additionalCosts)
+      ? (quote as any).additionalCosts : [])
+      .filter((c: any) => !String(c?.phase || '').trim());
+    const softCost = round2(share * unphased
+      .reduce((sum: number, c: any) => sum + (Number(c?.amount) || 0), 0));
+    if (softCost > 0) {
+      phases.push({
+        title: 'Permits, disposal and other costs',
+        label: 'Permits, disposal and other costs',
+        /* Itemised, because "other costs 550" is the row somebody queries. */
+        lines: unphased.map((c: any, i: number) => ({
+          id: String(c?.id || `soft-${i}`),
+          description: String(c?.description || c?.name || 'Project cost'),
+          quantity: 1,
+          unitPrice: round2(share * (Number(c?.amount) || 0)),
+          amount: round2(share * (Number(c?.amount) || 0)),
+          kind: 'other' as const,
+        })),
+        subtotal: softCost,
+        markup: showMarkup ? { total: markupOn(softCost, rates!).total, label: rateLabel } : undefined,
+      });
+      officeExtra = round2(officeExtra + softCost);
+    }
+  }
+
+  /**
    * If there is STILL nothing, say so — on our copy only.
    *
    * A quote that prints a grand total over a blank page is indistinguishable
@@ -762,11 +849,16 @@ export function quoteToPdfDocument(quote: any, options: QuotePdfOptions = {}): Q
      * share of overhead and profit along with its cost rather than leaving
      * the margin it carried on everything else.
      */
-    subtotal: round2(share * (forCustomer
-      ? preTaxTotalOf(quote, pricing)
-      : Number(quote?.materialsSubtotal || 0) + Number(quote?.laborSubtotal || 0)
-        || Number(quote?.totalCost || 0) - Number(quote?.taxAmount || 0))
-      || drawnTotal),
+    subtotal: round2(
+      (share * (forCustomer
+        ? preTaxTotalOf(quote, pricing)
+        : Number(quote?.materialsSubtotal || 0) + Number(quote?.laborSubtotal || 0)
+          || Number(quote?.totalCost || 0) - Number(quote?.taxAmount || 0))
+        || drawnTotal)
+      /* The burden and the soft costs drawn above, on our copy. Already
+         scaled by , and zero on a customer copy. */
+      + officeExtra,
+    ),
     tax: round2(share * (Number(quote?.taxAmount) || 0)),
     taxRate: Number(quote?.taxRate) || undefined,
     /**
