@@ -442,6 +442,55 @@ async function forwardTo(path: string, raw: string): Promise<Record<string, unkn
 }
 
 /**
+ * Settle one of our own payments, through the route that already knows how.
+ *
+ * NOT a copy of that logic. `payments/confirm` re-verifies the session with
+ * Stripe, marks the payment paid, settles the quote's schedule, stamps the
+ * acceptance and sends the receipt — and every one of those steps has to
+ * happen the same way whether the customer's browser came back or only this
+ * webhook did. A second implementation here would be a second set of rules
+ * for the same money.
+ *
+ * THE SECRET, NOT THE SERVICE KEY. That route is gated on
+ * `PAYMENT_CONFIRMATION_SECRET` rather than on a session, which is exactly
+ * right for a server-to-server caller: edge functions share the project's
+ * secrets, so this endpoint can hold it, and a browser never can.
+ *
+ * A FAILURE THROWS, deliberately. The outer handler turns that into a 500 and
+ * Stripe retries — which is the behaviour we want for money, and the
+ * behaviour whose absence let a paid deposit go unrecorded. Answering 200 on
+ * a failed settlement would throw away the only other chance to record it.
+ */
+async function settlePlatformPayment(paymentId: string, sessionId: string): Promise<Record<string, unknown>> {
+  const base = Deno.env.get('SUPABASE_URL');
+  const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET');
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (!base || !secret || !serviceKey) {
+    throw new Error('Cannot settle payment: PAYMENT_CONFIRMATION_SECRET or server keys unavailable.');
+  }
+
+  const res = await fetch(`${base}/functions/v1/make-server-3eae23a6/payments/confirm`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${serviceKey}`,
+      apikey: serviceKey,
+      'X-Payment-Confirmation-Secret': secret,
+    },
+    body: JSON.stringify({ paymentId, sessionId }),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(`payments/confirm returned ${res.status}: ${JSON.stringify(payload).slice(0, 200)}`);
+  }
+  console.log(
+    `[stripe-webhooks] settled platform payment ${paymentId}`
+    + `${(payload as any)?.duplicate ? ' (already recorded)' : ''}`,
+  );
+  return { settledPayment: paymentId, duplicate: Boolean((payload as any)?.duplicate) };
+}
+
+/**
  * The store's own forward, now sharing the helper above.
  *
  * It keeps reporting its result under `store` rather than the generic
@@ -1463,16 +1512,65 @@ Deno.serve(async (req) => {
      * can re-verify the session with Stripe itself rather than trusting this
      * one's reading of it.
      *
-     * Ahead of the plan handler for the reason the comment at the top of this
-     * block gives: a `checkout.session.completed` carries no hint of which
-     * flow opened it except the metadata, and the fallback at the end of this
-     * chain is `handlePlanEvent`, which would otherwise take a junk deposit
-     * for a maintenance plan with no plan_id and log it as ignored — money
-     * taken, nothing recorded, and nothing to say so.
+     * CLAIMED BEFORE THE PLATFORM-PAYMENT BRANCH BELOW, and that order is
+     * load-bearing. A junk deposit stamps `payment_id` as well — every
+     * checkout this server opens does — so the more general claim would take
+     * it first and settle it through `payments/confirm`, which knows about
+     * quotes, invoices and tips. It would mark the payment paid and never
+     * stamp the estimate: the deposit taken, the job still unbookable, and a
+     * 200 saying everything was fine. Which is precisely the failure the note
+     * below this was written about, one flow along.
+     *
+     * And ahead of the plan handler at the end of the chain for the same kind
+     * of reason: `handlePlanEvent` would take a junk deposit for a maintenance
+     * plan with no plan_id and log it as ignored.
+     *
+     * The most specific stamp wins, which is what the comment at the top of
+     * this block already asks for.
      */
     if (object?.metadata?.[JUNK_DEPOSIT_METADATA_KEY]) {
       const junk = await forwardTo('junk-deposit/webhook', raw);
       return new Response(JSON.stringify({ received: true, type: event?.type, ...junk }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    /**
+     * A PLATFORM PAYMENT — a quote deposit, a scheduled draw, an invoice, a tip.
+     *
+     * MEASURED 2026-11-30, and it is the reason this exists. Denise Erb paid a
+     * $5.15 deposit from a quote link. Stripe took the money and delivered
+     * `checkout.session.completed` to this endpoint, which answered 200 —
+     * and nothing was recorded. The payment sat at `pending_confirmation`
+     * with no `paidAt`, the quote's schedule still said the deposit was owed,
+     * and no receipt went out.
+     *
+     * Because the services branch below is `handlePlanEvent`, which is about
+     * MAINTENANCE PLANS: it reads `metadata.plan_id`, finds none, and reports
+     * `ignored: no plan_id metadata` — a 200 for an event nobody acted on. So
+     * the only thing that settled a quote payment was the customer's browser
+     * returning to the confirm page, and a customer who closes the tab on
+     * Stripe's success screen is a customer whose money we have taken and not
+     * recorded.
+     *
+     * A webhook is the right place for this precisely because it does not
+     * depend on anybody's browser. `payments/confirm` already does the whole
+     * job — it re-verifies the session with Stripe itself, marks the payment,
+     * settles the quote's schedule, stamps acceptance and sends the receipt —
+     * and it is idempotent, answering `duplicate: true` for a payment already
+     * paid, which is what makes a Stripe retry safe.
+     *
+     * CLAIMED BY `payment_id`, the metadata our own checkout stamps, so this
+     * cannot swallow a store order or a plan renewal.
+     */
+    const platformPaymentId = String(object?.metadata?.payment_id || '').trim();
+    const settlesAPayment = platformPaymentId
+      && !isStore
+      && ['checkout.session.completed', 'checkout.session.async_payment_succeeded']
+        .includes(String(event?.type || ''));
+    if (settlesAPayment) {
+      const settled = await settlePlatformPayment(platformPaymentId, String(object?.id || ''));
+      return new Response(JSON.stringify({ received: true, type: event?.type, ...settled }), {
         headers: { 'Content-Type': 'application/json' },
       });
     }

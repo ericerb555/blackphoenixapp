@@ -110,6 +110,7 @@ import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentRecei
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
+import { paymentProgress, paymentHasLanded } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
   expectationFrom,
@@ -12384,6 +12385,139 @@ async function retrieveStripeCheckoutSession(sessionId: string, account: StripeA
 
 // Read-only proof of account separation. Reports WHICH env var each business
 // resolves to and whether the two are distinct — never any key material.
+/**
+ * GET /payments/progress — where every job's money has got to.
+ *
+ * Eric, 2026-11-30: "why dont i see the payment in the pipline once the
+ * payment was accepted it should post in there".
+ *
+ * Because nothing on the board asked. The pipeline card carried the
+ * customer's budget and the stage and no notion of whether a penny had
+ * arrived — so a deposit could be paid, recorded and receipted, and the
+ * screen Eric works from looked exactly as it had the day before.
+ *
+ * ONE CALL FOR THE WHOLE BOARD. A request per card would be thirty requests
+ * on a busy pipeline, and the first thing to be quietly dropped from a
+ * render loop.
+ *
+ * Keyed by QUOTE ID, because that is what a pipeline card holds and what a
+ * payment names. `paymentProgress` does the reading and is tested; this route
+ * loads the two prefixes and hands them over.
+ *
+ * STAFF ONLY. It is every job's money in one answer.
+ */
+app.get('/make-server-3eae23a6/payments/progress', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email || !admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const [quotes, payments] = await Promise.all([
+      kv.getByPrefix('quote:') as Promise<any[]>,
+      kv.getByPrefix('payment:') as Promise<any[]>,
+    ]);
+
+    const byQuote: Record<string, any> = {};
+    for (const quote of (quotes || [])) {
+      if (!quote?.id) continue;
+      const progress = paymentProgress(quote, payments || []);
+      /* Only jobs with money in the picture. A quote nobody has paid and
+         which has no schedule has nothing to report, and filling the response
+         with those would make the useful rows hard to find. */
+      if (progress.paidTotal <= 0 && progress.draws.length === 0 && progress.pendingCount === 0) continue;
+      byQuote[String(quote.id)] = progress;
+    }
+
+    return c.json({ success: true, progress: byQuote, count: Object.keys(byQuote).length });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to load payment progress.' }, 500);
+  }
+});
+
+/**
+ * GET /me/payments — a customer's own payments, and what is still to come.
+ *
+ * Eric, 2026-11-30: "can we also make the payemnt populate in the cistomer
+ * portal some how so they can track the payments and upcomming payments".
+ *
+ * The portal's payments tab was built around INVOICES, and a quote deposit
+ * raises no invoice. So Denise paid $5.15, got it recorded, and had nowhere
+ * to see it: the one screen that exists to answer "what have I paid and what
+ * do I owe" could not mention the only payment she had made.
+ *
+ * THEIR OWN RECORDS ONLY. Scoped with `ownsFinancialRecord`, the same
+ * predicate the rest of the financial routes use, rather than by anything the
+ * request says about who is asking. A customer-facing money route that
+ * trusted a body field would be every customer's schedule available to any
+ * signed-in account.
+ *
+ * AND NOT THE STAFF VIEW OF IT. `paymentProgress` reports a `discrepancy`
+ * when the schedule and the payments disagree — that is a bookkeeping
+ * question for the office, and telling a customer "we have recorded less than
+ * our own schedule claims" invites a conversation nobody can finish. It is
+ * stripped here deliberately. What they get is what they paid, when, for
+ * what, and what is next.
+ */
+app.get('/make-server-3eae23a6/me/payments', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in to see your payments.' }, 401);
+    const email = String(user.email).toLowerCase();
+
+    const [quotes, payments] = await Promise.all([
+      kv.getByPrefix('quote:') as Promise<any[]>,
+      kv.getByPrefix('payment:') as Promise<any[]>,
+    ]);
+
+    /* An administrator looking at their own portal sees their own records, not
+       the company's — this is the customer view, and a staff account that saw
+       everything here would make the screen untestable as a customer. */
+    const mineQuotes = (quotes || []).filter((q: any) => q?.id && ownsFinancialRecord(q, email));
+    const minePayments = (payments || []).filter((p: any) => ownsFinancialRecord(p, email));
+
+    const projects = mineQuotes
+      .map((quote: any) => {
+        const progress = paymentProgress(quote, minePayments);
+        if (progress.paidTotal <= 0 && progress.draws.length === 0) return null;
+        const { discrepancy: _internal, ...customerSafe } = progress;
+        return {
+          quoteId: String(quote.id),
+          quoteNumber: String(quote.quoteNumber || quote.number || ''),
+          title: String(quote.projectTitle || quote.title || ''),
+          status: String(quote.status || ''),
+          ...customerSafe,
+        };
+      })
+      .filter(Boolean);
+
+    /* The receipts, flat, newest first — what a customer scrolls for. Only
+       money that landed; an abandoned checkout is not a payment they made. */
+    const receipts = minePayments
+      .filter((p: any) => paymentHasLanded(p))
+      .map((p: any) => ({
+        id: String(p.id),
+        amount: Number(p.amount) || 0,
+        cardFee: Number(p.cardFee) || 0,
+        chargedTotal: Number(p.chargedTotal) || Number(p.amount) || 0,
+        tip: Number(p.tip) || 0,
+        label: String(p.drawLabel || (p.depositBasis ? 'Deposit' : 'Payment')),
+        paidAt: String(p.paidAt || p.createdAt || ''),
+        method: String(p.paymentMethod || 'card'),
+        quoteId: String(p.quoteId || ''),
+        invoiceId: String(p.invoiceId || ''),
+      }))
+      .sort((a, b) => Date.parse(b.paidAt || '0') - Date.parse(a.paidAt || '0'));
+
+    const paidTotal = Math.round(receipts.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+    const dueTotal = Math.round(
+      (projects as any[]).reduce((s, p) => s + (Number(p.remaining) || 0), 0) * 100,
+    ) / 100;
+
+    return c.json({ success: true, projects, receipts, summary: { paidTotal, dueTotal }, staff: admin });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to load your payments.' }, 500);
+  }
+});
+
 app.get('/make-server-3eae23a6/payments/stripe-separation', async (c) => {
   // Administrators only. It reports which Stripe accounts are configured and
   // under which environment variables — no key material, but a map of the
@@ -15324,6 +15458,60 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
      * they meant before.
      */
     const cardFee = methodCarriesCardFee(paymentMethod) ? cardFeeOn(amount + tip) : 0;
+
+    /**
+     * THE FIGURES FIRST, AND THEN THE AGREEMENT — on this route too.
+     *
+     * Eric, 2026-11-30: "yes always consent/ approval before payment".
+     *
+     * The by-token link route got this first, and this one was left recording
+     * an agreement without requiring it, because five screens call it and
+     * refusing them all at once would have broken paid work to fix
+     * paperwork. "Always" settles that: the gate goes on, and the four
+     * screens that reach here were changed in the same commit to ask first.
+     *
+     * `preview: true` prices the payment and creates NOTHING — no payment
+     * record, no Stripe session — so a screen can show the exact fee and
+     * total before anyone commits. The page must never compute the surcharge
+     * itself: a browser working out its own 2.9% + 30c could display one
+     * figure while another was charged, and the agreement has to be to the
+     * one that will actually be taken.
+     */
+    const previewOnly = body?.preview === true;
+    const chargedTotalPreview = Math.round((amount + tip + cardFee) * 100) / 100;
+    if (previewOnly) {
+      return c.json({
+        success: true, preview: true,
+        amount, tip, cardFee, chargedTotal: chargedTotalPreview,
+        cardFeeRate: CARD_FEE_RATE, cardFeeFixed: CARD_FEE_FIXED,
+        cardFeeLabel: CARD_FEE_LABEL_SHORT,
+        feeApplies: cardFee > 0,
+        /* What they are paying for, named by the server from the record, so
+           the dialog does not have to be told. */
+        label: invoice
+          ? `Invoice ${invoice.invoice_number || invoice.number || invoice.id}`
+          : quoteDrawLabel || (depositBasis ? 'Deposit' : tip > 0 && amount <= 0 ? 'Tip for the crew' : 'Payment'),
+      });
+    }
+
+    /**
+     * NO TICK, NO CARD CHARGE.
+     *
+     * A surcharge the customer did not agree to is a chargeback they win, and
+     * the networks require it be accepted before the charge rather than
+     * explained after. A payment carrying NO fee needs no agreement — there
+     * is nothing to agree to, and asking for a tick on a zero surcharge
+     * teaches people to tick without reading.
+     */
+    const ccAgreement = body?.cardFeeConsent;
+    if (cardFee > 0 && !(ccAgreement === true || ccAgreement?.agreed === true)) {
+      return c.json({
+        success: false,
+        code: 'CARD_FEE_NOT_AGREED',
+        error: `A card processing fee (${CARD_FEE_LABEL_SHORT}) of $${cardFee.toFixed(2)} applies to this payment. Please confirm you agree to it before continuing.`,
+        amount, tip, cardFee, chargedTotal: chargedTotalPreview,
+      }, 400);
+    }
     if (cardFee > 0) {
       lineItems[`line_items[${line}][price_data][currency]`] = 'usd';
       lineItems[`line_items[${line}][price_data][product_data][name]`] = CARD_FEE_LABEL;
@@ -15341,14 +15529,9 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
       'metadata[payment_id]': paymentId, 'metadata[invoice_id]': String(invoice?.id || ''),
       'metadata[tip]': String(tip || 0),
     }), rail);
-    /* An agreement, when the caller collected one. NOT yet required here:
-       five screens call this route, including invoice payments, and
-       refusing them all to close the gap on deposits would break paid work
-       to fix paperwork. The by-token link route DOES require it, which is
-       every deposit a customer pays without an account. Remaining work:
-       collect it on the portal and invoice screens, then require it here.
-       See tasks/found-not-fixed.md. */
-    const ccConsent = body?.cardFeeConsent;
+    /* Required above, recorded here — the rate, the figure and the moment,
+       so the agreement can be produced if the charge is ever disputed. */
+    const ccConsent = ccAgreement;
     const payment = { id: paymentId, invoiceId: invoice?.id || null, quoteId: quoteId || null, depositBasis, drawId: quoteDrawId, drawLabel: quoteDrawLabel || null, amount, tip, cardFee,
       cardFeeConsent: cardFee > 0 && (ccConsent === true || ccConsent?.agreed === true)
         ? { agreed: true, at: new Date().toISOString(), rate: CARD_FEE_RATE, amount: cardFee, via: 'portal' }

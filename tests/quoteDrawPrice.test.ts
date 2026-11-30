@@ -247,3 +247,44 @@ test('the by-token pay route needs no wall entry — the prefix already covers i
   const prefixes = server.slice(server.indexOf('const PUBLIC_PREFIXES'));
   assert.match(prefixes.slice(0, prefixes.indexOf('\n];')), /'\/quotes\/by-token\/',/);
 });
+
+/* ── the webhook, which is the only path that does not need a browser ───── */
+
+test('THE WEBHOOK SETTLES A PLATFORM PAYMENT, through the route that knows how', () => {
+  /*
+   * MEASURED 2026-11-30. Denise Erb paid a $5.15 deposit from a quote link.
+   * Stripe took the money, delivered `checkout.session.completed` to our
+   * endpoint, and the endpoint answered 200 — while nothing was recorded. The
+   * payment sat at `pending_confirmation`, the schedule still said the
+   * deposit was owed, and no receipt went out.
+   *
+   * Because the services branch is `handlePlanEvent`, which reads
+   * `metadata.plan_id`, finds none, and reports "ignored" with a 200. So the
+   * only thing that settled a quote payment was the customer's browser
+   * returning — and a customer who closes the tab on Stripe's success screen
+   * is one whose money we have taken and not recorded.
+   */
+  const hook = readFileSync('supabase/functions/stripe-webhooks/index.ts', 'utf8');
+
+  // Claimed by OUR metadata, so it cannot swallow a store order or a renewal.
+  assert.match(hook, /const platformPaymentId = String\(object\?\.metadata\?\.payment_id \|\| ''\)\.trim\(\);/);
+  assert.match(hook, /!isStore/, 'the store keeps its own path');
+  assert.match(hook, /checkout\.session\.async_payment_succeeded/, 'a bank debit settles later, and still settles');
+
+  // Through `payments/confirm`, not a second copy of the settlement rules.
+  assert.match(hook, /functions\/v1\/make-server-3eae23a6\/payments\/confirm/);
+  assert.match(hook, /'X-Payment-Confirmation-Secret': secret/);
+
+  // A failure must THROW so the outer handler 500s and Stripe retries.
+  // Answering 200 on a failed settlement throws away the only other chance.
+  const fn = hook.slice(hook.indexOf('async function settlePlatformPayment'));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+  assert.match(body, /throw new Error\(`payments\/confirm returned/);
+  assert.ok(!/return \{ forwarded: false/.test(body), 'it must not swallow the failure');
+});
+
+test('and the checkout stamps the id the webhook claims it by', () => {
+  // The link between the two. Without `metadata[payment_id]` on the session,
+  // the webhook has nothing to match and the whole path is dead again.
+  assert.match(server, /'metadata\[payment_id\]': paymentId/);
+});
