@@ -35,6 +35,15 @@ import {
   Loader2, RefreshCw, Zap, Camera, PenTool, Layers, X, Download
 } from 'lucide-react';
 import { toast } from 'sonner';
+/*
+ * The same action button as the quote editor and the dashboard tiles.
+ *
+ * Eric, 2026-11-30: *"lets change the pipeline top buttons as well they dont
+ * look good"*. They were five controls in three looks — a black-and-grey
+ * outline, a blue-and-indigo gradient with a 2px border, and three orange
+ * gradients carrying a drop shadow — none of which appears anywhere else.
+ */
+import { ACTION_QUIET_LG } from '../lib/actionButtons';
 import { BackToDashboard } from '../components/BackToDashboard';
 import { QuoteToContractEditor } from '../components/QuoteToContractEditor';
 import PanelErrorBoundary from '../components/PanelErrorBoundary';
@@ -1559,7 +1568,7 @@ export default function UnifiedProjectPipeline() {
             {/* Refresh Button */}
             <button
               onClick={() => window.location.reload()}
-              className="flex items-center gap-2 px-4 py-2.5 bg-black/60 border border-gray-700 hover:border-gray-500 text-gray-400 hover:text-white font-semibold rounded-lg transition-all"
+              className={ACTION_QUIET_LG}
             >
               <RefreshCw className="w-5 h-5" />
               Refresh
@@ -1584,7 +1593,7 @@ export default function UnifiedProjectPipeline() {
             {/* Design Center bridge */}
             <button
               onClick={() => { loadDesignProjects(); setShowDesignPanel(true); }}
-              className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-blue-500/10 to-indigo-600/10 border-2 border-blue-500/30 hover:border-blue-400 text-blue-300 hover:text-white font-semibold rounded-lg transition-all"
+              className={ACTION_QUIET_LG}
               title="Import, search, and open projects in the Design Center"
             >
               <Layers className="w-5 h-5" />
@@ -1606,7 +1615,7 @@ export default function UnifiedProjectPipeline() {
                   console.error('🔘 Navigate error:', error);
                 }
               }}
-              className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#ea580c]/10 to-orange-600/10 border-2 border-[#ea580c]/30 hover:border-[#ea580c] text-[#ea580c] hover:text-white font-semibold rounded-lg transition-all hover:shadow-lg hover:shadow-[#ea580c]/20"
+              className={ACTION_QUIET_LG}
             >
               <Percent className="w-5 h-5" />
               Labor Rates & Markups
@@ -1617,7 +1626,7 @@ export default function UnifiedProjectPipeline() {
                 something says how long the work takes. */}
             <button
               onClick={() => navigate('/labor-hours-config')}
-              className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#ea580c]/10 to-orange-600/10 border-2 border-[#ea580c]/30 hover:border-[#ea580c] text-[#ea580c] hover:text-white font-semibold rounded-lg transition-all hover:shadow-lg hover:shadow-[#ea580c]/20"
+              className={ACTION_QUIET_LG}
             >
               <Clock className="w-5 h-5" />
               Labor Hours by Task
@@ -1629,7 +1638,7 @@ export default function UnifiedProjectPipeline() {
                 them rather than in the design centre. */}
             <button
               onClick={() => navigate('/siding-takeoff')}
-              className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#ea580c]/10 to-orange-600/10 border-2 border-[#ea580c]/30 hover:border-[#ea580c] text-[#ea580c] hover:text-white font-semibold rounded-lg transition-all hover:shadow-lg hover:shadow-[#ea580c]/20"
+              className={ACTION_QUIET_LG}
             >
               <Home className="w-5 h-5" />
               Siding Takeoff

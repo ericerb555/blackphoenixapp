@@ -13,6 +13,12 @@ import {
 import { toast } from 'sonner';
 import { publicAnonKey } from '../utils/supabase/info';
 import { supabase } from '../lib/supabase';
+/* The one definition of what a button in the quote editor looks like. This
+   panel renders inside that editor, and the first two passes at the look
+   missed it for exactly that reason. */
+import {
+  ACTION_QUIET, ACTION_GO, ACTION_GO_SM, ACTION_PRIMARY_SM, ACTION_ICON_DANGER,
+} from '../lib/actionButtons';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 import {
@@ -238,7 +244,7 @@ export function QuoteProcessEnhancements({
           </h4>
           <button
             onClick={() => setShowMaterialsHub(!showMaterialsHub)}
-            className="flex items-center gap-2 px-3 py-1.5 bg-black border border-blue-500/50 hover:border-blue-500 hover:shadow-[0_0_10px_rgba(59,130,246,0.3)] text-blue-400 rounded-lg text-sm font-semibold transition-all"
+            className={ACTION_QUIET}
           >
             {showMaterialsHub ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             {showMaterialsHub ? 'Hide' : 'Show'} Materials Hub
@@ -324,7 +330,7 @@ export function QuoteProcessEnhancements({
                       <div className="flex gap-2">
                         <button
                           onClick={() => addMaterialFromHub(material)}
-                          className="flex items-center gap-1 px-3 py-1 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_10px_rgba(34,197,94,0.3)] text-green-400 rounded text-xs font-semibold transition-all"
+                          className={ACTION_GO_SM}
                         >
                           <Plus className="w-3 h-3" />
                           Add
@@ -332,7 +338,7 @@ export function QuoteProcessEnhancements({
                         {replacingMaterialId && (
                           <button
                             onClick={() => replaceMaterialWithHubProduct(material, replacingMaterialId)}
-                            className="flex items-center gap-1 px-3 py-1 bg-black border border-orange-500/50 hover:border-orange-500 hover:shadow-[0_0_10px_rgba(234,88,12,0.3)] text-orange-400 rounded text-xs font-semibold transition-all"
+                            className={ACTION_PRIMARY_SM}
                           >
                             <RefreshCw className="w-3 h-3" />
                             Replace
@@ -390,7 +396,7 @@ export function QuoteProcessEnhancements({
             {processSteps.length > 0 && projectSchedule.length === 0 && (
               <button
                 onClick={generateScheduleFromProcessSteps}
-                className="flex items-center gap-2 px-3 py-1.5 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_10px_rgba(34,197,94,0.3)] text-green-400 rounded-lg text-sm font-semibold transition-all"
+                className={ACTION_GO}
               >
                 <Sparkles className="w-4 h-4" />
                 Auto-Generate from Steps
@@ -398,7 +404,7 @@ export function QuoteProcessEnhancements({
             )}
             <button
               onClick={() => setShowScheduleBuilder(!showScheduleBuilder)}
-              className="flex items-center gap-2 px-3 py-1.5 bg-black border border-purple-500/50 hover:border-purple-500 hover:shadow-[0_0_10px_rgba(168,85,247,0.3)] text-purple-400 rounded-lg text-sm font-semibold transition-all"
+              className={ACTION_QUIET}
             >
               {showScheduleBuilder ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               {showScheduleBuilder ? 'Hide' : 'Show'} Schedule Builder
@@ -488,7 +494,7 @@ export function QuoteProcessEnhancements({
                         </div>
                         <button
                           onClick={() => deleteScheduleTask(task.id)}
-                          className="p-2 bg-black border border-red-500/50 hover:border-red-500 hover:shadow-[0_0_10px_rgba(239,68,68,0.3)] text-red-400 rounded transition-all"
+                          className={ACTION_ICON_DANGER}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

@@ -88,6 +88,10 @@ import {
   Material,
 } from '../lib/services/materialsHubService';
 import { QuoteProcessEnhancements } from './QuoteProcessEnhancements';
+import {
+  ACTION_CARD, ACTION_CARD_LG, ACTION_QUIET, ACTION_QUIET_LG, ACTION_GO,
+  ACTION_GO_LG, ACTION_PRIMARY, ACTION_DANGER, ACTION_ICON_DANGER,
+} from '../lib/actionButtons';
 import { UnpricedSendDialog } from './quotes/UnpricedSendDialog';
 import DeckSurveyPanel from './quotes/DeckSurveyPanel';
 import { saveDesignProject, ownerKeyForCurrentUser } from '../lib/designProjectService';
@@ -592,54 +596,15 @@ const TOOLBAR_QUIET_ON = `${TOOLBAR_CARD} border-orange-500/30 from-orange-600/1
 const TOOLBAR_PRIMARY = `${TOOLBAR_CARD} border-green-500/30 from-green-600/15 to-green-700/5 text-green-300`;
 
 /*
- * THE SAME LANGUAGE, ONE SIZE DOWN, FOR THE BUTTONS INSIDE THE SCREEN.
+ * The buttons inside this screen come from one module now.
  *
  * Eric, 2026-11-30: *"WHY DIDNT the buttons in the editor change in the editor
- * like i asked to look like the button in the unified dash"*.
- *
- * Because the pass above changed the SEVEN AT THE TOP and nothing else, while
- * the ask was "the buttons in the editor". Thirteen more of them sat in the
- * body of this screen in six accents — blue, cyan, green, purple, red,
- * yellow — each with a `hover:shadow-[0_0_10px_rgba(...)]` glow nothing else
- * in this application uses. So the row at the top became a half-size StatCard
- * and the rest of the screen stayed a different application.
- *
- * Same tints, same gradient, same border, same brightness hover as the row
- * above; `px-3 py-1.5` and sentence case instead of `min-h-11` and uppercase,
- * because these carry real labels — "Add a phase" in 11px capitals is not a
- * button, it is a heading. One family, two sizes.
- *
- * AND THE COLOUR MEANS WHAT IT MEANS UPSTAIRS. Green asks for or moves money,
- * red destroys, and everything else is the neutral tile: blue for "view",
- * cyan for "copy", purple for "generate" and yellow for "recalculate" were
- * decoration, which is the same finding the toolbar pass wrote down and the
- * reason none of this row read as emphasis either.
+ * like i asked to look like the button in the unified dash"*. They did, at the
+ * top, and nowhere else — because the look lived in whichever file somebody
+ * had open. `quotes/quoteActionButtons.ts` says where the figures come from and
+ * what each tint means; `QuoteProcessEnhancements`, which renders inside this
+ * editor, imports the same ones.
  */
-const ACTION_CARD = 'inline-flex items-center gap-2 rounded-lg border bg-gradient-to-br px-3 py-1.5 text-sm font-bold transition hover:brightness-125 disabled:opacity-50';
-/** Views, copies, opens, recalculates — most of the body. */
-const ACTION_QUIET = `${ACTION_CARD} border-[#2A2A2A] from-[#1A1A1A] to-[#141414] text-gray-300`;
-/** Sends, adds, accepts: the ones that move the job or the money forward. */
-const ACTION_GO = `${ACTION_CARD} border-green-500/30 from-green-600/15 to-green-700/5 text-green-300`;
-/** Removes something. */
-const ACTION_DANGER = `${ACTION_CARD} border-red-500/30 from-red-600/15 to-red-700/5 text-red-300`;
-/*
- * THE SAME THING AT THE SIZE THE BIGGER ACTIONS WERE ALREADY USING.
- *
- * Save, Send, Re-price and Edit are `px-4 py-2`, and shrinking them to the
- * body size would be a second change nobody asked for — the complaint was the
- * mismatch, not the dimensions. So the look is shared and the size is kept.
- *
- * These carried a 15px glow rather than the 10px one on the row below, which
- * is how a glow nobody chose on purpose ends up in two strengths.
- */
-const ACTION_CARD_LG = 'inline-flex items-center justify-center gap-2 rounded-lg border bg-gradient-to-br px-4 py-2 text-sm font-bold transition hover:brightness-125 disabled:opacity-50';
-/** The app's own accent, for the action a screen is mostly there to do. */
-const ACTION_PRIMARY = `${ACTION_CARD_LG} border-orange-500/30 from-orange-600/15 to-orange-700/5 text-orange-300`;
-/** Quiet and go, at that size. */
-const ACTION_QUIET_LG = `${ACTION_CARD_LG} border-[#2A2A2A] from-[#1A1A1A] to-[#141414] text-gray-300`;
-const ACTION_GO_LG = `${ACTION_CARD_LG} border-green-500/30 from-green-600/15 to-green-700/5 text-green-300`;
-/** The icon-only remove, which has no label to sit beside. */
-const ACTION_ICON_DANGER = 'inline-flex items-center justify-center rounded-lg border border-red-500/30 bg-gradient-to-br from-red-600/15 to-red-700/5 p-1.5 text-red-300 transition hover:brightness-125 disabled:opacity-50';
 export function QuoteToContractEditor({
   workRequest,
   onClose,
