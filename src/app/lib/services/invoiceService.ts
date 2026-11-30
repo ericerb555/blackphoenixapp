@@ -9,116 +9,20 @@ import { publicAnonKey } from '../../utils/supabase/info';
 import { API_BASE_URL } from '../apiConfig';
 
 // Mock data for development (when Supabase tables aren't created yet)
-const MOCK_INVOICES: Invoice[] = [
-  {
-    id: '1',
-    invoice_id: 'INV-1001',
-    invoice_number: 'INV-2024-001',
-    customer_id: '1',
-    customer_name: 'John Smith',
-    customer_email: 'john.smith@email.com',
-    status: 'paid',
-    is_draft: false,
-    subtotal: 5000,
-    tax_amount: 500,
-    tax_rate: 10,
-    discount_amount: 0,
-    total_amount: 5500,
-    paid_amount: 5500,
-    balance_due: 0,
-    issue_date: '2024-01-15',
-    due_date: '2024-02-15',
-    paid_date: '2024-02-10',
-    created_date: '2024-01-15',
-    notes: 'Thank you for your business',
-    terms: 'Net 30',
-    line_items: [
-      { id: '1', line_number: 1, description: 'Kitchen Cabinet Installation', quantity: 1, unit_price: 5000, amount: 5000 }
-    ],
-    created_at: '2024-01-15T10:00:00Z',
-    updated_at: '2024-02-10T15:30:00Z'
-  },
-  {
-    id: '2',
-    invoice_id: 'INV-1002',
-    invoice_number: 'INV-2024-002',
-    customer_id: '2',
-    customer_name: 'Sarah Johnson',
-    customer_email: 'sarah.j@email.com',
-    status: 'pending',
-    is_draft: false,
-    subtotal: 3200,
-    tax_amount: 320,
-    tax_rate: 10,
-    discount_amount: 200,
-    total_amount: 3320,
-    paid_amount: 0,
-    balance_due: 3320,
-    issue_date: '2024-02-01',
-    due_date: '2024-03-01',
-    created_date: '2024-02-01',
-    notes: 'Payment due within 30 days',
-    terms: 'Net 30',
-    line_items: [
-      { id: '2', line_number: 1, description: 'Bathroom Renovation', quantity: 1, unit_price: 3200, amount: 3200 }
-    ],
-    created_at: '2024-02-01T09:00:00Z',
-    updated_at: '2024-02-01T09:00:00Z'
-  },
-  {
-    id: '3',
-    invoice_id: 'INV-1003',
-    invoice_number: 'INV-2024-003',
-    customer_id: '3',
-    customer_name: 'Mike Davis',
-    customer_email: 'mike.davis@email.com',
-    status: 'overdue',
-    is_draft: false,
-    subtotal: 1800,
-    tax_amount: 180,
-    tax_rate: 10,
-    discount_amount: 0,
-    total_amount: 1980,
-    paid_amount: 0,
-    balance_due: 1980,
-    issue_date: '2024-01-01',
-    due_date: '2024-01-31',
-    created_date: '2024-01-01',
-    notes: 'Please remit payment immediately',
-    terms: 'Net 30',
-    line_items: [
-      { id: '3', line_number: 1, description: 'Plumbing Repairs', quantity: 1, unit_price: 1800, amount: 1800 }
-    ],
-    created_at: '2024-01-01T08:00:00Z',
-    updated_at: '2024-01-01T08:00:00Z'
-  },
-  {
-    id: '4',
-    invoice_id: 'DRAFT-1004',
-    invoice_number: 'DRAFT-2024-001',
-    customer_name: '',
-    customer_email: '',
-    status: 'draft',
-    is_draft: true,
-    subtotal: 2500,
-    tax_amount: 250,
-    tax_rate: 10,
-    discount_amount: 0,
-    total_amount: 2750,
-    paid_amount: 0,
-    balance_due: 2750,
-    issue_date: '2024-02-20',
-    due_date: '2024-03-20',
-    created_date: '2024-02-20',
-    notes: '',
-    terms: 'Net 30',
-    line_items: [
-      { id: '4', line_number: 1, description: 'Electrical Work', quantity: 1, unit_price: 2500, amount: 2500 }
-    ],
-    created_at: '2024-02-20T14:00:00Z',
-    updated_at: '2024-02-20T14:00:00Z'
-  }
-];
+/*
+ * MOCK_INVOICES removed, 2026-11-30.
+ *
+ * Roughly a hundred lines of fabricated invoices - John Smith, $5,500 paid,
+ * balance zero - declared here and READ NOWHERE. Found while auditing every
+ * surface that reports a paid amount, after Eric: "we can not have miss
+ * matching amounts this is very important."
+ *
+ * It was harmless only because nothing imported it, and that is exactly how
+ * this project got burned before: dashboards carrying revenue and conversion
+ * figures that were literals typed into a component. Fake money sitting in
+ * the service the invoices page imports is one wiring mistake away from being
+ * shown as real, so it is gone rather than left as a fixture nobody owns.
+ */
 
 export interface InvoiceLineItem {
   id?: string;

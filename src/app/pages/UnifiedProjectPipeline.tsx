@@ -2557,6 +2557,8 @@ export default function UnifiedProjectPipeline() {
       {showFinancialSheet && financialSheetItem && (
         <FinancialDataSheet
           project={financialSheetItem}
+          /* The same figure the card and the board show. */
+          progress={progressFor(financialSheetItem)}
           onClose={() => {
             setShowFinancialSheet(false);
             setFinancialSheetItem(null);

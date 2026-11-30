@@ -6,10 +6,26 @@ import { X, DollarSign, TrendingUp, TrendingDown, Clock, Calendar, CreditCard, F
 
 interface FinancialDataSheetProps {
   project: any;
+  /**
+   * What has actually been paid, from `paymentProgress` on the server.
+   *
+   * Passed in rather than derived. Eric, 2026-11-30: "we can not have miss
+   * matching amounts this is very important." Three screens were each working
+   * the figure out for themselves and one of them was wrong; the answer now
+   * comes from the single module that owns the question.
+   *
+   * Optional, and absent is NOT zero — see the fallback below.
+   */
+  progress?: { paidTotal?: number; remaining?: number } | null;
   onClose: () => void;
 }
 
-export function FinancialDataSheet({ project, onClose }: FinancialDataSheetProps) {
+/* Two decimals, always. A paid figure rendered as "10" next to one rendered
+   as "10.00" on the next screen is the kind of mismatch that gets reported. */
+const money = (n: unknown) =>
+  Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function FinancialDataSheet({ project, progress, onClose }: FinancialDataSheetProps) {
   // Calculate financial metrics
   const quoteTotal = project.quote?.totalCost || 0;
   const contractTotal = project.contract?.totalAmount || quoteTotal;
@@ -17,8 +33,17 @@ export function FinancialDataSheet({ project, onClose }: FinancialDataSheetProps
   const paidAmount = project.invoice?.amountPaid || 0;
   const dueAmount = project.invoice?.amountDue || 0;
 
-  // Calculate payment schedule totals
-  const paymentSchedule = project.contract?.paymentSchedule || [];
+  /*
+   * THE SCHEDULE LIVES ON THE QUOTE, and this only ever read the contract.
+   *
+   * A job with no contract record - which is most of them, and all of the ones
+   * paid straight from a quote link - therefore had an empty schedule here, so
+   * `Paid` and `Pending` were both computed from nothing. Eric saw 0.00 on a
+   * quote that was paid in full.
+   */
+  const paymentSchedule = project.contract?.paymentSchedule
+    || project.quote?.paymentSchedule
+    || [];
   const totalPaid = paymentSchedule
     .filter((p: any) => p.status === 'paid')
     .reduce((sum: number, p: any) => sum + (p.amount || 0), 0);
@@ -70,8 +95,14 @@ export function FinancialDataSheet({ project, onClose }: FinancialDataSheetProps
                 <CheckCircle className="w-4 h-4" />
                 Paid
               </div>
+              {/*
+                The server's figure first: it counts PAYMENT RECORDS, and a
+                schedule marked paid is only a claim. The invoice and the
+                schedule stay as the fallback for a job whose progress has not
+                loaded, or which has no quote.
+              */}
               <div className="text-2xl font-bold text-white">
-                ${(paidAmount || totalPaid || 0).toLocaleString()}
+                ${money(progress?.paidTotal ?? (paidAmount || totalPaid || 0))}
               </div>
             </div>
 
@@ -81,7 +112,7 @@ export function FinancialDataSheet({ project, onClose }: FinancialDataSheetProps
                 Pending
               </div>
               <div className="text-2xl font-bold text-white">
-                ${(dueAmount || totalPending || 0).toLocaleString()}
+                ${money(progress?.remaining ?? (dueAmount || totalPending || 0))}
               </div>
             </div>
 
