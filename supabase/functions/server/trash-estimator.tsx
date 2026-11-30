@@ -75,6 +75,7 @@ import {
   estimatePortalUrl, customerEstimateView, withoutRateCard,
 } from "./estimatePortal.ts";
 import { notifyStaffInBackground } from "./staff-notifications.tsx";
+import { junkSchedulingGate } from "./junkDeposit.ts";
 
 /** Whole dollars, for a subject line somebody reads on a phone. */
 const money = (n: unknown): string => "$" + Math.round(Number(n) || 0).toLocaleString();
@@ -1435,12 +1436,24 @@ trashEstimatorRouter.post("/estimates/:id/schedule", async (c: any) => {
   const record = (await kv.get(`estimate:${id}`).catch(() => null)) as any;
   if (!record) return c.json({ success: false, error: "No such estimate." }, 404);
 
-  if (!record.confirmationRequestedAt) {
-    return c.json({
-      success: false,
-      error: "That estimate has not been submitted for review yet, so there is nothing to book against.",
-    }, 409);
-  }
+  /*
+   * THE DEPOSIT, AND THEN THE DAY.
+   *
+   * Eric, 2026-11-29: *"we will require a deposit to schedule 20bucks"* and
+   * *"the we should add it into our schedule after deposite"*.
+   *
+   * `junkSchedulingGate` answers both halves — the price has to have been
+   * submitted for review, which this route already required, and the $20
+   * deposit has to be in. The two checks live in one function because the
+   * customer accepting a date reaches the same decision from the other side,
+   * and a gate enforced in one of two places is not a gate.
+   *
+   * 409 rather than 402: the request is well formed and it is the state of the
+   * job that refuses it, which is the same reading the confirmation check here
+   * has always had.
+   */
+  const gate = junkSchedulingGate(record);
+  if (!gate.ok) return c.json({ success: false, error: gate.error }, 409);
 
   const body = await c.req.json().catch(() => ({}));
   const date = String(body?.date || "").trim();

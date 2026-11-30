@@ -9,7 +9,7 @@ const SAFE_PORTALS = new Set(['customer-portal-app', 'vendor-portal', 'advertise
 export default function PaymentComplete({ onNavigate }: { onNavigate?: (page: string) => void }) {
   const [state, setState] = useState<'checking' | 'paid' | 'processing' | 'error'>('checking');
   const [message, setMessage] = useState('Verifying your secure Stripe payment…');
-  const { paymentId, sessionId, returnTo, isQuote } = useMemo(() => {
+  const { paymentId, sessionId, returnTo, isQuote, isJunk } = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
     const requested = params.get('return_to') || 'customer-portal-app';
     return {
@@ -19,6 +19,9 @@ export default function PaymentComplete({ onNavigate }: { onNavigate?: (page: st
       /* A quote paid from a share link. The payer has no account, so this
          return leg must not ask for one — see below. */
       isQuote: params.get('quote') === '1',
+      /* A junk booking deposit, paid from the estimate portal link. Same
+         problem, same shape: there is no account to sign in to. */
+      isJunk: params.get('junk') === '1',
     };
   }, []);
 
@@ -44,6 +47,37 @@ export default function PaymentComplete({ onNavigate }: { onNavigate?: (page: st
        * payment whose stored session id matches the one presented, so the two
        * ids in this URL stand in for the login they do not have.
        */
+      /*
+       * A $20 JUNK DEPOSIT, PAID FROM A PORTAL LINK.
+       *
+       * Eric, 2026-11-29: *"we will require a deposit to schedule 20bucks"*.
+       *
+       * The payer has no account by design — the whole junk estimator flow is
+       * built for somebody who never signed up — so this leg cannot ask for
+       * one. `junk-deposit/complete` verifies the session with Stripe itself
+       * and will only settle a payment whose stored session id matches the one
+       * presented, so the two ids in this URL stand in for the login.
+       *
+       * The webhook settles it too, and whichever arrives first wins: the
+       * stamp is idempotent. This leg exists so the person who paid sees it
+       * confirmed now rather than trusting that something happened.
+       */
+      if (isJunk) {
+        const response = await fetch(`${SERVER}/junk-deposit/complete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paymentId, sessionId }),
+        });
+        const result = await response.json().catch(() => ({} as any));
+        if (!response.ok || !result.success) throw new Error(result.error || 'Stripe could not confirm this payment yet.');
+        setState('paid');
+        setMessage(
+          `Thank you — $${Number(result.amount || 0).toFixed(2)} received. Your slot is booked for pricing; ` +
+          'we will send you some dates to choose from. The rest is due on the day, once the load is in the truck.',
+        );
+        return;
+      }
+
       if (isQuote) {
         const response = await fetch(`${SERVER}/payments/complete-quote`, {
           method: 'POST',

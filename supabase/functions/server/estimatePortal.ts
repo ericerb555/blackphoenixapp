@@ -33,6 +33,7 @@
  * that. A button that commits somebody to a thousand pounds of work does not.
  */
 import { shareTokenRecord, shareTokenUsable, type ShareTokenRecord } from './shareToken.ts';
+import { junkDepositView } from './junkDeposit.ts';
 
 /** Where a token for an estimate is filed. The hash, never the token. */
 export function estimateTokenKey(hash: string): string {
@@ -67,6 +68,16 @@ export function customerStageOf(status: unknown): { stage: string; says: string 
   switch (String(status || '')) {
     case 'confirmation-requested':
       return { stage: 'with-us', says: 'We have your pictures and your price. Somebody will call you.' };
+    /*
+     * The deposit is in and the day is not agreed yet.
+     *
+     * Its own stage rather than folding into 'with-us', because what the
+     * person is waiting for is different and so is what they should do about
+     * it: nothing, until we send dates. Telling somebody who has just paid
+     * that "this is with us" reads as though the payment went nowhere.
+     */
+    case 'deposit-paid':
+      return { stage: 'deposit-paid', says: 'Your deposit is in. We will send you some dates to choose from.' };
     case 'needs-visit':
       return { stage: 'needs-visit', says: 'We want to see this one in person before we commit to a price.' };
     case 'confirmed':
@@ -125,6 +136,16 @@ export function customerEstimateView(estimate: any): Record<string, unknown> | n
     volumeCuYd: estimate.volumeCuYd ?? null,
     loads: estimate.loads ?? null,
     lines: customerFacingLines(estimate.lines),
+
+    /*
+     * The deposit, the balance and the words — never worked out by the page.
+     *
+     * `junkDeposit.ts` holds the figure and the sentence, and this is a
+     * projection of it: the stored block also carries the Stripe session and
+     * payment-intent ids, which are ours for a refund and no part of what the
+     * customer needs.
+     */
+    deposit: junkDepositView(estimate),
 
     /* Why it is not a firm number, when it is not. */
     needsSiteVisit: Boolean(estimate.needsSiteVisit),
@@ -228,6 +249,16 @@ export function withoutRateCard(estimate: any): any {
   const view: Record<string, unknown> = { ...estimate };
   for (const field of NOT_IN_A_CUSTOMER_ESTIMATE) delete view[field];
   view.lines = customerFacingLines((estimate as any).lines);
+  /*
+   * REPLACED, NOT SPREAD.
+   *
+   * The stored deposit block carries the Stripe session and payment-intent
+   * ids. Spreading the record and leaving them on it would put the handles for
+   * a refund on a page a stranger holding a forwarded link can read, so the
+   * projection from `junkDeposit.ts` goes on top of them — and it is always
+   * present, so the page can show the terms before anybody has paid anything.
+   */
+  view.deposit = junkDepositView(estimate);
   return view;
 }
 

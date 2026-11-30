@@ -29,6 +29,11 @@ import {
   verifyRenewalPrices,
   verifySessionPayment,
 } from '../server/checkoutExpectation.ts';
+/* The one definition of what marks a checkout as a junk booking deposit.
+   Imported rather than retyped: this file and the route it forwards to have to
+   agree on the key, and two string literals in two functions is how they stop
+   agreeing. */
+import { JUNK_DEPOSIT_METADATA_KEY } from '../server/junkDeposit.ts';
 
 const KV_TABLE = 'kv_store_57095a78';
 
@@ -1447,6 +1452,27 @@ Deno.serve(async (req) => {
     if (object?.metadata?.screening_order_id) {
       const screening = await forwardTo('screening/webhook', raw);
       return new Response(JSON.stringify({ received: true, type: event?.type, ...screening }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    /*
+     * The $20 junk booking deposit, on the same contract as the three above:
+     * it claims an event only when the checkout carried the estimate id we
+     * stamped on it, and forwards the ORIGINAL BYTES so the downstream route
+     * can re-verify the session with Stripe itself rather than trusting this
+     * one's reading of it.
+     *
+     * Ahead of the plan handler for the reason the comment at the top of this
+     * block gives: a `checkout.session.completed` carries no hint of which
+     * flow opened it except the metadata, and the fallback at the end of this
+     * chain is `handlePlanEvent`, which would otherwise take a junk deposit
+     * for a maintenance plan with no plan_id and log it as ignored — money
+     * taken, nothing recorded, and nothing to say so.
+     */
+    if (object?.metadata?.[JUNK_DEPOSIT_METADATA_KEY]) {
+      const junk = await forwardTo('junk-deposit/webhook', raw);
+      return new Response(JSON.stringify({ received: true, type: event?.type, ...junk }), {
         headers: { 'Content-Type': 'application/json' },
       });
     }
