@@ -16558,6 +16558,74 @@ async function sendPaymentReceipt(payment: any): Promise<{ sent: boolean; error?
 }
 
 /**
+ * GET /payments/unconfirmed — checkouts that were started and never resolved.
+ *
+ * Eric, 2026-11-30, having been shown the sweep button inside one quote: "yes
+ * put the button somewhere global".
+ *
+ * The button was the smaller half of the problem. A quote-scoped control only
+ * helps somebody who already suspects THAT job — and the two payments that
+ * actually went missing, $199 in September and $79 in November, carried no
+ * quote at all. They were subscriptions, so no quote screen would ever have
+ * mentioned them, and they sat for ten weeks and two weeks.
+ *
+ * So this is the reading half: what is unresolved, across everything, with no
+ * need to guess which record to open. It is deliberately CHEAP — a prefix read
+ * and a filter, no Stripe calls — so a dashboard can ask on every load and the
+ * answer costs nothing. Asking Stripe is the separate, deliberate act next
+ * door.
+ *
+ * `demo` is not unresolved. Four payments carry it, set by hand after the owner
+ * decided they were demonstrations; two of those were real charges and are now
+ * recorded paid. A status somebody chose is an answer, and re-raising it as a
+ * question is how a banner becomes something people learn to ignore.
+ */
+app.get('/make-server-3eae23a6/payments/unconfirmed', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const rows = (await kv.getByPrefix('payment:').catch(() => [])) as any[];
+    const stuck = (Array.isArray(rows) ? rows : [])
+      .filter((p: any) => {
+        const status = String(p?.status || '').trim().toLowerCase();
+        return status === 'pending_confirmation' || status === 'processing';
+      })
+      .map((p: any) => ({
+        id: String(p.id || ''),
+        amount: Number(p.amount) || 0,
+        chargedTotal: Number(p.chargedTotal) || Number(p.amount) || 0,
+        status: String(p.status || ''),
+        createdAt: p.createdAt || null,
+        customerEmail: p.customerEmail || null,
+        /* What it was FOR, so a figure on a banner can be acted on rather
+           than only worried about. */
+        quoteId: p.quoteId || null,
+        invoiceId: p.invoiceId || null,
+        subscriptionId: p.subscriptionId || null,
+        drawLabel: p.drawLabel || null,
+        /* Without a session id there is nothing to ask Stripe about, and the
+           sweep will skip it — so the banner can say which are answerable. */
+        askable: Boolean(p.stripeCheckoutSessionId),
+      }))
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+
+    return c.json({
+      success: true,
+      count: stuck.length,
+      askable: stuck.filter((p) => p.askable).length,
+      total: Math.round(stuck.reduce((sum, p) => sum + p.chargedTotal, 0) * 100) / 100,
+      /* Oldest first above; the oldest is the one most likely to be real money
+         nobody noticed. */
+      oldest: stuck[0]?.createdAt || null,
+      payments: stuck,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Unable to read unconfirmed payments.' }, 500);
+  }
+});
+/**
  * POST /payments/reconcile-pending — money Stripe took that we never recorded.
  *
  * WHY THIS HAD TO EXIST, measured on the demo quote 2026-11-30

@@ -27,6 +27,7 @@ import { toast } from 'sonner';
 import { LineChart, Line, AreaChart, Area, ResponsiveContainer, XAxis, YAxis, Tooltip } from 'recharts';
 
 import AdminAlertsPanel from '../components/AdminAlertsPanel';
+import UnconfirmedPaymentsBanner from '../components/payments/UnconfirmedPaymentsBanner';
 import DealPublisher from '../components/DealPublisher';
 import MaintenancePlanCreator from '../components/MaintenancePlanCreator';
 import TechRosterManager from '../components/TechRosterManager';
@@ -1675,6 +1676,21 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
 
         {/* Module Grid */}
         <div className="flex-1 overflow-y-auto p-6">
+          {/*
+            MONEY THAT MAY HAVE BEEN TAKEN AND NEVER RECORDED.
+
+            Eric, 2026-11-30: "yes put the button somewhere global". The sweep
+            was offered inside one quote's payment panel, which only helps
+            somebody who already suspects that job — and the two payments that
+            actually went missing, $199 in September and $79 in November, were
+            subscriptions carrying no quote at all. No quote screen would ever
+            have mentioned them, and they sat for ten weeks and two weeks.
+
+            Above every tab rather than inside one, and silent whenever there is
+            nothing unresolved, which is the common case.
+          */}
+          {!searchQuery && <UnconfirmedPaymentsBanner />}
+
           {/* Quote to Contract - Featured Button (Operations Tab Only) */}
           {activeTab === 'operations' && !searchQuery && (
             <div className="mb-6">
