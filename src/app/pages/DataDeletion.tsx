@@ -29,12 +29,22 @@
 import { Mail, Trash2, Clock, ShieldCheck, FileWarning } from 'lucide-react';
 
 /**
- * The same address the privacy policy gives.
+ * THE MAILBOX THAT ACTUALLY RECEIVES MAIL.
  *
- * One answer, deliberately: two addresses on two legal pages is one of them
- * going unread. If this ever changes it changes in both.
+ * Eric, 2026-11-30: "use blackphoenixbuilds@proton.me for the deletion email".
+ *
+ * The privacy policy states privacy@blackphoenixbuilds.com and the terms state
+ * legal@blackphoenixbuilds.com, on a domain this app does not send from — it
+ * sends as team@send.theblackphoenixcompany.com and replies to this proton
+ * address. Whether those two mailboxes exist is unverified, and a deletion
+ * instructions URL whose address bounces is worse than not having one: Meta
+ * emails it during review, and a person exercising a data right gets silence.
+ *
+ * So this page gives the address that is known to work. The other two still
+ * carry theirs - on tasks/found-not-fixed.md, because changing what a privacy
+ * policy says it is reachable at is a decision for Eric, not a tidy-up.
  */
-const CONTACT_EMAIL = 'privacy@blackphoenixbuilds.com';
+const CONTACT_EMAIL = 'blackphoenixbuilds@proton.me';
 
 interface DataDeletionProps {
   onNavigate?: (page: string) => void;

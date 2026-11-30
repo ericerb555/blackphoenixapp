@@ -92,13 +92,28 @@ test('THE DATA DELETION PAGE SAYS HOW TO ASK AND WHAT IS KEPT', () => {
   assert.match(page, /Invoices, payments/i);
 });
 
-test('the deletion page gives the same address as the privacy policy', () => {
-  // Two addresses on two legal pages is one of them going unread.
+test('THE DELETION PAGE GIVES A MAILBOX THAT RECEIVES MAIL', () => {
+  /*
+   * This asserted that the deletion page matched the privacy policy, on the
+   * reasoning that two addresses are one going unread. Eric corrected it:
+   * "use blackphoenixbuilds@proton.me for the deletion email."
+   *
+   * He is right and the original test was wrong about which property matters.
+   * The privacy policy says privacy@blackphoenixbuilds.com and the terms say
+   * legal@blackphoenixbuilds.com — a domain this app does not send from, and
+   * whether either mailbox exists is unverified. Consistency with an address
+   * that bounces is worth nothing: Meta emails this one during review, and a
+   * person exercising a data right would get silence.
+   *
+   * So what is pinned is that this page carries the address known to work. The
+   * other two are on tasks/found-not-fixed.md, because what a privacy policy
+   * says it is reachable at is Eric's decision rather than a tidy-up.
+   */
   const deletion = read('src/app/pages/DataDeletion.tsx');
-  const privacy = read('src/app/pages/PrivacyPolicy.tsx');
-  const addressOf = (src: string) => (src.match(/'([^']+@[^']+)'/) || [])[1];
-  assert.ok(addressOf(deletion), 'the deletion page states a contact address');
-  assert.equal(addressOf(deletion), addressOf(privacy));
+  const addressOf = (src: string) => (src.match(/'([^'\s]+@[^'\s]+)'/) || [])[1];
+  assert.equal(addressOf(deletion), 'blackphoenixbuilds@proton.me');
+  // And it is reachable in one tap, not just printed.
+  assert.match(deletion, /mailto:\$\{CONTACT_EMAIL\}/);
 });
 
 test('it mentions removing the app from Facebook, which is not the same as deletion', () => {

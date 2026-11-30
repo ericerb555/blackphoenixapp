@@ -74,13 +74,61 @@ test('THE FORWARDER STILL HOLDS NO SECRETS', () => {
   assert.match(doorway, /SUPABASE_ANON_KEY/, 'it forwards with the publishable key');
 });
 
-test('every provider it forwards has a destination', () => {
-  // A provider in the redirect URI with no destination would 404 after the
-  // customer had already approved on the provider's site.
+test('EVERY PLATFORM THAT CAN START A HANDSHAKE CAN FINISH ONE', () => {
+  /*
+   * The list is DERIVED, not typed out here, and that is the whole value of
+   * this test. The first version named four providers — the four already in the
+   * map — so it asserted that what was there was there, and said nothing about
+   * Threads, which `social-media.tsx` could already send a customer away for
+   * and could not receive back.
+   *
+   * Measured 2026-11-30: the social module built a redirect URI for nine
+   * platforms and the forwarder knew three. Six could begin an OAuth handshake
+   * that was then refused at our own door, after the person had approved on
+   * Meta's or LinkedIn's site.
+   *
+   * So the platforms come from the module that starts the handshakes. A new one
+   * added there with no destination here now fails this rather than a customer.
+   */
+  const social = readFileSync('supabase/functions/server/social-media.tsx', 'utf8');
   const doorway = readFileSync('supabase/functions/social-oauth/index.ts', 'utf8');
-  for (const provider of ['facebook', 'instagram', 'tiktok', 'google']) {
-    assert.match(doorway, new RegExp(`${provider}:\\s*'/`), provider);
+
+  const starts = new Set(
+    (social.match(/fbRedirectUri\("([a-z_]+)"\)/g) || [])
+      .map((m) => m.replace(/.*"([a-z_]+)".*/, '$1')),
+  );
+  assert.ok(starts.size >= 5, `expected several platforms, found ${starts.size}`);
+
+  for (const platform of starts) {
+    assert.match(
+      doorway,
+      new RegExp(`\\b${platform}:\\s*'/`),
+      `${platform} can start an OAuth handshake but the forwarder has no destination for it`,
+    );
   }
+});
+
+test('the dynamic platforms are covered too', () => {
+  /*
+   * LinkedIn passes `fbRedirectUri(platform)` rather than a literal, so the
+   * scan above cannot see it — `linkedin` and `linkedin_company` are both real
+   * and both come back through here.
+   */
+  const doorway = readFileSync('supabase/functions/social-oauth/index.ts', 'utf8');
+  for (const platform of ['linkedin', 'linkedin_company']) {
+    assert.match(doorway, new RegExp(`\\b${platform}:\\s*'/`), platform);
+  }
+});
+
+test('and it is an allowlist, not a passthrough', () => {
+  /*
+   * This function is unauthenticated on purpose, so it must only ever forward
+   * to paths it names. Building the destination from the provider string would
+   * let a caller aim it at another route.
+   */
+  const doorway = readFileSync('supabase/functions/social-oauth/index.ts', 'utf8');
+  assert.match(doorway, /const destination = DESTINATIONS\[provider\]/);
+  assert.match(doorway, /if \(!destination\)/, 'an unknown provider is refused');
 });
 
 test('the destinations are covered by the public prefixes', () => {

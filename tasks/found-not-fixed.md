@@ -1472,3 +1472,32 @@ quote that was deliberately priced by hand.
 It needs a deliberate click on a labelled button inside a collapsed panel
 ("Replaces the priced lines"), so it is nothing like the accidental-click
 hazard that was fixed — nobody reaches it by brushing past.
+
+---
+
+## The privacy policy and terms name mailboxes nobody has verified (2026-11-30)
+
+Found while building the data-deletion page for the Facebook app review.
+
+    PrivacyPolicy.tsx    privacy@blackphoenixbuilds.com
+    TermsOfService.tsx   legal@blackphoenixbuilds.com
+    DataDeletion.tsx     blackphoenixbuilds@proton.me   ← Eric confirmed this one
+
+This app sends as `team@send.theblackphoenixcompany.com` and replies to
+`blackphoenixbuilds@proton.me`. The other domain — `blackphoenixbuilds.com` —
+appears nowhere in the mail configuration, so whether those two mailboxes exist
+is unknown.
+
+It matters because both pages invite people to use them: the privacy policy
+says "to exercise any right, contact us using the details below", which is the
+GDPR/CCPA route, and the terms are the address for a legal notice. An address
+that bounces turns a stated right into silence.
+
+**Why not fixed here.** Eric asked for the deletion email specifically, and
+changing the address a privacy policy declares itself reachable at is his
+decision — it may be a real mailbox, a forwarder he intends to set up, or one
+he wants kept separate from his personal inbox. Three honest options: point
+both at the proton address, set up forwarding for the two
+`blackphoenixbuilds.com` names, or leave them and accept they are decorative.
+
+Takes one line each in the two files once he says which.
