@@ -213,3 +213,55 @@ test('the portal offers only the NEXT draw, never a later one', () => {
   // And it goes through the consent dialog like every other card payment.
   assert.match(portal, /void startPayment\(\{\s*quoteId: project\.quoteId,/);
 });
+
+/* ── which portals get it, and which must not ───────────────────────────── */
+
+test('THE PANEL IS IN THE PORTALS WHOSE ACCOUNTS PAY US', () => {
+  // Eric, 2026-11-30: "update all poratls to track payments and upcomming
+  // payments as well". A customer, a landlord, a property manager, a condo
+  // manager and a condo association all HIRE US — they have quotes, draws and
+  // deposits, and this panel is their answer.
+  for (const f of [
+    'src/app/components/portals/PropertyManagerPortalView.tsx',
+    'src/app/components/portals/LandlordPortalView.tsx',
+    'src/app/components/portals/CondoManagerPortalView.tsx',
+    'src/app/components/portals/CondoAssociationPortalView.tsx',
+  ]) {
+    const src = readFileSync(f, 'utf8');
+    assert.match(src, /<MyPaymentsPanel/, `${f} should show payments`);
+    assert.match(src, /import MyPaymentsPanel from '\.\.\/payments\/MyPaymentsPanel'/, `${f} import`);
+  }
+});
+
+test('AND NOT IN THE PORTALS WE OWE MONEY TO', () => {
+  /*
+   * A vendor, a subcontractor and an employee are the other direction: we owe
+   * THEM, out of purchase orders, bids and hours. This panel asks "what have
+   * you paid us", so dropping it there renders an empty box on the screen of
+   * somebody waiting to be paid — worse than nothing, because it reads as an
+   * answer. Their side is a different data source and is not built yet; it is
+   * recorded as outstanding rather than faked with this.
+   */
+  for (const f of [
+    'src/app/components/portals/VendorPortalView.tsx',
+    'src/app/components/portals/EmployeePortalView.tsx',
+    'src/app/components/portals/InvestorPortalView.tsx',
+    'src/app/components/portals/AdvertiserPortalView.tsx',
+  ]) {
+    const src = readFileSync(f, 'utf8');
+    assert.ok(!/MyPaymentsPanel/.test(src), `${f} must not claim to show what they paid us`);
+  }
+});
+
+test('the shared panel takes the account from the session, not from a prop', () => {
+  // The `email` prop only labels the checkout record. Who the figures belong
+  // to is decided on the server, so a portal passing the wrong email — or
+  // none — cannot show somebody else's money.
+  const panel = readFileSync('src/app/components/payments/MyPaymentsPanel.tsx', 'utf8');
+  assert.match(panel, /make-server-3eae23a6\/me\/payments/);
+  assert.match(panel, /Authorization: `Bearer \$\{session\.access_token\}`/);
+  assert.ok(!/email=\$\{/.test(panel), 'the email is never a query parameter');
+  // Nothing on screen when the fetch fails: "you have paid nothing" and "we
+  // could not find out" are different sentences.
+  assert.match(panel, /if \(!projects\.length && !receipts\.length\) return null;/);
+});

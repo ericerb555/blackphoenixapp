@@ -1327,6 +1327,41 @@ a spinner over data that had already arrived.
 
 ---
 
+## The portals we OWE money to have no payment view (2026-11-30)
+
+Eric asked to "update all poratls to track payments and upcomming payments as
+well". Four of them now do: property manager, landlord, condo manager and
+condo association share `MyPaymentsPanel` with the customer portal, reading
+`GET /me/payments` — the same tested `paymentProgress` module the pipeline
+uses, so no two screens can disagree about whether a job is paid up.
+
+**Three portals were deliberately left out, and this is the record of why.**
+
+A vendor, a subcontractor and an employee are the other direction: we owe
+THEM. That panel asks "what have you paid us", so dropping it onto their
+screens would render an empty box to somebody waiting to be paid — which is
+worse than nothing, because an empty answer reads as an answer.
+
+What each would actually need, and the source it would come from:
+
+| Portal | "Payments" means | Source |
+|---|---|---|
+| Vendor | what we owe on purchase orders, and what has been settled | `purchase_order:*` |
+| Subcontractor | awarded bids, work completed, payouts made | bids + work requests |
+| Employee | hours worked, pay rate vs bill rate, tips owed | timesheets, `tip:*` |
+| Investor | distributions paid and scheduled | investment records |
+| Advertiser | what they pay US for placements | advertising records |
+| Territory | territory fees | territory records |
+
+None of those payout ledgers exists as a settled record today, which is the
+honest reason this is not a UI job. Building any of them means deciding what
+an outstanding payout IS — a purchase order received but unpaid is not the
+same as one approved for payment — and that is a decision for Eric, not a
+default for me to pick.
+
+The advertiser and territory halves are the easier two, because money flows
+the same direction as a customer's and the existing panel's shape would fit
+once there are records to read.
 ## THE JUNK ESTIMATOR, AUDITED FROM OUTSIDE 2026-11-29
 
 Eric asked whether somebody using the junk removal estimator can reach app,

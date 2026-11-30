@@ -29,6 +29,7 @@ import { lookupParcel } from '../../lib/services/propertyRecordsService';
 import PortalSettings from './PortalSettings';
 import { API_BASE_URL } from '../../lib/apiConfig';
 import CondoOffersSection from './CondoOffersSection';
+import MyPaymentsPanel from '../payments/MyPaymentsPanel';
 
 const CONDO_API = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -1196,9 +1197,36 @@ export default function CondoAssociationPortalView() {
         )}
 
         {activeTab === 'financials' && canViewFinancials && (
-          <div className="bg-[#1A1A1A] rounded-xl border border-[#2A2A2A] p-6">
-            <h2 className="text-lg font-bold text-white mb-4">Financial Management</h2>
-            <p className="text-gray-400">Budget tracking, HOA fees, and financial reports would be displayed here.</p>
+          <div className="space-y-4">
+            {/*
+              PAYMENTS AND WHAT IS STILL TO COME.
+
+              Eric, 2026-11-30: "update all poratls to track payments and
+              upcomming payments as well".
+
+              The same panel, route and tested module as the customer portal
+              and the pipeline, so this association's figures cannot disagree
+              with what the office sees. It renders nothing when the account
+              has no work with us, which is the honest state for most.
+
+              No `email` prop: the panel takes the account from the verified
+              session on the server, and this screen has none in scope.
+            */}
+            <MyPaymentsPanel heading="Work you have paid for" />
+
+            {/*
+              The rest of this tab is still a promise, and is left saying so.
+              Budget tracking and HOA fees are a real feature nobody has
+              built; replacing the sentence with an empty panel would hide
+              that rather than finish it.
+            */}
+            <div className="bg-[#1A1A1A] rounded-xl border border-[#2A2A2A] p-6">
+              <h2 className="text-lg font-bold text-white mb-4">Budgets and HOA fees</h2>
+              <p className="text-gray-400">
+                Budget tracking, HOA fee collection and financial reports are not built yet.
+                Payments for work done by Black Phoenix Builds appear above.
+              </p>
+            </div>
           </div>
         )}
 

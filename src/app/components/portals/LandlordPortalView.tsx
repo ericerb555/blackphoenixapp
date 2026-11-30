@@ -36,6 +36,7 @@ import { MessagesTab, usePortalMessages } from './PortalMessagesSystem';
 import { supabase } from '../../lib/supabase';
 import { API_BASE_URL } from '../../lib/apiConfig';
 import { useAuth } from '../../contexts/AuthContext';
+import MyPaymentsPanel from '../payments/MyPaymentsPanel';
 
 class Safe extends Component<{ children: ReactNode; label?: string }, { err: boolean }> {
   state = { err: false };
@@ -801,6 +802,22 @@ export default function LandlordPortalView() {
 
         {tab === 'financials' && (
           <div className="space-y-4">
+            {/*
+              PAYMENTS AND WHAT IS STILL TO COME.
+
+              Eric, 2026-11-30: "update all poratls to track payments and
+              upcomming payments as well".
+
+              The same panel and the same route as the customer portal, and
+              the same tested module the pipeline reads — so this account's
+              figures cannot disagree with what the office sees. The invoice
+              and payment lists below answer "what has this account been
+              billed"; this answers "where has my project's money got to",
+              which a quote deposit never appeared in because it raises no
+              invoice.
+            */}
+            <MyPaymentsPanel email={email} heading="Work you have paid for" showHistory={false} />
+
             <div><h2 className="text-xl font-bold">Account Financials</h2><p className="mt-1 text-sm text-gray-400">Verified payment and invoice activity for this landlord account.</p></div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
               {[{ label: 'Verified Payments', value: financials.paidTotal, color: 'text-green-400' }, { label: 'Pending Payments', value: financials.pendingTotal, color: 'text-amber-400' }, { label: 'Open Invoice Balance', value: financials.openInvoiceTotal, color: 'text-red-400' }].map((item, i) => <div key={i} className="bg-[#1A1A1A] border border-[#2A2A2A] rounded-xl p-5"><p className={`text-2xl font-bold ${item.color}`}>${Number(item.value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p><p className="text-sm text-gray-400 mt-1">{item.label}</p></div>)}
