@@ -2301,6 +2301,47 @@ export function QuoteToContractEditor({
   const [sendingLink, setSendingLink] = useState(false);
 
   /**
+   * CAN THIS PLATFORM SEND EMAIL AT ALL?
+   *
+   * Eric, 2026-11-29: "yes add the check".
+   *
+   * Email stopped working on 25 November and was found on the 29th, in a log.
+   * Resend had stopped treating the sending domain as verified and answered
+   * 403 to everything; the DNS it asks for was live and correct throughout.
+   * Five attempts to email one customer his estimate all failed and nothing
+   * on this screen said why — so the next four days of quotes went nowhere
+   * while the editor looked exactly as it does when it works.
+   *
+   * Checked when the editor opens, so the warning is on screen BEFORE the
+   * send rather than after it. `canSend !== false` is the test used below:
+   * `unknown` (the provider could not be reached) must not raise an alarm,
+   * for the reason set out in `emailDomainStatus.ts` — a check that cries
+   * wolf is one people learn to ignore.
+   */
+  const [mailDomain, setMailDomain] = useState<
+    { canSend: boolean; state: string; summary: string; action?: string } | null
+  >(null);
+
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/make-server-3eae23a6/email-center/domain-status`,
+          { headers: await quoteAuthHeaders(true) },
+        );
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (live && data?.success) setMailDomain(data);
+      } catch {
+        /* A status line that cannot be fetched stays absent. It must never
+           become a banner saying the mail is broken. */
+      }
+    })();
+    return () => { live = false; };
+  }, []);
+
+  /**
    * SEND THE LINK — the quote, its deposit button and its payment schedule.
    *
    * Eric, 2026-11-29: "i see it in the quote editor but i dont see where i can
@@ -4238,6 +4279,28 @@ export function QuoteToContractEditor({
               the link the customer pays from. Eric looked for this and could
               not find it, which is the whole reason it exists.
             */}
+            {/*
+              THE WARNING SITS ON THE BUTTON, not in a settings page nobody
+              opens. When the sending domain is refused, pressing Send cannot
+              deliver anything — so it says so here, before the press, and
+              names the one place that fixes it.
+
+              The button stays ENABLED on purpose. The link is still minted and
+              still copied to the clipboard on a failure, so sending by hand
+              remains possible — and a disabled button with no explanation is
+              how the four-day outage felt from this screen.
+            */}
+            {mailDomain && mailDomain.canSend === false && (
+              <div className="w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+                <p className="font-bold text-amber-300">Email is not sending — {mailDomain.summary}</p>
+                {mailDomain.action && (
+                  <p className="mt-1 text-amber-200/80">{mailDomain.action}</p>
+                )}
+                <p className="mt-1 text-amber-200/60">
+                  You can still send: the link is copied to your clipboard so you can pass it on yourself.
+                </p>
+              </div>
+            )}
             {(workRequest.quote?.id || (currentQuote as any)?.id) && (
               <button
                 onClick={handleSendQuoteLink}
