@@ -33,7 +33,7 @@
  * write.
  */
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
-import { trustedRole } from "./trustedRole.ts";
+import { trustedRole, ADMIN_ROLE_SET } from "./trustedRole.ts";
 
 /**
  * Created on first use rather than at import.
@@ -53,7 +53,16 @@ function admin() {
   return cached;
 }
 
-export const INTAKE_ADMIN_ROLES = new Set(['owner', 'platform_owner', 'business_owner', 'admin', 'master_admin', 'management']);
+/**
+ * Who may read customer data, under the name 112 call sites already use.
+ *
+ * The membership now lives in `trustedRole.ts` as `ADMIN_ROLE_SET`, beside the
+ * staff tier it has to stay a subset of. This was one of five hand-written
+ * copies of the same list and they had drifted — two omitted `platform_owner`
+ * and `business_owner`. Re-exported rather than renamed: renaming is 112 edits
+ * that change no behaviour.
+ */
+export const INTAKE_ADMIN_ROLES = ADMIN_ROLE_SET;
 
 // Platform owner accounts that are ALWAYS treated as admins, even before any
 // company_members / user_permissions rows exist in the database. This mirrors the

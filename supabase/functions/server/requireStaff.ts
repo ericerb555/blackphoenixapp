@@ -29,12 +29,19 @@
  * public signup had until it was closed.
  */
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
-import { trustedRole } from "./trustedRole.ts";
+import { trustedRole, STAFF_ROLE_SET, ADMIN_ROLE_SET } from "./trustedRole.ts";
 
-const STAFF_ROLES = new Set([
-  "owner", "admin", "master_admin", "super_admin", "superadmin",
-  "management", "staff", "employee", "project_manager", "estimator", "office",
-]);
+/**
+ * Both tiers come from `trustedRole.ts` now.
+ *
+ * This file used to write the staff list out again, and the copy was WRONG in a
+ * way that only fails for one person: it omitted `platform_owner` and
+ * `business_owner`, so an account holding either — the founder's own alternate
+ * roles, which `INTAKE_ADMIN_ROLES` has always honoured — was refused by every
+ * guard here while being admitted by every financial route. Fail-closed, so
+ * nothing leaked; it just meant a screen that was empty for the owner.
+ */
+const STAFF_ROLES = STAFF_ROLE_SET;
 
 let cached: any = null;
 function admin() {
@@ -62,16 +69,24 @@ function admin() {
  */
 export async function verifiedActor(
   c: any,
-): Promise<{ email: string; staff: boolean; id: string } | null> {
+): Promise<{ email: string; staff: boolean; admin: boolean; id: string } | null> {
   const token = String(c.req.header("Authorization") || "").replace(/^Bearer\s+/i, "");
   if (!token) return null;
   try {
     const { data, error } = await admin().auth.getUser(token);
     if (error || !data?.user) return null;
+    const role = trustedRole(data.user);
     return {
       id: String(data.user.id || ""),
       email: String(data.user.email || "").trim().toLowerCase(),
-      staff: STAFF_ROLES.has(trustedRole(data.user)),
+      staff: STAFF_ROLES.has(role),
+      /*
+       * Carried on the same round trip as `staff`, so a route that reads
+       * customer data can demand the stricter tier without paying for a
+       * second `getUser`. Cheapness is the point: a guard that costs an extra
+       * network call is a guard somebody skips.
+       */
+      admin: ADMIN_ROLE_SET.has(role),
     };
   } catch {
     return null;
@@ -102,6 +117,41 @@ export async function requireStaff(c: any, next: any) {
   if (await isStaffRequest(c)) return await next();
   return c.json(
     { success: false, error: "Company access is required for this." },
+    403,
+  );
+}
+
+/** True when this request carries a token allowed to read CUSTOMER data. */
+export async function isAdminRequest(c: any): Promise<boolean> {
+  const token = String(c.req.header("Authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!token) return false;
+  try {
+    const { data, error } = await admin().auth.getUser(token);
+    if (error || !data?.user) return false;
+    return ADMIN_ROLE_SET.has(trustedRole(data.user));
+  } catch {
+    // Fail closed, for the reason `isStaffRequest` gives.
+    return false;
+  }
+}
+
+/**
+ * Hono middleware for routes that hand back customer data.
+ *
+ * `requireStaff` is the wrong guard on those, and that is the whole reason this
+ * exists. Eric's rule, 2026-11-29: "no customer data should ever be searchable
+ * or have access by anyone other than owners and admins of this app." Working
+ * here is not the same permission as reading about the people we work for — a
+ * crew member needs the job, not the contact book.
+ *
+ * Use it wherever a handler reads a customer's record, dossier, files or
+ * contact details across accounts. Leave `requireStaff` on company tools: the
+ * catalogue, the store, the time clock, hour transfers, a field survey.
+ */
+export async function requireAdmin(c: any, next: any) {
+  if (await isAdminRequest(c)) return await next();
+  return c.json(
+    { success: false, error: "Owner or administrator access is required for customer records." },
     403,
   );
 }

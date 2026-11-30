@@ -65,7 +65,7 @@ import { clientIp } from "./ipReputation.ts";
 import {
   mayPriceAnonymously, ipDayKey, globalDayKey, dayStamp,
 } from "./anonPricer.ts";
-import { trustedRole } from "./trustedRole.ts";
+import { isTrustedAdmin } from "./trustedRole.ts";
 import { availabilityOn } from "./availability.ts";
 import { readAnonContact, anonConfirmKey, ANON_CONFIRM_PER_IP_DAILY } from "./anonContact.ts";
 import { putIntoCrmSafely } from "./crmContacts.ts";
@@ -797,7 +797,7 @@ trashEstimatorRouter.post("/read", async (c: any) => {
 
 /** Owner, admin, master admin or management. From app_metadata only. */
 function isStaffActor(c: any): boolean {
-  return ["owner", "admin", "master_admin", "management"].includes(trustedRole(c.get("actor")));
+  return isTrustedAdmin(c.get("actor"));
 }
 
 /**
@@ -1003,9 +1003,9 @@ trashEstimatorRouter.get("/estimates", async (c: any) => {
    * Authority from `app_metadata` through `trustedRole`, never from
    * `user_metadata`, which the browser can write.
    */
-  const staff = ["owner", "admin", "master_admin", "management"].includes(
-    trustedRole(c.get("actor")),
-  );
+  /* The admin tier, shared. Eric 2026-11-29: customer data is owners and
+     admins only, so a crew role must not list everybody's estimates. */
+  const staff = isTrustedAdmin(c.get("actor"));
 
   const visible = (Array.isArray(rows) ? rows : [])
     .filter((r) => r && (staff || String(r.customerEmail || "").toLowerCase() === email))
@@ -1399,7 +1399,7 @@ trashEstimatorRouter.get("/portal/:token", async (c: any) => {
  */
 trashEstimatorRouter.post("/estimates/:id/schedule", async (c: any) => {
   const actor = c.get("actor");
-  const staff = ["owner", "admin", "master_admin", "management"].includes(trustedRole(actor));
+  const staff = isTrustedAdmin(actor);
   if (!staff) return c.json({ success: false, error: "Administrator access is required." }, 403);
 
   const id = c.req.param("id");

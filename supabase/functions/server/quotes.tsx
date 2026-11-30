@@ -14,6 +14,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { ensureJobId } from "./jobs.tsx";
 import { customerQuoteSummary } from "./customerQuoteView.ts";
+import { ADMIN_ROLE_SET } from "./trustedRole.ts";
 
 const quotesRouter = new Hono();
 
@@ -29,7 +30,16 @@ const quotesRouter = new Hono();
 // visible to staff only, because there is nobody it can be proven to belong to.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const STAFF_ROLES = new Set(['owner', 'platform_owner', 'business_owner', 'admin', 'master_admin', 'management']);
+/**
+ * Named STAFF_ROLES, but it is and always was the ADMIN set — these six, with
+ * no crew role among them. That is the right tier for this file, because a
+ * quote is a customer record: Eric 2026-11-29, "no customer data should ever be
+ * searchable or have access by anyone other than owners and admins".
+ *
+ * Now imported rather than written out again. The local copy was one of five,
+ * and the five had drifted.
+ */
+const STAFF_ROLES = ADMIN_ROLE_SET;
 
 function service() {
   return createClient(
