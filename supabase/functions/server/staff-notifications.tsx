@@ -240,6 +240,84 @@ export interface StaffNotificationResult {
  * failure must not roll back the signup, payment or work request that
  * triggered it. Every attempt is logged so the owner can audit delivery.
  */
+/**
+ * The in-app half of a staff notification.
+ *
+ * WHY IT IS ITS OWN FUNCTION. It has to run before the recipient lookup and
+ * outside every early return in `notifyStaff`, and inlining it four times is
+ * how one of those paths quietly loses it.
+ *
+ * PRIORITY FROM THE EVENT, not from the caller. A payment landing and a
+ * marketing digest are not the same urgency, and leaving it to each call site
+ * means thirty call sites each guessing. Money and anything needing a
+ * decision are high; the rest is medium.
+ *
+ * THE ROWS ARE CAPPED. `admin_alerts` keeps 200 the way the rest of this
+ * codebase treats it, and an inbox keeps 100 — an unbounded list in the key
+ * store is a record that eventually fails to write at all.
+ */
+const HIGH_PRIORITY_EVENTS: StaffNotificationEvent[] = [
+  'payment', 'work_request', 'emergency', 'estimate',
+];
+
+async function recordInAppAlert(
+  event: StaffNotificationEvent,
+  payload: StaffNotificationPayload,
+): Promise<void> {
+  const now = new Date().toISOString();
+
+  /* The rows the payload carries, flattened into one readable line — the
+     panel shows a message, not a table. */
+  const detail = (payload.rows || [])
+    .filter((row) => Array.isArray(row) && row.length >= 2 && String(row[1] ?? '').trim() && String(row[1]) !== '—')
+    .map((row) => `${row[0]}: ${row[1]}`)
+    .join(' · ');
+
+  const alert = {
+    id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    type: event,
+    title: payload.heading || payload.subject,
+    message: detail || payload.note || payload.subject,
+    priority: HIGH_PRIORITY_EVENTS.includes(event) ? 'high' : 'medium',
+    status: 'unread',
+    actionRequired: Boolean(payload.ctaPath),
+    ...(payload.ctaPath ? { route: payload.ctaPath, actionLabel: payload.ctaLabel || 'Open' } : {}),
+    timestamp: now,
+    source: 'server',
+  };
+
+  const existing = (await kv.get('admin_alerts') as any[]) || [];
+  await kv.set('admin_alerts', [alert, ...existing].slice(0, 200));
+
+  /*
+   * And into each subscriber's own inbox, which is what the bell reads.
+   *
+   * Resolved separately from the email recipients on purpose: somebody can be
+   * subscribed to see an event in the app without wanting mail about it, and
+   * `recipientsForEvent` is the email list. Falling back to it keeps today's
+   * behaviour where no separate preference exists.
+   */
+  try {
+    const inboxFor = await recipientsForEvent(event);
+    for (const email of inboxFor) {
+      const key = `notif_inbox:${String(email).toLowerCase()}`;
+      const inbox = (await kv.get(key) as any[]) || [];
+      await kv.set(key, [{
+        id: `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        event,
+        title: payload.subject,
+        body: detail || payload.note || '',
+        read: false,
+        createdAt: now,
+      }, ...inbox].slice(0, 100));
+    }
+  } catch (err: any) {
+    /* The dashboard alert is already written; a failed inbox write must not
+       take it down with it. */
+    console.error(`[StaffNotify:${event}] inbox write failed:`, err?.message || err);
+  }
+}
+
 export async function notifyStaff(
   event: StaffNotificationEvent,
   payload: StaffNotificationPayload,
@@ -252,6 +330,38 @@ export async function notifyStaff(
       console.log(`[StaffNotify:${event}] Skipped duplicate for ${payload.dedupeKey}.`);
       return { sent: false, recipients: [], error: 'Duplicate notification suppressed.' };
     }
+
+    /**
+     * IN THE APP FIRST, AND WHATEVER HAPPENS TO THE EMAIL.
+     *
+     * Eric, 2026-11-30: "in the command center we dont have enough
+     * notifications that we can see in the app once this happens".
+     *
+     * This function was EMAIL ONLY. It resolved recipients, posted to Resend
+     * and wrote a log row — and nothing it did was visible inside the
+     * application. So when a quote was accepted and a deposit paid, the one
+     * screen Eric runs the company from showed nothing at all, and the two
+     * ways he might have found out were both broken at once: no recipient is
+     * subscribed to most events, and the sending domain has been unverified
+     * since 25 November.
+     *
+     * So the in-app record is written BEFORE the email is attempted, and
+     * outside every early return below. A notification nobody is subscribed
+     * to, and a notification the mail provider refuses, must both still show
+     * up in the app — those are exactly the cases where the email is no use
+     * and the alert matters most.
+     *
+     * TWO PLACES, because the app reads two. `admin_alerts` is what the Admin
+     * Alerts panel on the owner's dashboard lists; `notif_inbox:<email>` is
+     * what the bell in each portal reads. Writing one and not the other is
+     * how a notification exists and is still not seen.
+     *
+     * It cannot fail the notification. A failed alert write must not stop the
+     * email that might otherwise have got through.
+     */
+    await recordInAppAlert(event, payload).catch((err) => {
+      console.error(`[StaffNotify:${event}] in-app alert failed:`, err?.message || err);
+    });
 
     recipients = await recipientsForEvent(event);
 
