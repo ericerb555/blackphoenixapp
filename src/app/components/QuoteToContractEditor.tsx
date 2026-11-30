@@ -590,6 +590,56 @@ const TOOLBAR_QUIET = `${TOOLBAR_CARD} border-[#2A2A2A] from-[#1A1A1A] to-[#1414
 const TOOLBAR_QUIET_ON = `${TOOLBAR_CARD} border-orange-500/30 from-orange-600/15 to-orange-700/5 text-orange-300`;
 /** Money leaving the customer towards us: the one emphasis in the row. */
 const TOOLBAR_PRIMARY = `${TOOLBAR_CARD} border-green-500/30 from-green-600/15 to-green-700/5 text-green-300`;
+
+/*
+ * THE SAME LANGUAGE, ONE SIZE DOWN, FOR THE BUTTONS INSIDE THE SCREEN.
+ *
+ * Eric, 2026-11-30: *"WHY DIDNT the buttons in the editor change in the editor
+ * like i asked to look like the button in the unified dash"*.
+ *
+ * Because the pass above changed the SEVEN AT THE TOP and nothing else, while
+ * the ask was "the buttons in the editor". Thirteen more of them sat in the
+ * body of this screen in six accents — blue, cyan, green, purple, red,
+ * yellow — each with a `hover:shadow-[0_0_10px_rgba(...)]` glow nothing else
+ * in this application uses. So the row at the top became a half-size StatCard
+ * and the rest of the screen stayed a different application.
+ *
+ * Same tints, same gradient, same border, same brightness hover as the row
+ * above; `px-3 py-1.5` and sentence case instead of `min-h-11` and uppercase,
+ * because these carry real labels — "Add a phase" in 11px capitals is not a
+ * button, it is a heading. One family, two sizes.
+ *
+ * AND THE COLOUR MEANS WHAT IT MEANS UPSTAIRS. Green asks for or moves money,
+ * red destroys, and everything else is the neutral tile: blue for "view",
+ * cyan for "copy", purple for "generate" and yellow for "recalculate" were
+ * decoration, which is the same finding the toolbar pass wrote down and the
+ * reason none of this row read as emphasis either.
+ */
+const ACTION_CARD = 'inline-flex items-center gap-2 rounded-lg border bg-gradient-to-br px-3 py-1.5 text-sm font-bold transition hover:brightness-125 disabled:opacity-50';
+/** Views, copies, opens, recalculates — most of the body. */
+const ACTION_QUIET = `${ACTION_CARD} border-[#2A2A2A] from-[#1A1A1A] to-[#141414] text-gray-300`;
+/** Sends, adds, accepts: the ones that move the job or the money forward. */
+const ACTION_GO = `${ACTION_CARD} border-green-500/30 from-green-600/15 to-green-700/5 text-green-300`;
+/** Removes something. */
+const ACTION_DANGER = `${ACTION_CARD} border-red-500/30 from-red-600/15 to-red-700/5 text-red-300`;
+/*
+ * THE SAME THING AT THE SIZE THE BIGGER ACTIONS WERE ALREADY USING.
+ *
+ * Save, Send, Re-price and Edit are `px-4 py-2`, and shrinking them to the
+ * body size would be a second change nobody asked for — the complaint was the
+ * mismatch, not the dimensions. So the look is shared and the size is kept.
+ *
+ * These carried a 15px glow rather than the 10px one on the row below, which
+ * is how a glow nobody chose on purpose ends up in two strengths.
+ */
+const ACTION_CARD_LG = 'inline-flex items-center justify-center gap-2 rounded-lg border bg-gradient-to-br px-4 py-2 text-sm font-bold transition hover:brightness-125 disabled:opacity-50';
+/** The app's own accent, for the action a screen is mostly there to do. */
+const ACTION_PRIMARY = `${ACTION_CARD_LG} border-orange-500/30 from-orange-600/15 to-orange-700/5 text-orange-300`;
+/** Quiet and go, at that size. */
+const ACTION_QUIET_LG = `${ACTION_CARD_LG} border-[#2A2A2A] from-[#1A1A1A] to-[#141414] text-gray-300`;
+const ACTION_GO_LG = `${ACTION_CARD_LG} border-green-500/30 from-green-600/15 to-green-700/5 text-green-300`;
+/** The icon-only remove, which has no label to sit beside. */
+const ACTION_ICON_DANGER = 'inline-flex items-center justify-center rounded-lg border border-red-500/30 bg-gradient-to-br from-red-600/15 to-red-700/5 p-1.5 text-red-300 transition hover:brightness-125 disabled:opacity-50';
 export function QuoteToContractEditor({
   workRequest,
   onClose,
@@ -4483,7 +4533,7 @@ export function QuoteToContractEditor({
 
                             toast.success(`Purchase order exported for ${vendor}`);
                           }}
-                          className="flex items-center gap-2 px-3 py-1.5 bg-black border border-blue-500/50 hover:border-blue-500 hover:shadow-[0_0_10px_rgba(59,130,246,0.3)] text-blue-400 rounded-lg text-sm font-semibold transition-all"
+                          className={ACTION_QUIET}
                         >
                           <Download className="w-4 h-4" />
                           Export CSV
@@ -4514,7 +4564,7 @@ export function QuoteToContractEditor({
                               setLoading(false);
                             }
                           }}
-                          className="flex items-center gap-2 px-3 py-1.5 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_10px_rgba(34,197,94,0.3)] text-green-400 rounded-lg text-sm font-semibold transition-all"
+                          className={ACTION_GO}
                         >
                           <Send className="w-4 h-4" />
                           Send PO Request
@@ -4967,7 +5017,7 @@ export function QuoteToContractEditor({
                     <button
                       onClick={handleRegenerateFromBrief}
                       disabled={regenerating}
-                      className="flex items-center gap-2 rounded-lg border border-[#ea580c]/50 bg-black px-4 py-2 text-sm font-bold text-[#ea580c] transition-all hover:border-[#ea580c] hover:shadow-[0_0_15px_rgba(234,88,12,0.4)] disabled:opacity-50"
+                      className={ACTION_PRIMARY}
                     >
                       {regenerating
                         ? <Loader2 className="h-4 w-4 animate-spin" />
@@ -5019,7 +5069,7 @@ export function QuoteToContractEditor({
                   {!editMode ? (
                     <button
                       onClick={() => setEditMode(true)}
-                      className="flex items-center gap-2 px-4 py-2 bg-black border border-blue-500/50 hover:border-blue-500 hover:shadow-[0_0_15px_rgba(59,130,246,0.5)] text-blue-400 rounded-lg font-semibold transition-all"
+                      className={ACTION_QUIET_LG}
                     >
                       <Edit2 className="w-4 h-4" />
                       Edit Quote
@@ -5035,7 +5085,7 @@ export function QuoteToContractEditor({
                       <button
                         onClick={handleSaveQuote}
                         disabled={loading}
-                        className="flex items-center gap-2 px-4 py-2 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_15px_rgba(34,197,94,0.5)] text-green-400 rounded-lg font-semibold transition-all disabled:opacity-50"
+                        className={ACTION_GO_LG}
                       >
                         {loading ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -5888,7 +5938,7 @@ export function QuoteToContractEditor({
                                 description: 'You can now manage vendors and create purchase orders. All materials are visible for internal work.',
                               });
                             }}
-                            className="flex items-center gap-2 px-3 py-1.5 bg-black border border-cyan-500/50 hover:border-cyan-500 hover:shadow-[0_0_10px_rgba(6,182,212,0.3)] text-cyan-400 rounded-lg text-sm font-semibold transition-all"
+                            className={ACTION_QUIET}
                           >
                             <Upload className="w-4 h-4" />
                             Add to Materials Hub
@@ -5908,7 +5958,7 @@ export function QuoteToContractEditor({
                               setPurchaseOrders(materialsByVendor);
                               setShowPurchaseOrders(true);
                             }}
-                            className="flex items-center gap-2 px-3 py-1.5 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_10px_rgba(34,197,94,0.3)] text-green-400 rounded-lg text-sm font-semibold transition-all"
+                            className={ACTION_GO}
                           >
                             <ShoppingCart className="w-4 h-4" />
                             Create PO Lists by Vendor
@@ -5918,7 +5968,7 @@ export function QuoteToContractEditor({
                       {editMode && (
                         <button
                           onClick={() => addMaterial()}
-                          className="flex items-center gap-2 px-3 py-1.5 bg-black border border-blue-500/50 hover:border-blue-500 hover:shadow-[0_0_10px_rgba(59,130,246,0.3)] text-blue-400 rounded-lg text-sm font-semibold transition-all"
+                          className={ACTION_QUIET}
                         >
                           <Plus className="w-4 h-4" />
                           Add Material
@@ -5990,7 +6040,7 @@ export function QuoteToContractEditor({
                               />
                               <button
                                 onClick={() => deleteMaterial(material.id)}
-                                className="p-1.5 bg-black border border-red-500/50 hover:border-red-500 hover:shadow-[0_0_10px_rgba(239,68,68,0.3)] text-red-400 rounded transition-all"
+                                className={ACTION_ICON_DANGER}
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -6048,7 +6098,7 @@ export function QuoteToContractEditor({
                                 <button
                                   onClick={() => findVendorAlternativesForMaterial(material)}
                                   disabled={loadingVendorAlternatives && comparingMaterialId === material.id}
-                                  className="flex items-center gap-2 px-3 py-1.5 bg-black border border-yellow-500/50 hover:border-yellow-500 hover:shadow-[0_0_10px_rgba(234,179,8,0.3)] text-yellow-400 rounded-lg text-xs font-semibold transition-all disabled:opacity-50"
+                                  className={ACTION_QUIET}
                                 >
                                   {loadingVendorAlternatives && comparingMaterialId === material.id ? (
                                     <>
@@ -6163,7 +6213,7 @@ export function QuoteToContractEditor({
                     {editMode && (
                       <button
                         onClick={() => addLabor()}
-                        className="flex items-center gap-2 px-3 py-1.5 bg-black border border-purple-500/50 hover:border-purple-500 hover:shadow-[0_0_10px_rgba(168,85,247,0.3)] text-purple-400 rounded-lg text-sm font-semibold transition-all"
+                        className={ACTION_QUIET}
                       >
                         <Plus className="w-4 h-4" />
                         Add Labor
@@ -6227,7 +6277,7 @@ export function QuoteToContractEditor({
                               />
                               <button
                                 onClick={() => deleteLabor(labor.id)}
-                                className="p-1.5 bg-black border border-red-500/50 hover:border-red-500 hover:shadow-[0_0_10px_rgba(239,68,68,0.3)] text-red-400 rounded transition-all"
+                                className={ACTION_ICON_DANGER}
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -7236,7 +7286,7 @@ export function QuoteToContractEditor({
                     {editMode && (
                       <button
                         onClick={addProcessStep}
-                        className="flex items-center gap-2 px-3 py-1.5 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_10px_rgba(34,197,94,0.3)] text-green-400 rounded-lg text-sm font-semibold transition-all"
+                        className={ACTION_GO}
                       >
                         <Plus className="w-4 h-4" />
                         Add Step
@@ -7296,7 +7346,7 @@ export function QuoteToContractEditor({
                               />
                               <button
                                 onClick={() => deleteProcessStep(step.id)}
-                                className="p-2 bg-black border border-red-500/50 hover:border-red-500 hover:shadow-[0_0_10px_rgba(239,68,68,0.3)] text-red-400 rounded transition-all"
+                                className={ACTION_ICON_DANGER}
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -7404,7 +7454,7 @@ export function QuoteToContractEditor({
                       <button
                         onClick={loadSubcontractorBids}
                         disabled={loadingBids}
-                        className="flex items-center gap-2 px-4 py-2 bg-black border border-blue-500/50 hover:border-blue-500 hover:shadow-[0_0_15px_rgba(59,130,246,0.5)] text-blue-400 rounded-lg font-semibold transition-all disabled:opacity-50"
+                        className={ACTION_QUIET_LG}
                       >
                         {loadingBids ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -7446,7 +7496,7 @@ export function QuoteToContractEditor({
                     <button
                       onClick={handlePostToBidRoom}
                       disabled={postingBid || !chosenProviders.size || !postingOrgId}
-                      className="flex items-center gap-2 rounded-lg border border-[#ea580c]/50 bg-black px-4 py-2 text-sm font-bold text-[#ea580c] transition-all hover:border-[#ea580c] hover:shadow-[0_0_15px_rgba(234,88,12,0.4)] disabled:cursor-not-allowed disabled:opacity-40"
+                      className={`${ACTION_PRIMARY} disabled:cursor-not-allowed`}
                     >
                       {postingBid ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                       {postingBid
@@ -7549,11 +7599,11 @@ export function QuoteToContractEditor({
                             Submitted: {new Date(bid.submittedAt).toLocaleString()}
                           </div>
                           <div className="flex items-center gap-2">
-                            <button className="flex items-center gap-1 px-3 py-1.5 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_10px_rgba(34,197,94,0.3)] text-green-400 rounded text-sm font-semibold transition-all">
+                            <button className={ACTION_GO}>
                               <ThumbsUp className="w-3 h-3" />
                               Accept
                             </button>
-                            <button className="flex items-center gap-1 px-3 py-1.5 bg-black border border-red-500/50 hover:border-red-500 hover:shadow-[0_0_10px_rgba(239,68,68,0.3)] text-red-400 rounded text-sm font-semibold transition-all">
+                            <button className={ACTION_DANGER}>
                               <ThumbsDown className="w-3 h-3" />
                               Decline
                             </button>
@@ -7704,7 +7754,7 @@ export function QuoteToContractEditor({
                     <button
                       onClick={() => handleSendToCustomer()}
                       disabled={loading}
-                      className="flex-1 flex items-center justify-center gap-2 px-6 py-3 bg-black border border-[#ea580c]/50 hover:border-[#ea580c] hover:shadow-[0_0_15px_rgba(234,88,12,0.5)] text-[#ea580c] rounded-lg font-semibold transition-all disabled:opacity-50"
+                      className={`${ACTION_PRIMARY} flex-1 px-6 py-3`}
                     >
                       {loading ? (
                         <Loader2 className="w-5 h-5 animate-spin" />
