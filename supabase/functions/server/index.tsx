@@ -1236,6 +1236,35 @@ const PUBLIC_GET_PREFIXES = [
   '/reviews',           // already filters to approved for anyone but an admin
   '/gallery',           // called on load; no such route exists, so it 404s
   '/blog',              // published articles — the point of them is being read
+  /*
+   * OAUTH RETURNS, AND THIS IS WHY NO FACEBOOK CONNECTION HAS EVER COMPLETED.
+   *
+   * Measured 2026-11-30: seven `social_oauth_state:` records in production and
+   * ZERO connected accounts. Every attempt started, the user approved, and
+   * nothing came back.
+   *
+   * The `social-oauth` function was written to solve half of this — the main
+   * function runs with `verify_jwt: true`, and a browser redirected back from
+   * Facebook carries no Supabase token, so the platform refused the callback
+   * before the handler started. That function is deployed with
+   * `verify_jwt: false` and forwards the return with the publishable key
+   * attached.
+   *
+   * But the key it attaches is the ANON key, and `authTier` above has no entry
+   * for this path — so it fell through to `user`, and the middleware answered
+   * "Sign in required." to a request that by definition has nobody signed in.
+   * The outer gate was opened and the inner one was still shut.
+   *
+   * SAFE TO BE PUBLIC, for the reason the forwarder already documents: the
+   * `code` and `state` are worth nothing by themselves. The handler verifies
+   * `state` against a value this server issued and stored, and deletes it on
+   * use — so the state IS the credential, it is single-use, and we minted it.
+   * The app secret and the token exchange stay server-side either way.
+   *
+   * GET only, which is what a redirect is.
+   */
+  '/social/callback/',      // Facebook, Instagram and TikTok returns
+  '/search-console/callback', // arrives the same way, for the same reason
 ];
 
 // Money and back-office. A session is not enough — these need an administrator.
