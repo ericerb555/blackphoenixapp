@@ -1501,3 +1501,74 @@ both at the proton address, set up forwarding for the two
 `blackphoenixbuilds.com` names, or leave them and accept they are decorative.
 
 Takes one line each in the two files once he says which.
+
+---
+
+## THE STRIPE WEBHOOK HAS NOT DELIVERED SINCE 2026-11-30 00:56Z
+
+Found 2026-11-30 22:05Z, because Eric said *"i just recieved a deposit and i
+dont see any alert in unified dash or do i see it in the quote editor"* and then
+*"also the customer cant see it in his portal why?"*.
+
+A **$17,000 deposit** ($17,493.30 with the card fee) on
+`qt-wr_1795195448482_1wag8`, paid by link on a `cs_live_` session, sat at
+`pending_confirmation` with no `paidAt`. All three symptoms were one cause: the
+alert, the editor’s paid state and the customer’s view are all written at
+settlement, and settlement never ran.
+
+**Recovered** by calling `/payments/complete-quote` with the payment id and the
+stored session id. That route asks Stripe itself, so it only records what Stripe
+confirms. It came back `status: paid, amount: 17000, cardFee: 493.3`, wrote the
+draw as paid on BOTH copies of the quote (`quote:` and `pipeline_`), and raised
+the alert. Nothing was invented.
+
+### What the evidence says, and what it does not
+
+The `stripe_event:` store holds **two rows, ever**: a test on 2026-11-15 and one
+live `checkout.session.completed` on 2026-11-30T00:56:15Z. Nothing has been
+claimed since — including Denise’s $5 payment at 15:06Z the same day, which
+settled only because her browser came back to the confirm page.
+
+Checked on our side, all healthy:
+
+- the function boots — an unsigned POST to the bare URL answers `404 Not found`,
+  which is the path-secret gate doing its job, not a crash
+- `STRIPE_WEBHOOK_PATH_SECRET` and `STRIPE_WEBHOOK_IP_ALLOWLIST` both landed
+  2026-11-15, two weeks before the last successful delivery, so neither is new
+- the cached Stripe IP list was fetched 2026-11-30T00:56:14Z, 15 addresses, still
+  inside its 24h window
+- `STRIPE_WEBHOOK_SECRET_SERVICES` and `_STORE` are both configured
+
+So the break is at the Stripe end or in the endpoint registration — a disabled
+endpoint, a changed URL, or Stripe having auto-disabled it after failures.
+**Only the Stripe dashboard can say which**, and nobody has looked yet:
+Developers → Webhooks → the services endpoint → recent deliveries. A 404 there
+means the registered path no longer matches the secret; a 400 means signature; a
+disabled endpoint means Stripe gave up.
+
+### The gap underneath it, which is the part worth fixing
+
+Three things can record a payment and **none of them runs on a clock**:
+
+| | Why it missed |
+|---|---|
+| the webhook | not delivering since 00:56Z |
+| the browser return leg | needs the customer to come back and stay |
+| `/payments/reconcile-pending` and the unconfirmed banner | admin-only, and only when somebody opens the dashboard |
+
+The banner (`c07ce7a45`) was committed earlier on 2026-11-30 and only reached
+production in the 22:00Z deploy, so it was not there to catch this one. It will
+catch the next — but only when Eric happens to look.
+
+**The fix:** a cron tick that reconciles. `/payments/reconcile-pending` cannot be
+the target as it stands — it is `financialActor` + admin, and pg_cron posts with
+the anon key, so it would get 401. It wants a secret-gated sibling on the shape
+`/storage-backup/run` already uses (listed in the public allowlist, gated on a
+shared secret, refusing when the secret is unset), and a `cron.schedule` entry
+beside the ten already live. `PAYMENT_CONFIRMATION_SECRET` exists for exactly
+this kind of server-to-server call.
+
+**Why it is not fixed here:** it is a new production cron job and a new public
+route on the money path, and Eric was mid-incident. It should be done deliberately
+rather than at the end of a diagnosis — and the webhook should be fixed first, so
+the sweep is a safety net rather than the primary mechanism.
