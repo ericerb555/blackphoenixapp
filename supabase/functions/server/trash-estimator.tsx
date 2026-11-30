@@ -1008,7 +1008,20 @@ trashEstimatorRouter.get("/estimates", async (c: any) => {
   );
 
   const visible = (Array.isArray(rows) ? rows : [])
-    .filter((r) => r && (staff || String(r.customerEmail || "").toLowerCase() === email))
+    /*
+     * `email &&` is doing real work here.
+     *
+     * An anonymous estimate carries `customerEmail: ""`, so an account whose
+     * token has no email address on it would match EVERY one of them and read
+     * the whole anonymous lead queue off this route: names, phone numbers and
+     * prices for people who never signed up.
+     *
+     * Nothing can hold such a token today. Checked against the live project on
+     * 2026-11-29: anonymous sign-ins off, phone auth off, and no email-less row
+     * in `auth.users`. That is a dashboard toggle away from being false, which
+     * is why the guard belongs in the comparison and not in a setting.
+     */
+    .filter((r) => r && (staff || (email && String(r.customerEmail || "").toLowerCase() === email)))
     .sort((a, b) => String(b?.createdAt || "").localeCompare(String(a?.createdAt || "")));
 
   /*
@@ -1039,7 +1052,9 @@ trashEstimatorRouter.post("/estimates/:id/ask-us-to-confirm", async (c: any) => 
   const record = (await kv.get(`estimate:${id}`).catch(() => null)) as any;
 
   // Their own, or nothing — and one answer for missing and not-yours.
-  if (!record || String(record.customerEmail || "").toLowerCase() !== email) {
+  // `!email` for the reason set out in GET /estimates: an email-less token
+  // must not match the "" on an anonymous estimate.
+  if (!record || !email || String(record.customerEmail || "").toLowerCase() !== email) {
     return c.json({ success: false, error: "No such estimate." }, 404);
   }
   if (record.confirmationRequestedAt) {
@@ -1602,7 +1617,9 @@ async function discountForCustomer(email: string): Promise<any | null> {
 trashEstimatorRouter.get("/estimates/:id", async (c: any) => {
   const email = c.get("actorEmail");
   const record = (await kv.get(`estimate:${c.req.param("id")}`).catch(() => null)) as any;
-  if (!record || String(record.customerEmail || "").toLowerCase() !== email) {
+  // `!email` for the reason set out in GET /estimates: an email-less token
+  // must not match the "" on an anonymous estimate.
+  if (!record || !email || String(record.customerEmail || "").toLowerCase() !== email) {
     // One answer for missing and not-yours, so an id cannot be probed.
     return c.json({ success: false, error: "No such estimate." }, 404);
   }

@@ -1324,3 +1324,77 @@ spinner up permanently, with no error shown and no retry. "The pipeline never
 loads" is one exception away at any time. Now in a `finally`, with the error
 logged: an empty board with its filters and its refresh button is more use than
 a spinner over data that had already arrived.
+
+---
+
+## THE JUNK ESTIMATOR, AUDITED FROM OUTSIDE 2026-11-29
+
+Eric asked whether somebody using the junk removal estimator can reach app,
+customer or financial data. Probed live with the publishable key the estimator
+page hands every visitor, through api.theblackphoenixcompany.com and the
+Supabase origin both. Nothing in the data store opened: the kv tables answer
+42501 permission denied, every RLS table answers an empty list, the job-media
+buckets are private with no anon SELECT policy, and 11 of the 13 estimator
+routes answer "Sign in required." The two that do not are /read and
+/confirm-anonymous, matched by exact path rather than prefix. /quotes and
+/customers refuse the key too.
+
+Two things it did turn up, neither of them a way in.
+
+### The rate card is disclosed by the estimate itself, and GET /rates says it is not
+
+`GET /trash-estimator/rates` is staff only, and the comment on it is explicit:
+"These are costs, margins and the minimum this company will turn a truck out
+for: competitors' homework, not something a signed-in customer gets to read
+off an endpoint."
+
+But `estimate.lines`, which the panel renders to anyone who prices one job
+with no account, carries `unitCost` per line straight off the same card:
+labour at $40/hr (`kind: "labour"`, `"demolition"`), disposal per ton by
+material (`kind: "disposal"`), $85 a trip (`kind: "trip"`) and the $125
+minimum (`kind: "minimum"`). `estimateBasis` adds the per-cubic-yard figure
+worked from labour and tip fees, and `evidence.rates` carries the whole card
+in the /read response - that last one for no reason at all, since no screen
+reads it.
+
+So the itemised estimate is the leak, not the endpoint, and it is deliberate:
+an itemised junk price is what makes a re-price on the day fair rather than a
+surprise. **This is Eric's call, which is why it is listed and not fixed.**
+Three options, cheapest first: drop `evidence` from the /read response and
+leave the rest (one line, removes the card from the wire but not the figures);
+collapse the lines to labels without unit costs for callers with no account;
+or accept it and strike the "competitors' homework" claim from /rates, because
+while the lines ship those numbers the staff-only gate is protecting nothing.
+
+### /confirm-anonymous hands a stranger a record on the already-asked branch
+
+`trash-estimator.tsx`, the `record.confirmationRequestedAt` early return. It
+answers `{ estimate: record }` for any anonymous estimate whose id the caller
+knows, and `anonContact` on that record is somebody's name, phone and email.
+It also returns before the per-IP day limit is counted, so probing ids there
+is not metered.
+
+Not reachable in practice: ids are `est_<ms>_<6 base36>`, two billion per
+millisecond, and a wrong guess answers 404 with the same words as a foreign
+one. **Why it is not fixed:** the honest fix is to stop returning the record,
+and the panel does `setEstimate(data.estimate)` on that response, so it needs
+the client changed in the same pass to keep a double-click working. Worth
+doing when somebody is next in that file; metering the branch is a one-liner
+and could go first.
+
+### The estimator decides staff by hand, and admits `management`
+
+Three routes on `trash-estimator.tsx` carry their own role list inline:
+`["owner", "admin", "master_admin", "management"].includes(trustedRole(...))`
+in GET /estimates and /estimates/:id/schedule, and `isStaffActor` for the
+rates and the links. A junk estimate is customer data - a name, a phone
+number, a price and photographs of somebody's house - so under Eric's rule of
+2026-11-29 ("no customer data should ever be searchable or have access by
+anyone other than owners and admins") `management` is one role too many, and a
+hand-written list is the copy that drifts when the tiers change.
+
+**Why it is not fixed here:** another session is building `ADMIN_ROLE_SET` /
+`isTrustedAdmin` in `trustedRole.ts` as this was written, and that work has not
+landed on main yet. Changing these four call sites from a different tree would
+be two sessions editing one decision. It wants doing in the same pass that adds
+the tier, and `npm run authz:roles` should catch it if it is missed.
