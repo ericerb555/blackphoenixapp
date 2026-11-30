@@ -63,6 +63,40 @@ months, and the processing fee on each of those is a real loss. It is also the
 only end-to-end evidence the recurring path works at all, so cancel it
 deliberately rather than by surprise — and note the id somewhere before you do.
 
+### 1b. Which Stripe account bills what — and the store is not in this
+
+Eric, 2026-11-30, correcting the first draft of this audit: *"the store has
+nothing to do with the subscription the go through different stripe accounts"*.
+
+Right, and the code honours it. Measured:
+
+| Path | Mode | Account | Key |
+|---|---|---|---|
+| `/plan-checkout` | `subscription` | `services` | `STRIPE_SECRET_KEY` |
+| `/maintenance-plans/:id/subscribe` | `subscription` | `services` | `STRIPE_SECRET_KEY` |
+| `/subscriptions/checkout` | `payment` (D1) | `services` | `STRIPE_SECRET_KEY` |
+| the store | `payment` | `tbpco_ecommerce` | `TBPCO_ECOMMERCE_STRIPE_SECRET_KEY` |
+
+And the separation holds at the webhook, which is where it would otherwise leak:
+`STRIPE_WEBHOOK_SECRET_SERVICES` and `STRIPE_WEBHOOK_SECRET_STORE` are separate
+signing secrets and **both are configured** on the project, alongside
+`STRIPE_WEBHOOK_SECRET_TEST`, `STRIPE_WEBHOOK_PATH_SECRET` and
+`STRIPE_WEBHOOK_IP_ALLOWLIST`. The store's events are claimed by
+`metadata.store_checkout_id` and forwarded to `/store/webhook`; nothing on that
+branch reads or writes a plan, a subscription or an entitlement.
+
+**What that means for this file.** Nothing in it is a store problem and no store
+fix will fix any of it. Where "store" appears below it means the KV store, except
+one factual note that store ORDERS are among the only things in this codebase
+with a cancel route — which is the contrast that makes D3 worth reading.
+
+**One latent thing on the account seam.** `CompanyPaymentRouting` offers
+`STRIPE_SECRET_KEY_2` as "Account 2", and that secret is not set on the project.
+No company record carries a `stripeKeyEnv` today, so nothing is routed to it and
+`stripe-connect.ts` falls back to the default key and validates against a known
+list. But routing a company there before setting the secret would leave that
+company unable to take a payment, with the screen showing it as configured.
+
 ---
 
 ## 2. The defects, worst first
