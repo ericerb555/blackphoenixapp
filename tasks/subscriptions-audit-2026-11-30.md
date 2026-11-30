@@ -1,0 +1,252 @@
+# Subscriptions and maintenance plans: what is actually there, and the order to fix it
+
+Eric, 2026-11-30: *"let audit our subscriptions and maintenace plans. we need a
+plan to fix it"*.
+
+Measured against the live project on 2026-11-30, not read off the code. Every
+number below is reproducible — the queries are named so the next person can
+re-run them rather than trust this file.
+
+**This is not a replacement for `plan-catalogue-unification.md` or
+`subscription-entitlements-plan.md`.** Those hold the catalogue and entitlement
+design and the decisions Eric has already made. This holds what the machinery is
+doing TODAY and the defects that stop a real subscriber working. Where they
+overlap, they are referenced, not restated.
+
+---
+
+## 1. The headline: this has sold once, to Eric, in September
+
+| What | Live count | Where it came from |
+|---|---|---|
+| Real Stripe subscriptions | **1** | `feature_grant:ericerb555@proton.me` — vendor tier `stocked`, `sub_1UIHfnEufRAAXCAlF3nKpnSt`, `cus_VItSGTkRJGyvZa`, subscribed 2026-09-22, status `active` |
+| `subscription:` records | 2 | both `status: "demo"`, no Stripe id, $79 and $199 |
+| Maintenance plans | **0** | nothing has ever been created |
+| `plan_invoice:` rows | 0 | no maintenance plan has ever been invoiced |
+| Entitlement ledgers | 1 | `PLAN-HOURSTEST`, a test from September |
+| Plan tiers | 6 | 3 vendor (Stripe prices attached), 3 content (retired into add-ons) |
+| Plan add-ons | 24 | across six audiences |
+| Trials | 0 | nothing has ever started one |
+
+Re-measure with:
+
+```sql
+-- the only real subscription, if there is still one
+select key, value->>'tierId', value->>'status', value->>'stripeSubscriptionId'
+from kv_store_57095a78 where value::text ~ 'sub_[A-Za-z0-9]{10,}';
+-- everything else
+select split_part(key,':',1) prefix, count(*) from kv_store_57095a78
+where key ~* '(subscri|maintenance|plan_|plan:|entitle|feature_grant)' group by 1;
+```
+
+A LIKE pattern will mislead you here: `like '%"sub_%'` matches `"subject"` and
+`"submitted"`, because `_` is a single-character wildcard in LIKE. It returned
+183 rows and none of them was a subscription. Use the regex.
+
+**What that means for the plan.** None of these paths has been exercised by a
+stranger paying money. Two incidents on 2026-11-29/30 were exactly that class of
+bug in the quote flow — a deposit Stripe took and nothing recorded, and four
+checkout events answered 200 and ignored — and both were found by reading a
+record after the fact rather than by a test. The subscription paths have had less
+traffic than the quote paths, not more.
+
+### 1a. Eric's own subscription is still active, and it may still be charging
+
+`sub_1UIHfnEufRAAXCAlF3nKpnSt` has been `active` since 2026-09-22 on the vendor
+`stocked` tier, which is `priceCents: 4900`. The grant record does not say
+whether it was opened against the live price (`price_1UIIbGEufRAAXCAljNR8RWIS`)
+or the test one (`stripePriceIdTest`), and nothing in the store answers that.
+
+**Check this first, in the Stripe dashboard, before anything else in this file.**
+If it is live, it has been charging a real card roughly $49 a month for over two
+months, and the processing fee on each of those is a real loss. It is also the
+only end-to-end evidence the recurring path works at all, so cancel it
+deliberately rather than by surprise — and note the id somewhere before you do.
+
+---
+
+## 2. The defects, worst first
+
+### D1 — `/subscriptions/checkout` bills ONCE and tells the record it will renew
+
+**Severity: a customer pays for a subscription they do not have.**
+
+`index.tsx` says it plainly, and the comment is the finding:
+
+> `/subscriptions/checkout` charges a one-off amount from the
+> `PORTAL_UPGRADE_PRICES` table and writes a `subscription:` record. It runs
+> `mode: 'payment'`, so it bills ONCE. The `renewalDate` it stores and the
+> `autoRenew: true` it sets are not acted on by anything — nothing renews them.
+
+And this is what the customer-facing screens call:
+
+| Screen | Route it posts to |
+|---|---|
+| `CustomerPortalView` | `/subscriptions/checkout`, `{plan:'premium', amount:49}` |
+| `PortalUpgradeModal` | `/subscriptions/checkout`, posted `amount` |
+| `PortalSettings` | `/plan-checkout` for a catalogue plan, `/subscriptions/checkout` otherwise |
+| `PortalTrialBanner`, `PlanTierAdmin` | `/plan-checkout` — correct |
+
+So a customer who upgrades from the customer portal pays $49 once, gets a record
+that says `autoRenew: true` with a `renewalDate`, and is never billed again.
+Nobody is told, and the record reads as a healthy subscription on every screen
+that lists it. The reverse failure is worse than the obvious one: if somebody
+later wires a renewal job to those records, it starts billing cards that were
+charged once, months ago, with no mandate.
+
+**The fix.** Point `CustomerPortalView` and `PortalUpgradeModal` at
+`/plan-checkout` against a real catalogue tier, the way `PortalSettings` already
+does for catalogue plans, and make `/subscriptions/checkout` refuse anything it
+cannot bill recurringly rather than falling back to a one-off. Where a genuine
+one-off sale is wanted, it must not write a `subscription:` record or an
+`autoRenew` field — call it what it is.
+
+**Blocked on:** a customer-audience tier with a Stripe price (see D4). The
+customer portal's `premium` at $49 is not in the catalogue today.
+
+### D2 — two stores disagree about who is subscribed
+
+**Severity: every screen can be right and still disagree.**
+
+- `/plan-checkout` → the webhook writes **`feature_grant:{email}`** with
+  `tierId`, `portalType`, `stripeSubscriptionId`, `status`.
+- `/subscriptions/checkout` → writes **`subscription:{id}`** with
+  `renewalDate`, `autoRenew`, hours fields.
+
+`GET /subscriptions` reads the second. Entitlements and the feature gates read
+the first. So the one real subscriber in the system (Eric) does not appear in the
+subscriptions list at all, and the two demo rows that do appear have no Stripe
+anything behind them.
+
+**The fix.** One of them is the record of truth and the other is a projection of
+it. `feature_grant:` is the one Stripe actually drives, so it should be the
+truth; `subscription:` becomes either a view over it or a store for genuine
+one-off sales under a different name. Either way `GET /subscriptions` has to read
+whichever one is truth, and the hours fields need to live wherever renewal can
+reach them.
+
+### D3 — nothing can be cancelled, by anyone, from anywhere
+
+**Severity: the thing a subscriber is most likely to ask for.**
+
+There is no `cancel_at_period_end` anywhere in the server, and no cancel route
+for a plan subscription — the only cancel routes in the codebase are for store
+orders and a tenant's autopay. A subscriber's only control is `autoRenew` on a
+`subscription:` record (`PATCH /subscriptions/:id` allows the owner exactly that
+one field), and nothing acts on it.
+
+So today cancelling means Eric opening the Stripe dashboard. The customer has no
+way to stop a charge, which is the complaint that becomes a chargeback, and a
+chargeback on a subscription is the one Stripe is least forgiving about.
+
+And there is a settings screen for the feature that does not exist.
+`SubscriptionHubSettings` carries `allow_cancellations`,
+`require_cancellation_reason`, `auto_cancel_after_days` and
+`send_cancellation_email`. Each of those four strings appears in exactly one file
+— that screen — and **zero times on the server**. The screen has no `fetch` in it
+at all, so the toggles do not even persist: they are local React state that reads
+as a configured cancellation policy and configures nothing. Somebody turning
+"allow cancellations" off would believe they had done something.
+
+**The fix.** `POST /plan/cancel` for the signed-in subscriber: look up
+`stripeSubscriptionId` on their own grant, set `cancel_at_period_end` on it, and
+let the existing `customer.subscription.updated` / `.deleted` handlers write the
+state back. The handlers are already there — this is the half that is missing.
+Then either wire those four settings to it or take them off the screen; a policy
+control that controls nothing is worse than no control, because it is believed.
+
+### D4 — half the catalogue cannot be bought, and the UI advertises all of it
+
+6 tiers exist. The 3 vendor ones carry live and test Stripe prices. The 3 content
+ones are `active: false` and superseded — their own records say so, at length,
+and they became `plan_addon:{audience}:content-*` across six audiences. That part
+is correct and deliberate.
+
+What is not: there is no tier for the **customer** audience at all, while
+`CustomerPortalView` offers "premium" at $49, and the client still carries ten
+ladders in `config/subscriptionPlans.ts` plus a separate `PORTAL_UPGRADE_PRICES`
+table on the server — `plan-catalogue-unification.md` counted seven places that
+name a plan and carry its own price, and U3 onward of that plan is unstarted.
+
+**The fix is the one already written.** Do not re-design it here: finish U3+ of
+`plan-catalogue-unification.md`, starting with the customer audience, because D1
+cannot be closed without a real customer tier to point at.
+
+### D5 — renewal and rollover only move when somebody opens a screen
+
+`/subscriptions/:id/renew` is admin-only and takes `paid: true` as an assertion
+from the caller — it does not ask Stripe. `/subscriptions/process-rollovers` is
+called from `src/app/lib/supabase-data.ts`, meaning hours roll over when a page
+loads, not when a month ends. There is no cron for either; the three registered
+ticks are `/autopilot/cron-tick`, `/exchange/cron-tick` and `/store/cron-tick`.
+
+For the one real subscription this does not matter — Stripe renews it and the
+webhook writes the grant. For the maintenance plans, whose whole value is
+"included hours each month", it does: nothing grants the next month's hours on a
+clock.
+
+**The fix.** A `/plans/cron-tick` on the same pattern as the three that exist,
+doing the period rollover and the entitlement grant, and `/subscriptions/:id/renew`
+either verifying with Stripe or being deleted. The honest version is to delete it:
+Stripe renews subscriptions, and a hand-triggered renewal on a record nothing
+bills is how D1 becomes a double charge.
+
+### D6 — an orphan webhook route, which is how D1-class bugs get written
+
+`POST /maintenance-plans/webhook` exists in `index.tsx` and **nothing forwards to
+it**. The real handler is `handlePlanEvent` in the `stripe-webhooks` function,
+which claims events by `metadata.plan_id` — and the maintenance subscribe route
+does stamp `metadata[plan_id]`, so maintenance billing is wired correctly through
+the other path.
+
+The orphan is a trap rather than a live fault: the next person reading it will
+believe maintenance events arrive there. Two separate bugs on 2026-11-29/30 were
+exactly this shape — an endpoint that looked like the receiver and was not.
+Delete it, or make it the receiver and delete the branch in `handlePlanEvent`.
+
+---
+
+## 3. What is actually fine, so nobody "fixes" it
+
+- **`/plan-checkout` is correct.** It bills a real recurring Stripe price from
+  the catalogue, in the mode the server's own key implies, and refuses a tier
+  with no price object rather than inventing an amount. Nothing in it trusts a
+  figure from the browser.
+- **Maintenance billing creation is correct.** `/maintenance-plans/:id/subscribe`
+  mints or reuses a Stripe price, opens `mode: 'subscription'`, refuses a plan
+  with no price, and refuses to open a second subscription when one is active.
+- **The webhook claims events by the metadata each flow stamps**, not by event
+  type, and verifies the session against a stored expectation before granting.
+  That is the right shape and it is why adding the junk deposit to it was three
+  lines.
+- **The content tiers being retired into add-ons was right** and is documented on
+  the records themselves. Do not reactivate them.
+
+---
+
+## 4. The order
+
+1. **Check `sub_1UIHfnEufRAAXCAlF3nKpnSt` in Stripe** — live or test, and decide
+   whether to cancel it. Five minutes, and it is real money.
+2. **D3, cancellation.** Smallest fix with the largest exposure: the handlers
+   already exist, so this is one route and one button.
+3. **D6, the orphan route.** Ten minutes, and it stops the next bug.
+4. **D4 for the customer audience only** — one tier, one Stripe price — because
+   D1 cannot be closed without it. The rest of U3+ can follow at its own pace.
+5. **D1**, once there is a tier to point at: move the two customer-facing screens
+   onto `/plan-checkout` and make the one-off route stop calling itself a
+   subscription.
+6. **D2**, one record of truth, once D1 has stopped writing to two of them.
+7. **D5**, the cron, last — it only pays off when there are plans with hours to
+   roll over, and there are none today.
+
+## 5. What Eric has to decide
+
+- **Is there a customer-audience plan at all, and at what price?** The portal
+  offers $49/mo "premium" today against no catalogue entry. Either it becomes a
+  real tier at a price he sets, or that button comes off the portal.
+- **Do maintenance plans get sold before or after the subscription plumbing is
+  fixed?** They share the webhook and the entitlement ledger, and nothing has
+  ever been sold on either. Selling one maintenance plan to a real customer is
+  the fastest way to find out what else is missing — but it should be a customer
+  who will forgive a phone call, not a stranger.
