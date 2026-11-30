@@ -77,6 +77,7 @@ import { useUserProfile } from '../../lib/hooks/useUserProfile';
 import { useUserData } from '../../lib/hooks/useUserData';
 import PortalSettings from './PortalSettings';
 import ApplyCreditPanel from '../invoices/ApplyCreditPanel';
+import { useCardFeeConsent } from '../payments/useCardFeeConsent';
 
 interface Message {
   id: string;
@@ -89,6 +90,23 @@ interface Message {
 
 export default function CustomerPortalView() {
   const { user, session } = useAuth();
+  /**
+   * THE FEE IS SHOWN AND AGREED TO BEFORE ANY CARD — see `useCardFeeConsent`.
+   *
+   * Eric, 2026-11-30: "yes always consent/ approval before payment".
+   *
+   * Three buttons on this screen start a card payment — a quote deposit and
+   * two invoice buttons — and each used to post straight to the checkout. One
+   * hook now prices the payment, shows the exact surcharge and total, takes
+   * the tick, and only then charges; the route refuses a card charge without
+   * it. A bank-transfer payment carries no fee and is not interrupted.
+   */
+  const { start: startPayment, dialog: feeDialog } = useCardFeeConsent({
+    headers: async () => {
+      const { data: { session: live } } = await supabase.auth.getSession();
+      return { Authorization: `Bearer ${live?.access_token || publicAnonKey}` };
+    },
+  });
   const { profile, displayName } = useUserProfile();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'projects' | 'trash-estimate' | 'quotes' | 'contracts' | 'payments' | 'plan-tracker' | 'plan-builder' | 'messages' | 'shopping' | 'investments' | 'referrals' | 'documents' | 'floor-visualiser' | 'visualiser' | 'design' | 'deals' | 'on-call' | 'guide'>('dashboard');
   /** Tip chosen per invoice, before it is paid. Never defaulted to anything. */
@@ -1693,18 +1711,17 @@ export default function CustomerPortalView() {
                         {(quote.status === 'approved' || quote.quote_approved) && !quote.deposit_paid && (
                           <button
                             onClick={async () => {
-                              const { data: { session } } = await supabase.auth.getSession();
-                              const token = session?.access_token || publicAnonKey;
-                              const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`, {
-                                method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-                                // The deposit is NOT computed here any more. The server prices it from
-                                // the stored quote — see quoteDepositPrice.ts. This used to post
-                                // `quote.total * 0.30`, which the route charged as given.
-                                body: JSON.stringify({ quoteId: quote.id, description: `Deposit — ${quote.title || 'Project'}`, clientName: user?.email, clientEmail: user?.email, workRequestId: quote.workRequestId }),
+                              /* Priced by the server and AGREED TO before the
+                                 card — see useCardFeeConsent. The deposit was
+                                 never computed here; now the surcharge is not
+                                 either. */
+                              await startPayment({
+                                quoteId: quote.id,
+                                description: `Deposit — ${quote.title || 'Project'}`,
+                                clientName: user?.email,
+                                clientEmail: user?.email,
+                                workRequestId: quote.workRequestId,
                               });
-                              const data = await res.json();
-                              if (data.checkoutUrl) window.location.assign(data.checkoutUrl);
-                              else toast.error(data.error || 'Payment setup required — contact Black Phoenix');
                             }}
                             className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-500 text-white text-sm font-bold rounded-lg transition"
                           >
@@ -1765,15 +1782,17 @@ export default function CustomerPortalView() {
                         {(invoice.status === 'pending' || invoice.status === 'overdue') && (
                           <button
                             onClick={async () => {
-                              const { data: { session } } = await supabase.auth.getSession();
-                              const tok = session?.access_token || publicAnonKey;
-                              const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`, {
-                                method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ amount: invoice.balance_due ?? invoice.balanceDue ?? invoice.total_amount ?? invoice.total ?? invoice.amount, description: `Invoice #${invoice.invoice_number || invoice.id}`, clientEmail: user?.email, clientName: user?.email?.split('@')[0], invoiceId: invoice.id, workRequestId: invoice.workRequestId }),
+                              /* The invoice figure, the surcharge and the
+                                 total, shown and agreed to before the card.
+                                 See useCardFeeConsent. */
+                              await startPayment({
+                                amount: invoice.balance_due ?? invoice.balanceDue ?? invoice.total_amount ?? invoice.total ?? invoice.amount,
+                                description: `Invoice #${invoice.invoice_number || invoice.id}`,
+                                clientEmail: user?.email,
+                                clientName: user?.email?.split('@')[0],
+                                invoiceId: invoice.id,
+                                workRequestId: invoice.workRequestId,
                               });
-                              const data = await res.json();
-                              if (data.checkoutUrl) window.location.assign(data.checkoutUrl);
-                              else toast.error(data.error || 'Payment setup required — contact Black Phoenix to set up payments');
                             }}
                             className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-500 text-white text-sm font-bold rounded-lg transition shadow-lg shadow-green-500/20"
                           >
@@ -1840,22 +1859,18 @@ export default function CustomerPortalView() {
               const payInvoice = async (invoice: any, tip = 0) => {
                 const { data: { session } } = await supabase.auth.getSession();
                 const tok = session?.access_token || publicAnonKey;
-                const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`, {
-                  method: 'POST',
-                  headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    amount: balanceOf(invoice),
-                    description: `Invoice #${invoice.invoice_number || invoice.id}`,
-                    clientEmail: user?.email,
-                    clientName: user?.email?.split('@')[0],
-                    invoiceId: invoice.id,
-                    workRequestId: invoice.workRequestId,
-                    tip,
-                  }),
+                /* The invoice, any tip, the surcharge and the total — shown
+                   and agreed to before the card. See useCardFeeConsent; the
+                   route refuses a card charge without the tick. */
+                await startPayment({
+                  amount: balanceOf(invoice),
+                  description: `Invoice #${invoice.invoice_number || invoice.id}`,
+                  clientEmail: user?.email,
+                  clientName: user?.email?.split('@')[0],
+                  invoiceId: invoice.id,
+                  workRequestId: invoice.workRequestId,
+                  tip,
                 });
-                const data = await res.json().catch(() => ({}));
-                if (data.checkoutUrl) window.location.assign(data.checkoutUrl);
-                else toast.error(data.error || 'Payment setup required — contact Black Phoenix to set up payments');
               };
 
               return (
@@ -2227,6 +2242,8 @@ export default function CustomerPortalView() {
           <ContractDocument contract={preview.doc} />
         </DocumentPreviewModal>
       )}
+      {/* The card-fee agreement, shown before any charge. */}
+      {feeDialog}
     </div>
   );
 }
