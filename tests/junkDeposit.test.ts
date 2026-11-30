@@ -206,6 +206,28 @@ test('the webhook claims a junk deposit by the metadata both files share', () =>
   assert.equal(JUNK_DEPOSIT_METADATA_KEY, 'junk_estimate_id');
 });
 
+test('a customer who closed the page before paying can be sent another link', () => {
+  const code = strip(read('supabase/functions/server/trash-estimator.tsx'));
+
+  /*
+   * THE DEADLOCK THIS CLOSES. The portal link is minted once and only its hash
+   * is kept, and the deposit is paid ON the portal. The only other route that
+   * minted one was `offer-slots`, which refuses until the deposit is paid: no
+   * link, no deposit; no deposit, no link. The gate's own refusal says "send
+   * the customer their link", which there was no way to do.
+   */
+  assert.match(code, /post\("\/estimates\/:id\/portal-link"/, 'there is no way to send another link');
+
+  const route = code.slice(code.indexOf('/estimates/:id/portal-link'), code.indexOf('/estimates/:id/offer-slots'));
+  assert.match(route, /isStaffActor\(c\)/, 'anybody can mint a link to somebody’s estimate');
+  assert.match(route, /confirmationRequestedAt/, 'a link can be made for a price nobody submitted');
+  assert.ok(
+    !route.includes('junkSchedulingGate'),
+    'gating the link on the deposit is the deadlock this route exists to break',
+  );
+  assert.match(route, /JUNK_DEPOSIT_TERMS/, 'the message leaves out what the deposit is');
+});
+
 test('the customer can actually reach it: the portal pays and the return leg confirms', () => {
   const portal = read('src/app/pages/MyEstimate.tsx');
   assert.match(portal, /junk-deposit\/by-token\//, 'the portal has no way to pay');

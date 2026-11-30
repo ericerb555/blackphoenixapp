@@ -1088,6 +1088,34 @@ const PUBLIC_PREFIXES = [
   '/change-orders/by-token/',
 
   /**
+   * The junk estimate portal: reading it, and the two answers it takes.
+   *
+   * Eric, 2026-11-29: *"i would like to choose a few dates and times and send
+   * it to the customer to confirm or request back a date and time"*.
+   *
+   * Listed here rather than in PUBLIC_GET_PREFIXES, where it started, because
+   * confirming a date and asking for a different one are POSTs — and a
+   * GET-only exemption answered 401 to both of them. The read was found the
+   * same way it was fixed before: by asking for a made-up token and reading the
+   * STATUS CODE, since 401 and 404 both look like "no" from a distance.
+   *
+   * A PREFIX because the token is in the path and the exact-match POST list
+   * cannot state a parameterised one. Everything under it is addressed BY that
+   * token, which is 32 random bytes stored only as a hash and expiring, and
+   * each handler resolves the estimate from the STORED token rather than from
+   * the request. There are three routes and no others:
+   *
+   *   GET  portal/:token               their own estimate, projected.
+   *   POST portal/:token/accept-slot   books one of the slots WE offered; the
+   *                                    body may name a slot id and nothing
+   *                                    else, so no date, person or price in it
+   *                                    can become a booking.
+   *   POST portal/:token/request-slot  records "none of those suit, how about
+   *                                    Thursday". It cannot book anything.
+   */
+  '/trash-estimator/portal/',
+
+  /**
    * The $20 junk booking deposit — all three of its routes.
    *
    * Eric, 2026-11-29: *"we will require a deposit to schedule 20bucks"*.
@@ -1157,19 +1185,11 @@ const PUBLIC_GET_PREFIXES = [
   // the sender number and region only to a caller holding SMS_TEST_SECRET.
   '/sms/status',
   /*
-   * The junk estimate portal, opened by a token in the path.
-   *
-   * A PREFIX, because the token is part of the path and the exact-match
-   * list cannot state a parameterised one. It is one read-only route deep
-   * and has no siblings, so this opens nothing else.
-   *
-   * The router allows this too, and that allowance alone was not enough:
-   * this outer gate refuses first, so the portal answered 401 to every
-   * caller including the ones holding a good link. Caught by asking for a
-   * made-up token and reading the status code rather than the fact of a
-   * refusal — 401 and 404 both look like "no" from a distance.
+   * The junk estimate portal has MOVED to PUBLIC_PREFIXES above, because it is
+   * no longer read-only: the customer picks one of the dates we offered, or
+   * asks for a different one, and both of those are POSTs. A GET-only
+   * exemption answered 401 to the two things the page exists to do.
    */
-  '/trash-estimator/portal/',
   // Ads are shown to every visitor including signed-out ones, and a marquee that
   // renders nothing on the public site is an advertiser paying for a blank. The
   // shadow log caught both of these as would-block, which is exactly what shadow

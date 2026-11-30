@@ -26,6 +26,33 @@ const money = (n: unknown) => {
   return Number.isFinite(v) ? `$${Math.round(v).toLocaleString()}` : '—';
 };
 
+/**
+ * Monday 1 December, from a plain date string.
+ *
+ * Built from the parts rather than parsed: new Date('2026-12-01') is midnight
+ * UTC, which is the previous evening here and prints the wrong day for half the
+ * year. `junkSlots.prettyDay` does the same on the server for the message the
+ * office sends, so the two agree about which day a slot is.
+ */
+function prettyDay(date: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return String(date || '');
+  const [y, m, d] = String(date).split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+    weekday: 'long', day: 'numeric', month: 'long',
+  });
+}
+
+/** 9:00 AM from 09:00. */
+function prettyTime(time: string): string {
+  const parts = String(time || '').split(':');
+  const h = Number(parts[0]);
+  if (!Number.isFinite(h)) return String(time || '');
+  const min = String(parts[1] || '00').padStart(2, '0');
+  const suffix = h < 12 ? 'AM' : 'PM';
+  const hour = h % 12 === 0 ? 12 : h % 12;
+  return `${hour}:${min} ${suffix}`;
+}
+
 export default function MyEstimate() {
   const [state, setState] = useState<'loading' | 'ok' | 'gone'>('loading');
   const [estimate, setEstimate] = useState<any>(null);
@@ -39,6 +66,13 @@ export default function MyEstimate() {
   const [token, setToken] = useState('');
   const [paying, setPaying] = useState(false);
   const [payError, setPayError] = useState('');
+  /* Picking one of the days we offered, or asking for a different one. */
+  const [busySlot, setBusySlot] = useState('');
+  const [slotError, setSlotError] = useState('');
+  const [askOpen, setAskOpen] = useState(false);
+  const [askDate, setAskDate] = useState('');
+  const [askTime, setAskTime] = useState('');
+  const [askNote, setAskNote] = useState('');
 
   useEffect(() => { document.title = 'Your junk removal estimate | Black Phoenix'; }, []);
 
@@ -112,6 +146,66 @@ export default function MyEstimate() {
       setPayError(err?.message || 'We could not open the card screen. Try again in a moment.');
     } finally {
       setPaying(false);
+    }
+  };
+
+  /*
+   * Picking a day, and asking for another.
+   *
+   * Eric, 2026-11-29: *"i would like to choose a few dates and times and send
+   * it to the customer to confirm or request back a date and time"*.
+   *
+   * The accept posts a SLOT ID and nothing else: the day, the time, the length
+   * and the person all come off the offer the office stored, so this page
+   * cannot book a morning that was never offered. See the route's own note.
+   */
+  const post = async (path: string, body: unknown) => {
+    const res = await fetch(
+      `${API_BASE_URL}/make-server-3eae23a6/trash-estimator/portal/${encodeURIComponent(token)}/${path}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${publicAnonKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      /* A refusal can carry the estimate with it — "already booked" does, so
+         the page can show the day rather than just the complaint. */
+      if (data?.estimate) setEstimate(data.estimate);
+      throw new Error(data?.error || `That did not go through (${res.status}).`);
+    }
+    if (data.estimate) setEstimate(data.estimate);
+  };
+
+  const acceptSlot = async (slotId: string) => {
+    if (busySlot) return;
+    setBusySlot(slotId);
+    setSlotError('');
+    try {
+      await post('accept-slot', { slotId });
+    } catch (err: any) {
+      setSlotError(err?.message || 'We could not book that one.');
+    } finally {
+      setBusySlot('');
+    }
+  };
+
+  const askForAnother = async () => {
+    if (busySlot) return;
+    setBusySlot('ask');
+    setSlotError('');
+    try {
+      await post('request-slot', { date: askDate, time: askTime, note: askNote });
+      setAskOpen(false);
+      setAskNote('');
+    } catch (err: any) {
+      setSlotError(err?.message || 'We could not send that.');
+    } finally {
+      setBusySlot('');
     }
   };
 
@@ -221,6 +315,117 @@ export default function MyEstimate() {
                 About {money(e.deposit.balanceDue)} is left to pay on the day, once the load is in the truck.
               </p>
             )}
+          </section>
+        )}
+
+        {/*
+          THE DAYS, AND SAYING NO TO ALL OF THEM.
+
+          Eric, 2026-11-29: *"i would like to choose a few dates and times and
+          send it to the customer to confirm or request back a date and time"*.
+
+          Dates are formatted from their parts rather than parsed as a string:
+          new Date('2026-12-01') is midnight UTC, which is the evening before in
+          New Hampshire and prints the wrong day for half the year. The server
+          does the same in `prettyDay` for the message the office sends.
+        */}
+        {e.booked && (
+          <section className="rounded-xl p-4"
+                   style={{ background: 'rgba(34,197,94,0.08)', border: '1px solid rgba(34,197,94,0.3)' }}>
+            <p className="text-sm font-black text-white">You are booked in</p>
+            <p className="mt-2 text-sm text-gray-300">
+              {prettyDay(e.booked.date)}{e.booked.time ? ` at ${prettyTime(e.booked.time)}` : ''}.
+            </p>
+            <p className="mt-1 text-xs text-gray-400">
+              If that needs moving, ring us on 603-207-2248.
+            </p>
+          </section>
+        )}
+
+        {!e.booked && e.slots?.length > 0 && (
+          <section className="rounded-xl p-4"
+                   style={{ background: 'rgba(249,115,22,0.08)', border: '1px solid rgba(249,115,22,0.3)' }}>
+            <p className="text-sm font-black text-white">Pick a day</p>
+            <div className="mt-3 space-y-2">
+              {e.slots.map((s: any) => (
+                <button
+                  key={s.id}
+                  onClick={() => void acceptSlot(s.id)}
+                  disabled={Boolean(busySlot)}
+                  className="w-full rounded-xl px-4 py-3 text-left text-sm font-bold text-white disabled:opacity-60"
+                  style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.15)' }}
+                >
+                  {prettyDay(s.date)}
+                  <span className="block text-xs font-normal text-gray-400">
+                    {busySlot === s.id ? 'Booking that in…' : `at ${prettyTime(s.time)}`}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <button
+              onClick={() => setAskOpen((o) => !o)}
+              className="mt-3 text-xs font-bold text-orange-400"
+            >
+              None of those work for me
+            </button>
+
+            {askOpen && (
+              <div className="mt-3 space-y-2 rounded-xl p-3" style={{ border: '1px solid rgba(255,255,255,0.12)' }}>
+                <label className="block text-xs text-gray-400">
+                  Which day suits you?
+                  <input
+                    type="date"
+                    value={askDate}
+                    onChange={(ev) => setAskDate(ev.target.value)}
+                    className="mt-1 w-full rounded-lg bg-black px-3 py-2 text-sm text-white"
+                    style={{ border: '1px solid rgba(255,255,255,0.15)' }}
+                  />
+                </label>
+                <label className="block text-xs text-gray-400">
+                  A time, if you have one in mind
+                  <input
+                    type="time"
+                    value={askTime}
+                    onChange={(ev) => setAskTime(ev.target.value)}
+                    className="mt-1 w-full rounded-lg bg-black px-3 py-2 text-sm text-white"
+                    style={{ border: '1px solid rgba(255,255,255,0.15)' }}
+                  />
+                </label>
+                <textarea
+                  value={askNote}
+                  onChange={(ev) => setAskNote(ev.target.value)}
+                  rows={2}
+                  placeholder="Anything we should know about the day"
+                  className="w-full rounded-lg bg-black px-3 py-2 text-sm text-white"
+                  style={{ border: '1px solid rgba(255,255,255,0.15)' }}
+                />
+                <button
+                  onClick={() => void askForAnother()}
+                  disabled={!askDate || Boolean(busySlot)}
+                  className="w-full rounded-xl py-3 text-sm font-black text-black disabled:opacity-60"
+                  style={{ background: '#f97316' }}
+                >
+                  {busySlot === 'ask' ? 'Sending…' : 'Send us that day'}
+                </button>
+              </div>
+            )}
+
+            {slotError && <p className="mt-2 text-xs text-red-400">{slotError}</p>}
+          </section>
+        )}
+
+        {!e.booked && e.askedFor && (
+          <section className="rounded-xl p-4" style={{ border: '1px solid rgba(255,255,255,0.12)' }}>
+            <p className="text-sm font-black text-white">The day you asked for</p>
+            <p className="mt-2 text-sm text-gray-300">
+              {prettyDay(e.askedFor.date)}
+              {e.askedFor.time ? ` at ${prettyTime(e.askedFor.time)}` : ' (any time)'}
+            </p>
+            {e.askedFor.note && <p className="mt-1 text-xs text-gray-400">{e.askedFor.note}</p>}
+            <p className="mt-2 text-xs text-gray-500">
+              We will confirm it or come back with the nearest we can do.
+            </p>
           </section>
         )}
 

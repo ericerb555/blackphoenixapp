@@ -34,6 +34,7 @@
  */
 import { shareTokenRecord, shareTokenUsable, type ShareTokenRecord } from './shareToken.ts';
 import { junkDepositView } from './junkDeposit.ts';
+import { customerSlotOffer } from './junkSlots.ts';
 
 /** Where a token for an estimate is filed. The hash, never the token. */
 export function estimateTokenKey(hash: string): string {
@@ -78,6 +79,18 @@ export function customerStageOf(status: unknown): { stage: string; says: string 
      */
     case 'deposit-paid':
       return { stage: 'deposit-paid', says: 'Your deposit is in. We will send you some dates to choose from.' };
+    /*
+     * The ball is in their court, and the sentence says so.
+     *
+     * Eric, 2026-11-29: *"i would like to choose a few dates and times and
+     * send it to the customer to confirm or request back a date and time"*.
+     * Somebody who has been offered days and is told "this is with us" will
+     * wait for a call that is waiting on them.
+     */
+    case 'dates-offered':
+      return { stage: 'dates-offered', says: 'Pick the day that suits you best, or tell us a better one.' };
+    case 'dates-requested':
+      return { stage: 'dates-requested', says: 'We have the day you asked for. We will confirm it or come back with the nearest we can do.' };
     case 'needs-visit':
       return { stage: 'needs-visit', says: 'We want to see this one in person before we commit to a price.' };
     case 'confirmed':
@@ -146,6 +159,29 @@ export function customerEstimateView(estimate: any): Record<string, unknown> | n
      * customer needs.
      */
     deposit: junkDepositView(estimate),
+
+    /*
+     * The days we offered, WITHOUT who is coming or how long it is booked for.
+     *
+     * `junkSlots.ts` says why: a crew name on the customer's screen turns a
+     * reassignment into a broken promise, and the hours are the figure the
+     * labour rate is read off.
+     */
+    slots: customerSlotOffer(estimate),
+
+    /* The day they agreed, once there is one. Who is coming is ours. */
+    booked: estimate.scheduledFor?.date
+      ? { date: String(estimate.scheduledFor.date), time: String(estimate.scheduledFor.time || '') }
+      : null,
+
+    /* Read back to them, so an unanswered request does not look ignored. */
+    askedFor: estimate.slotRequest?.date
+      ? {
+          date: String(estimate.slotRequest.date),
+          time: estimate.slotRequest.time ?? null,
+          note: estimate.slotRequest.note ?? null,
+        }
+      : null,
 
     /* Why it is not a firm number, when it is not. */
     needsSiteVisit: Boolean(estimate.needsSiteVisit),

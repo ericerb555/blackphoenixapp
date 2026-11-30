@@ -1398,3 +1398,32 @@ hand-written list is the copy that drifts when the tiers change.
 landed on main yet. Changing these four call sites from a different tree would
 be two sessions editing one decision. It wants doing in the same pass that adds
 the tier, and `npm run authz:roles` should catch it if it is missed.
+
+---
+
+## ONE TEST CANNOT PASS ON A WINDOWS CHECKOUT (found 2026-11-29)
+
+`tests/cardFeeAgrees.test.ts`, *"the deposit acceptance records the job total,
+never the charged total"*. It locates a function body by searching the source
+for a literal `\n  return out;\n}`. This repo is checked out with
+`core.autocrlf=true`, so every line in the working tree ends `\r\n` and that
+search returns -1; the slice becomes the whole rest of the file and the
+`length < 6000` guard fails. Nothing to do with what the test is about: the
+contract total is correct, and the same assertion passes against the blob git
+stores, which is LF (checked both ways on 2026-11-29).
+
+So `npm test` reports 4647/4648 on this machine and green on anything with LF
+checkouts. One failure that is always there is one nobody reads, which is the
+failure mode this list exists for.
+
+**The fix:** match with a regex instead of a literal, `/\r?\n  return out;\r?\n}/`
+and `.search()` in place of `.indexOf()`. There are sibling assertions in that
+file and in others that locate code by literal newlines and will have the same
+problem the moment they are reached.
+
+**Why it is not fixed here:** that file was committed 77 minutes before this
+was written, by the session still working in it. Editing another session’s
+live test file to fix a failure that only shows on Windows is how two sessions
+end up with the same assertion written two ways. It wants doing by whoever is
+next in `cardFeeAgrees.test.ts`, or in a sweep of all the literal-newline
+source searches at once.
