@@ -69,6 +69,7 @@ import { invoiceLinesFromQuote, invoiceAmountFromQuote } from '../lib/quoteToInv
 import { API_BASE_URL } from '../lib/apiConfig';
 import { quoteTotal } from '../../../supabase/functions/server/quoteTotal.ts';
 import QuoteMarginControl from '../components/quotes/QuoteMarginControl';
+import DeleteQuoteButton from '../components/quotes/DeleteQuoteButton';
 import QuoteLineMarkupTable from '../components/quotes/QuoteLineMarkupTable';
 import { loadPricingConfigFromServer } from '../lib/pricingConfig';
 import { applyMargins } from '../../../supabase/functions/server/quoteMargins.ts';
@@ -2359,6 +2360,25 @@ export default function UnifiedProjectPipeline() {
 
                 {/* The same actions the cards carried, against the same handlers. */}
                 <div className="space-y-2 border-t border-white/5 pt-3">
+                  {/*
+                    DELETE LIVES HERE NOW, at the end of this block.
+
+                    Eric, 2026-11-30: "find it and move it to the right side bar
+                    and and a second prompt to confirm for fail safe". It had
+                    been in the quote editor's toolbar since 17 October, one
+                    tile among five, and he could not find it — asked for it
+                    twice as though it did not exist.
+
+                    This is the panel somebody is looking at when they decide a
+                    quote should go, rather than inside the thing being deleted.
+                    It is placed LAST and separated below, so it is findable
+                    without sitting next to Open quote where a mis-click lands.
+
+                    The failsafe is `useQuoteDelete`, shared with the editor's
+                    button: the server refuses a signed or contracted quote with
+                    a 409 naming what must be accepted, and only those reasons
+                    are echoed back.
+                  */}
                   <button type="button" onClick={() => handleEditQuote(selectedItem)}
                     className="w-full rounded-lg bg-[#ea580c] px-3 py-2 text-sm font-bold text-white transition hover:bg-orange-600">
                     {selectedItem.quote ? 'Open quote' : 'Build quote'}
@@ -2439,6 +2459,39 @@ export default function UnifiedProjectPipeline() {
                     className="w-full rounded-lg border border-white/15 px-3 py-2 text-sm font-semibold text-gray-200 transition hover:bg-white/5">
                     Messages
                   </button>
+
+                  {/*
+                    Last, and below a rule of its own. Everything above opens
+                    something; this one destroys it, and the gap is what keeps a
+                    mis-click on "Messages" from landing here.
+                  */}
+                  {selectedItem.quote?.id && (
+                    <div className="mt-3 border-t border-white/5 pt-3">
+                      <DeleteQuoteButton
+                        quote={selectedItem.quote as any}
+                        customerName={selectedItem.customerName}
+                        onDeleted={() => {
+                          /*
+                             The JOB is still here; only its quote has gone. So
+                             the item stays on the board with its quote removed
+                             rather than the row disappearing — a job whose
+                             quote you deleted is a job that needs a new one,
+                             and dropping it off the board would hide that.
+
+                             Updated in place instead of refetching: the board's
+                             loader is scoped to its effect, and a delete is one
+                             known change rather than a reason to re-read
+                             everything.
+                          */
+                          const deletedFrom = selectedItem.id;
+                          setItems(prev => prev.map(i => (
+                            i.id === deletedFrom ? { ...i, quote: undefined } as PipelineItem : i
+                          )));
+                          setSelectedItem(null);
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}

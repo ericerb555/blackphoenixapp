@@ -4798,7 +4798,21 @@ export function QuoteToContractEditor({
               filled button: it sits beside the primary actions and should not
               compete with them, but it must be unmistakably destructive once
               it is armed.
+
+              SET APART FROM THE REST, 2026-11-30. Eric asked for "the ability
+              to delete quotes from the quote editor" — which had existed since
+              17 October, in this row, as one tile among five. He could not find
+              it, and a control nobody can find is not a feature.
+
+              `ml-auto` pushes it to the far end with a divider before it, so
+              the row reads as "the things you do with this quote … and the one
+              that destroys it". That makes it findable without making it easy
+              to hit: it still takes three deliberate clicks, and a fourth on a
+              sent or signed quote.
             */}
+            {workRequest.quote?.id && (
+              <span className="ml-auto h-7 w-px shrink-0 bg-[#2A2A2A]" aria-hidden="true" />
+            )}
             {workRequest.quote?.id && (
               <button
                 onClick={handleDeleteQuote}
