@@ -290,6 +290,45 @@ export default function UnifiedProjectPipeline() {
   console.log('🚀 UnifiedProjectPipeline component rendering...');
   const navigate = useNavigate();
   const [items, setItems] = useState<PipelineItem[]>([]);
+
+  /**
+   * WHERE EACH JOB'S MONEY HAS GOT TO.
+   *
+   * Eric, 2026-11-30: "why dont i see the payment in the pipline once the
+   * payment was accepted it should post in there".
+   *
+   * One call for the whole board, keyed by quote id — a request per card
+   * would be thirty requests on a busy pipeline and the first thing to get
+   * quietly dropped from a render loop. `paymentProgress` on the server does
+   * the reading and is tested; this just holds the answer.
+   *
+   * A failure leaves the map EMPTY and the cards as they were. A board that
+   * cannot load payment figures must not start showing zeros — "nothing has
+   * been paid" and "we could not find out" are different sentences, and only
+   * one of them should make somebody chase a customer.
+   */
+  const [paymentProgress, setPaymentProgress] = useState<Record<string, any>>({});
+
+  const progressFor = (item: PipelineItem) => {
+    const id = String(item.quote?.id || '');
+    return id ? paymentProgress[id] : undefined;
+  };
+
+  const loadPaymentProgress = async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) return;
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/progress`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && data.progress) setPaymentProgress(data.progress);
+    } catch (error) {
+      console.warn('[Pipeline] Could not load payment progress:', error);
+    }
+  };
+
+  useEffect(() => { void loadPaymentProgress(); }, []);
   console.log('[Pipeline RENDER] Current items count:', items.length);
   const [isLoading, setIsLoading] = useState(true);
   const [hasTriedAutoGenerate, setHasTriedAutoGenerate] = useState(false);
@@ -1995,6 +2034,60 @@ export default function UnifiedProjectPipeline() {
                         </span>
                         <span className="min-w-0">
                           <span className="block truncate text-sm font-semibold text-white">{item.customerName}</span>
+                          {/*
+                            THE MONEY THAT HAS ACTUALLY ARRIVED.
+
+                            Eric, 2026-11-30: "why dont i see the payment in
+                            the pipline once the payment was accepted it
+                            should post in there".
+
+                            Because nothing on this board asked. The card
+                            carried the budget and the stage and no notion of
+                            whether a penny had come in — so a deposit could
+                            be paid, recorded and receipted while the screen
+                            Eric works from looked exactly as it had the day
+                            before.
+
+                            `paid` here comes from PAYMENT RECORDS, not from
+                            the schedule claiming it: a schedule marked paid
+                            is a claim, and on 2026-11-30 one of them was
+                            wrong in each direction. Where the two disagree
+                            the card says so rather than picking one.
+                          */}
+                          {(() => {
+                            const prog = progressFor(item);
+                            if (!prog || (prog.paidTotal <= 0 && !prog.next)) return null;
+                            return (
+                              <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px]">
+                                {prog.paidTotal > 0 && (
+                                  <span className="font-bold text-emerald-400 tabular-nums">
+                                    ${prog.paidTotal.toLocaleString()} in
+                                  </span>
+                                )}
+                                {prog.remaining > 0 && (
+                                  <span className="text-gray-500 tabular-nums">
+                                    ${prog.remaining.toLocaleString()} left
+                                  </span>
+                                )}
+                                {prog.next && (
+                                  <span className="text-gray-500">
+                                    next: {prog.next.label} ${prog.next.amount.toLocaleString()}
+                                  </span>
+                                )}
+                                {prog.remaining <= 0 && prog.paidTotal > 0 && (
+                                  <span className="font-bold text-emerald-400">paid in full</span>
+                                )}
+                                {prog.discrepancy && (
+                                  <span
+                                    title={prog.discrepancy}
+                                    className="rounded bg-amber-500/20 px-1 font-bold text-amber-300"
+                                  >
+                                    check
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })()}
                           <span className="flex items-center gap-2 truncate text-[11px] text-gray-500">
                             {item.title}
                             {worst && (
@@ -2026,6 +2119,84 @@ export default function UnifiedProjectPipeline() {
                   <h3 className="mt-1 text-lg font-bold leading-tight text-white">{selectedItem.customerName}</h3>
                   <p className="text-sm text-gray-400">{selectedItem.title}</p>
                 </div>
+
+                {/*
+                  PAYMENTS AND WHAT IS STILL TO COME, on the job in hand.
+                  The card shows the headline; this is where Eric answers
+                  "has she paid, and what is next" without opening Stripe.
+                */}
+                {(() => {
+                  const prog = progressFor(selectedItem);
+                  if (!prog || (prog.draws.length === 0 && prog.paidTotal <= 0)) return null;
+                  return (
+                    <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-gray-500">Payments</p>
+                        <p className="text-xs tabular-nums text-gray-400">
+                          <span className="font-bold text-emerald-400">${prog.paidTotal.toLocaleString()}</span>
+                          {' of '}${prog.contractTotal.toLocaleString()}
+                        </p>
+                      </div>
+
+                      {/* A bar on the contract figure, never on the charged
+                          total — the card fee and any tip are not part of
+                          what the job costs. */}
+                      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-all"
+                          style={{ width: `${prog.percentPaid}%` }}
+                        />
+                      </div>
+
+                      {prog.draws.length > 0 && (
+                        <ul className="mt-2 space-y-1">
+                          {prog.draws.map((draw: any) => (
+                            <li key={draw.id} className="flex items-center justify-between gap-3 text-[11px]">
+                              <span className={draw.status === 'paid' ? 'text-gray-500 line-through' : 'text-gray-300'}>
+                                {draw.label}
+                                {draw.trigger && draw.status !== 'paid' && (
+                                  <span className="text-gray-600"> · {draw.trigger}</span>
+                                )}
+                              </span>
+                              <span className="flex shrink-0 items-center gap-2 tabular-nums">
+                                <span className={draw.status === 'paid' ? 'text-gray-500' : 'text-white'}>
+                                  ${draw.amount.toLocaleString()}
+                                </span>
+                                {draw.status === 'paid' ? (
+                                  <span className="text-emerald-400">paid</span>
+                                ) : (
+                                  <span className="text-gray-600">due</span>
+                                )}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {prog.lastPaid && (
+                        <p className="mt-2 text-[10px] text-gray-500">
+                          Last in: ${prog.lastPaid.amount.toLocaleString()} ({prog.lastPaid.label})
+                          {prog.lastPaid.at ? ` on ${new Date(prog.lastPaid.at).toLocaleDateString()}` : ''}
+                        </p>
+                      )}
+
+                      {prog.pendingCount > 0 && (
+                        <p className="mt-1 text-[10px] text-gray-500">
+                          {prog.pendingCount} checkout{prog.pendingCount === 1 ? '' : 's'} opened and not completed.
+                        </p>
+                      )}
+
+                      {/* The two sources disagreeing is a real event — it
+                          happened here when a paid deposit was ignored by the
+                          webhook — so it is stated, not smoothed over. */}
+                      {prog.discrepancy && (
+                        <p className="mt-2 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300">
+                          {prog.discrepancy}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div className={`rounded-lg border px-3 py-2 ${lookFor(selectedItem.stage).chip}`}>
                   <p className="text-[10px] font-bold uppercase tracking-wider opacity-70">Stage</p>
