@@ -33,6 +33,7 @@
 import { useMemo, useState } from 'react';
 import { Percent, LoaderCircle, Check, HardHat } from 'lucide-react';
 import { applyMargins } from '../../../../supabase/functions/server/quoteMargins.ts';
+import { priceLockOf } from '../../../../supabase/functions/server/quotePriceLock.ts';
 import {
   burdenFor, describeBurden, burdenOnSubtotal,
   type BurdenSettings,
@@ -202,7 +203,19 @@ export default function QuoteMarginControl({ quote, onApply, companyBurden, acce
    * stripping the margin.
    */
   const differs = Math.abs(result.totalCost - current) >= 0.01 || burdenText !== storedText;
-  const changed = touched && differs;
+
+  /**
+   * ONCE A DEPOSIT IS TAKEN, THAT IS THE FIGURE.
+   *
+   * Eric, 2026-11-30, exactly that. Michael Saverse's quote had been re-priced
+   * after his $17,000 deposit settled, leaving three totals on one record and a
+   * schedule billing 762.29 more than the job was agreed at.
+   *
+   * The server refuses the write regardless — that is the enforcement. This is
+   * so nobody presses a live button and collects a 409 for it.
+   */
+  const lock = priceLockOf(quote);
+  const changed = touched && differs && !lock.locked;
 
   const apply = async () => {
     setSaving(true);
@@ -365,10 +378,15 @@ export default function QuoteMarginControl({ quote, onApply, companyBurden, acce
       <button
         onClick={apply}
         disabled={saving || !changed}
+        title={lock.locked ? lock.reason : undefined}
         className={`mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg ${button} px-3 py-2 text-xs font-bold text-white transition disabled:opacity-40`}
       >
         {saving
           ? <><LoaderCircle className="h-3.5 w-3.5 animate-spin" /> Saving…</>
+          /* A dead button that does not say why reads as broken. This one
+             says the price is settled, which is the whole reason. */
+          : lock.locked
+            ? <>Price agreed at {money(lock.agreedTotal ?? 0)}</>
           : changed
             ? <>Set the quote to {money(result.totalCost)}</>
             /* NOT "matches" when it does not. The disabled state used to say

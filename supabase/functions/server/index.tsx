@@ -117,6 +117,7 @@ import {
 import {
   revocationPatch, messageFor, CUTOFF_FIELD, type RevocationReason,
 } from "./tokenRevocation.ts";
+import { priceLockOf, pricePatchConflicts } from "./quotePriceLock.ts";
 import { paymentProgress, paymentHasLanded } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
@@ -20011,6 +20012,46 @@ app.put('/make-server-3eae23a6/quotes/:id', async (c) => {
     const existing = await kv.get(`quote:${id}`) as any;
     if (!existing) return c.json({ success: false, error: 'Quote not found.' }, 404);
     const body = stripBase64(await c.req.json().catch(() => ({})));
+
+    /*
+     * ONCE A DEPOSIT IS TAKEN, THAT IS THE FIGURE.
+     *
+     * Eric, 2026-11-30, exactly that. Said after being shown Michael Saverse's
+     * quote carrying three totals at once: `agreedTotal` 51,269.18 stamped when
+     * his $17,000 deposit settled, `totalCost` 53,545.47 because the quote kept
+     * being priced afterwards, and a schedule rebuilt to 52,031.47 — billing
+     * 762.29 more than the job was agreed at.
+     *
+     * The customer-facing documents stayed honest, because `quoteTotal` reads
+     * `agreedTotal` first. What was missing is anything stopping the stored
+     * total being rewritten underneath it, and this is that.
+     *
+     * REFUSED HERE AND NOT ONLY IN THE EDITOR. The margin panel greys its
+     * button, which is the courtesy; this is the enforcement. A rule about
+     * money that lives only in a disabled control is a rule until somebody
+     * opens two tabs.
+     *
+     * ONLY THE PRICE. Everything else still saves — a phase name, a process
+     * step, a visibility toggle, a draw's trigger, the notes. A locked price is
+     * not a frozen document, and treating it as one would make a job
+     * unmanageable the moment a deposit cleared.
+     */
+    const lock = priceLockOf(existing);
+    if (lock.locked) {
+      const conflicts = pricePatchConflicts(existing, body);
+      if (conflicts.length) {
+        return c.json({
+          success: false,
+          code: 'QUOTE_PRICE_LOCKED',
+          error: lock.reason,
+          /* Named, so the caller can say which and a developer reading a log
+             does not have to guess what was rejected. */
+          fields: conflicts,
+          agreedTotal: lock.agreedTotal,
+        }, 409);
+      }
+    }
+
     const updated = { ...existing, ...body, id, updatedAt: new Date().toISOString() };
 
     /*
