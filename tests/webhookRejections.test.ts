@@ -69,7 +69,13 @@ test('nothing secret is written down', () => {
     !/supplied(?!Length)/.test(writer),
     'the supplied path segment reaches the row; only its length and presence may',
   );
-  assert.match(code, /hadTrailingSegment: supplied\.length > 0/, 'presence is what tells a stale URL from a rotated secret');
+  /*
+   * `bareUrl`, not `hadTrailingSegment`, which is what this said first and was
+   * wrong: the last segment of /functions/v1/stripe-webhooks is the function's
+   * own name, so a bare URL reported "true, length 15". Caught by probing the
+   * deployed route and reading the row back, not by reading the diff.
+   */
+  assert.match(code, /bareUrl: supplied === 'stripe-webhooks'/, 'bare-vs-stale is the distinction that picks the fix');
 
   /* The signature header is read for its timestamp only. */
   assert.match(writer, /t=\(/, 'the t= timestamp is the only part of the signature worth keeping');

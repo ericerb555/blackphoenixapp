@@ -1248,7 +1248,20 @@ Deno.serve(async (req) => {
       /* The VALUE is never stored — only whether one was sent at all, which is
          what separates a stale URL from a rotated secret. */
       await recordWebhookRejection(req, raw, 'path', {
-        hadTrailingSegment: supplied.length > 0,
+        /*
+         * `bareUrl` is the field that answers it, and the first version of this
+         * got it wrong: it recorded `hadTrailingSegment`, which is TRUE for a
+         * bare URL too, because the last segment of
+         * /functions/v1/stripe-webhooks is the function's own name. Proved by
+         * probing the deployed route and reading the row back — it said
+         * "true, length 15", and 15 is "stripe-webhooks".
+         *
+         * So: bare means the endpoint in Stripe was never updated after the
+         * path secret was set, and not-bare means it carries a segment that is
+         * no longer the right one. Two different fixes, and this is the line
+         * that tells them apart. The value itself is still never stored.
+         */
+        bareUrl: supplied === 'stripe-webhooks',
         suppliedLength: supplied.length,
       });
       return new Response('Not found', { status: 404 });
