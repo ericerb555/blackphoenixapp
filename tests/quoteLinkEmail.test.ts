@@ -297,3 +297,70 @@ test('THE TOP ROW HAS ONE SHAPE AND ONE EMPHASIS', () => {
   assert.match(row, /from-red-600/, 'delete stays red');
   assert.match(row, /'border-red-500 from-red-600 to-red-600 text-white'/, 'and goes solid when armed');
 });
+
+test('AND THE BUTTONS INSIDE THE SCREEN, NOT JUST THE SEVEN AT THE TOP', () => {
+  /*
+   * Eric, 2026-11-30: *"WHY DIDNT the buttons in the editor change in the
+   * editor like i asked to look like the button in the unified dash"*.
+   *
+   * Because the pass above this one changed the TOP ROW and nothing else,
+   * while the ask was "the buttons in the editor". Nineteen more sat in the
+   * body of the screen, in six accents — blue, cyan, green, orange, purple,
+   * red, yellow — each with a `hover:shadow` glow that nothing else in this
+   * application uses, and in two different strengths because nobody chose
+   * either on purpose. The row at the top became a half-size StatCard and the
+   * rest of the screen stayed a different application, which is exactly how it
+   * still looked unchanged to the person who asked.
+   */
+  const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  /* Comments stripped: the note on the constants quotes the glow it removed,
+     and a search of the raw file would find its own explanation. */
+  const code = editor.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
+
+  /*
+   * TWO GLOWS SURVIVE, AND THEY ARE NOT BUTTONS IN THIS SENSE.
+   *
+   * The contract-type cards — Standard against Blockchain — are a choice
+   * between two things, where the colour is which option this is rather than
+   * decoration on an action. `border-2` is what separates them from the row of
+   * actions, and a later pass that flattens them into one look would make the
+   * selected one unreadable.
+   */
+  const glowing = code.match(/className="[^"]*hover:shadow-\[0_0_[^"]*"/g) || [];
+  assert.equal(glowing.length, 2, 'an action button is glowing again');
+  assert.ok(
+    glowing.every((c) => c.includes('border-2')),
+    'the only glows left should be the two contract-type choice cards',
+  );
+
+  /* ONE DEFINITION, derived from the row above rather than invented beside it. */
+  assert.ok(
+    code.includes(
+      "const ACTION_CARD = 'inline-flex items-center gap-2 rounded-lg border"
+      + " bg-gradient-to-br px-3 py-1.5 text-sm font-bold transition"
+      + " hover:brightness-125 disabled:opacity-50';",
+    ),
+    'the body buttons no longer share one shape with each other or with the toolbar',
+  );
+  assert.ok(
+    code.includes(
+      "const ACTION_CARD_LG = 'inline-flex items-center justify-center gap-2 rounded-lg"
+      + " border bg-gradient-to-br px-4 py-2 text-sm font-bold transition"
+      + " hover:brightness-125 disabled:opacity-50';",
+    ),
+    'Save, Send and Re-price keep their size, and it is still the same look',
+  );
+
+  /* And the accents that survive are the ones that say something. */
+  assert.match(code, /const ACTION_GO = [^;]*green-500\/30/, 'green no longer means money or forward');
+  assert.match(code, /const ACTION_DANGER = [^;]*red-500\/30/, 'red no longer means destructive');
+  assert.match(code, /const ACTION_PRIMARY = [^;]*orange-500\/30/, "the app's own accent is no longer the emphasis");
+
+  /*
+   * Every converted button, so a twentieth written the old way shows up here
+   * rather than on the screen.
+   */
+  const uses = (code.match(/ACTION_(QUIET|QUIET_LG|GO|GO_LG|DANGER|ICON_DANGER|PRIMARY)\}/g) || []).length;
+  assert.equal(uses, 19, 'nineteen body buttons were converted; this count moved');
+});
