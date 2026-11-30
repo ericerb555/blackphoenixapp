@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   recallVerdict, recalledDraw, voidedInvoice, withDrawRecalled, drawById,
-  invoiceHasMoney,
+  invoiceHasMoney, withDrawsFreedForInvoice,
 } from '../supabase/functions/server/drawRecall.ts';
 
 const STAMP = { at: '2026-11-30T02:00:00.000Z', by: 'ericerb555@proton.me' };
@@ -182,4 +182,56 @@ test('drawById finds a row and refuses to guess', () => {
   assert.equal(drawById(schedule, 'd9'), null);
   assert.equal(drawById(schedule, ''), null);
   assert.equal(drawById(null, 'd1'), null);
+});
+
+/* ── deleting an invoice must free its draw ──────────────────────────────── */
+
+test('DELETING AN INVOICE FREES THE DRAW THAT POINTED AT IT', () => {
+  /*
+   * The prevention, not the cure. This is how Michael's row broke: the invoice
+   * was deleted and `DELETE /invoices/:id` removed the record and nothing
+   * else, so the schedule kept a frozen row pointing at a document that no
+   * longer existed — and a frozen row renders no inputs.
+   */
+  const schedule = [
+    { id: 'd4', status: 'pending', amount: 6069.87 },
+    { id: 'd5', status: 'invoiced', amount: 475.6, invoiceId: 'inv-gone' },
+  ];
+  const out = withDrawsFreedForInvoice(schedule, 'inv-gone', STAMP);
+  assert.ok(out);
+  assert.deepEqual(out!.freed, ['d5']);
+  assert.equal(out!.schedule[1].status, 'pending');
+  assert.equal(out!.schedule[1].recalledInvoiceId, 'inv-gone');
+  assert.equal(out!.schedule[1].amount, 475.6, 'the figure survives');
+  assert.equal(out!.schedule[0].amount, 6069.87, 'and the other rows are untouched');
+});
+
+test('A PAID DRAW KEEPS ITS STATUS even when the invoice is deleted', () => {
+  // The money is real whatever happens to the document. Marking it pending
+  // would put it back on the list of things to bill.
+  const schedule = [{ id: 'd1', status: 'paid', amount: 17000, invoiceId: 'inv-gone' }];
+  assert.equal(withDrawsFreedForInvoice(schedule, 'inv-gone', STAMP), null);
+  assert.equal(schedule[0].status, 'paid');
+});
+
+test('draws pointing at a different invoice are left alone', () => {
+  const schedule = [{ id: 'd5', status: 'invoiced', invoiceId: 'inv-other' }];
+  assert.equal(withDrawsFreedForInvoice(schedule, 'inv-gone', STAMP), null);
+});
+
+test('null when there is nothing to free, so the delete need not rewrite', () => {
+  assert.equal(withDrawsFreedForInvoice([], 'inv-1', STAMP), null);
+  assert.equal(withDrawsFreedForInvoice(null, 'inv-1', STAMP), null);
+  assert.equal(withDrawsFreedForInvoice([{ id: 'd1' }], '', STAMP), null);
+});
+
+test('two rows on one invoice are both freed, not just the first', () => {
+  // Should not happen; if it has, leaving one frozen against a deleted
+  // document is exactly the state being repaired.
+  const schedule = [
+    { id: 'd2', status: 'invoiced', invoiceId: 'dup' },
+    { id: 'd3', status: 'invoiced', invoiceId: 'dup' },
+  ];
+  const out = withDrawsFreedForInvoice(schedule, 'dup', STAMP);
+  assert.deepEqual(out!.freed, ['d2', 'd3']);
 });

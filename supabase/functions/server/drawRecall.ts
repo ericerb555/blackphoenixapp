@@ -222,6 +222,47 @@ export function withDrawRecalled(
   return { schedule: next, draw: freed, verdictNote: '' };
 }
 
+/**
+ * Every draw pointing at one invoice, freed — for when that invoice is DELETED.
+ *
+ * THIS IS HOW MICHAEL'S ROW BROKE, and the recall above is the cure rather
+ * than the prevention. `DELETE /invoices/:id` removed the record and nothing
+ * else: the schedule row kept `status: "invoiced"` and an `invoiceId` pointing
+ * at a document that no longer existed, and the editor renders no inputs for a
+ * non-pending draw. So deleting an invoice from the Invoice Manager silently
+ * froze the payment schedule of the quote it was raised from.
+ *
+ * Separate from `withDrawRecalled` because the verdict does not apply: the
+ * invoice is going away whatever its state, so there is nothing to void and
+ * nothing to refuse on its behalf. The caller refuses the DELETE itself when
+ * money has arrived.
+ *
+ * Frees ALL matching rows rather than the first. One invoice should only ever
+ * belong to one draw, and if two point at it the honest repair is to free both
+ * — leaving one frozen against a deleted document is the bug being fixed.
+ */
+export function withDrawsFreedForInvoice(
+  schedule: any,
+  invoiceId: string,
+  stamp: RecallStamp,
+): { schedule: any[]; freed: string[] } | null {
+  const rows = Array.isArray(schedule) ? schedule : [];
+  const wanted = String(invoiceId || '').trim();
+  if (!wanted || !rows.length) return null;
+
+  const freed: string[] = [];
+  const next = rows.map((row: any) => {
+    if (String(row?.invoiceId || '').trim() !== wanted) return row;
+    /* A paid draw keeps its status. The money is real even if the document is
+       being removed, and marking it pending would invite billing it twice. */
+    if (String(row?.status || '').trim().toLowerCase() === 'paid') return row;
+    freed.push(String(row?.id || ''));
+    return recalledDraw(row, stamp);
+  });
+
+  return freed.length ? { schedule: next, freed } : null;
+}
+
 /** The draw on a schedule, by id. */
 export function drawById(schedule: any, drawId: string): any {
   const rows = Array.isArray(schedule) ? schedule : [];

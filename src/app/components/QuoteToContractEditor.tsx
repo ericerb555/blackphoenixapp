@@ -2199,9 +2199,28 @@ export function QuoteToContractEditor({
        * a job can only be billed for a phase once. The invoice id is kept so
        * there is a trail back from the schedule to the document.
        */
+      /*
+       * NO ID, NO MARK.
+       *
+       * This took `body?.invoice?.id || body?.id` and froze the row whatever
+       * came back, so a response without a record still locked the draw — and
+       * a locked draw renders no inputs, which locks the whole schedule
+       * because the balancing payment cannot be recomputed around it. Leaving
+       * the row pending after a raise that did not land is the recoverable
+       * failure: the button is still there and can be pressed again.
+       */
+      const newInvoiceId = String(body?.invoice?.id || body?.id || '').trim();
+      if (!newInvoiceId) {
+        toast.error(
+          `${draw.label} was not invoiced — the server did not return an invoice. `
+          + 'The payment is unchanged; try again.',
+        );
+        return;
+      }
+
       const draws = paymentSchedule.map((d) =>
         d.id === draw.id
-          ? { ...d, status: 'invoiced' as const, invoiceId: body?.invoice?.id || body?.id }
+          ? { ...d, status: 'invoiced' as const, invoiceId: newInvoiceId }
           : d,
       );
       const updated = { ...(editedQuote || currentQuote), paymentSchedule: draws } as any;

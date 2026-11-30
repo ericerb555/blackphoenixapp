@@ -112,6 +112,7 @@ import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, 
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
 import {
   recallVerdict, voidedInvoice, withDrawRecalled, drawById,
+  withDrawsFreedForInvoice, invoiceHasMoney,
 } from "./drawRecall.ts";
 import { paymentProgress } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
@@ -14672,9 +14673,96 @@ app.put('/make-server-3eae23a6/invoices/:id', async (c) => {
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to update invoice.' }, 500); }
 });
 
+/**
+ * DELETE /invoices/:id — and the schedule row it was raised from.
+ *
+ * THIS IS THE BUG THAT FROZE MICHAEL'S PAYMENT SCHEDULE.
+ *
+ * This handler used to be one line: check admin, check it exists, `kv.del`.
+ * What it did not do was tell the quote. A draw raised into an invoice carries
+ * `status: "invoiced"` and that invoice's id, and the editor renders amount and
+ * percent inputs ONLY for a `pending` draw — so deleting an invoice from the
+ * Invoice Manager left a schedule row frozen against a document that no longer
+ * existed, with no way back from any screen.
+ *
+ * That is exactly the state found in production on Michael Saverse's quote:
+ * draw 5 `invoiced` against `invoice:9013a561-…`, an id that appears nowhere in
+ * the store. The recall route added alongside this is the cure; freeing the row
+ * here is the prevention.
+ *
+ * AND IT NO LONGER DELETES MONEY. Anything paid is refused: an invoice with a
+ * payment against it is the document explaining why that money arrived, and
+ * `PUT /invoices/:id` already refuses to so much as mark one paid by hand. A
+ * route that would not let you WRITE "paid" but would let you delete a paid
+ * invoice outright is not a boundary, it is a gap.
+ *
+ * Both copies of the quote, for the reason the recall route gives: the editor
+ * reads `pipeline_<wr>.quote` and `PUT /quotes/:id` writes `quote:<id>`.
+ */
 app.delete('/make-server-3eae23a6/invoices/:id', async (c) => {
-  try { const { admin } = await financialActor(c); if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403); const existing = await kv.get(`invoice:${c.req.param('id')}`); if (!existing) return c.json({ success: false, error: 'Invoice not found.' }, 404); await kv.del(`invoice:${c.req.param('id')}`); return c.json({ success: true }); }
-  catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to delete invoice.' }, 500); }
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const id = String(c.req.param('id') || '');
+    const existing = await kv.get(`invoice:${id}`) as any;
+    if (!existing) return c.json({ success: false, error: 'Invoice not found.' }, 404);
+
+    if (invoiceHasMoney(existing)) {
+      return c.json({
+        success: false,
+        error: 'That invoice has money against it. Refund the payment first — deleting it would '
+          + 'leave the payment with nothing explaining what it was for.',
+      }, 409);
+    }
+
+    const stamp = { at: new Date().toISOString(), by: String(user?.email || '').toLowerCase() };
+
+    /*
+     * Freed BEFORE the invoice goes, so a failure here leaves a frozen row
+     * pointing at an invoice that still exists — recoverable, and visible.
+     * Freeing first and failing to delete would leave an editable row beside a
+     * live invoice, which is the state that bills a phase twice.
+     */
+    const freedFrom: string[] = [];
+    const quoteId = String(existing.quoteId || existing.quote_id || '').trim();
+    if (quoteId) {
+      const quote = await kv.get(`quote:${quoteId}`).catch(() => null) as any;
+      if (quote) {
+        const out = withDrawsFreedForInvoice(quote.paymentSchedule, id, stamp);
+        if (out) {
+          await kv.set(`quote:${quoteId}`, {
+            ...quote, paymentSchedule: out.schedule, updatedAt: stamp.at,
+          });
+          freedFrom.push(...out.freed);
+        }
+      }
+
+      const wrId = String(quote?.workRequestId || quote?.work_request_id || '').trim();
+      if (wrId) {
+        const item = await kv.get(`pipeline_${wrId}`).catch(() => null) as any;
+        if (item?.quote) {
+          const out = withDrawsFreedForInvoice(item.quote.paymentSchedule, id, stamp);
+          if (out) {
+            await kv.set(`pipeline_${wrId}`, {
+              ...item,
+              quote: { ...item.quote, paymentSchedule: out.schedule, updatedAt: stamp.at },
+              updatedAt: stamp.at,
+            });
+          }
+        }
+      }
+    }
+
+    await kv.del(`invoice:${id}`);
+    console.log(
+      `[invoices] ${stamp.by} deleted ${existing.invoice_number || id}`
+      + (freedFrom.length ? `; freed draw(s) ${freedFrom.join(', ')} on quote ${quoteId}` : ''),
+    );
+    return c.json({ success: true, freedDraws: freedFrom });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to delete invoice.' }, 500);
+  }
 });
 
 /**
