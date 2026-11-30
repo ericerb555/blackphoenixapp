@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   FileText, Search, Filter, Download, Plus, Grid, List,
   DollarSign, Clock, CheckCircle, XCircle, AlertCircle,
@@ -57,6 +57,7 @@ export default function InvoicesNew() {
     const fromUrl = new URLSearchParams(window.location.search).get('project');
     if (fromUrl) setProjectFilter(fromUrl);
   }, []);
+
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [activeTab, setActiveTab] = useState<TabType>('all');
   const [showFilters, setShowFilters] = useState(false);
@@ -84,6 +85,50 @@ export default function InvoicesNew() {
   const [payReceivedAt, setPayReceivedAt] = useState('');
   const [payNote, setPayNote] = useState('');
   const [paySaving, setPaySaving] = useState(false);
+
+  /**
+   * ONE INVOICE, OPENED BY ID.
+   *
+   * Eric, 2026-11-30: "yes add the deep link to open that invoice".
+   *
+   * `?project=` narrows the list to a job, which is better than landing on
+   * every invoice ever raised — but a draw in the quote editor knows exactly
+   * which invoice it raised, and making somebody pick it out of a filtered
+   * list is still making them pick.
+   *
+   * `?invoice=<id>` opens that one's preview. It waits for the list to load
+   * rather than firing once on mount: the invoices arrive asynchronously, and
+   * a lookup that ran before they did would find nothing and silently do
+   * nothing — which is indistinguishable from a broken link.
+   *
+   * It runs ONCE per id. Without that guard, closing the preview would
+   * re-open it on the next render, and the only way out of the screen would
+   * be the back button.
+   */
+  const deepLinkedInvoice = useState(
+    () => new URLSearchParams(window.location.search).get('invoice') || '',
+  )[0];
+  const openedDeepLink = useRef(false);
+
+  useEffect(() => {
+    if (!deepLinkedInvoice || openedDeepLink.current || !invoices.length) return;
+    const match = invoices.find((inv: any) => (
+      String(inv?.id || '') === deepLinkedInvoice
+      || String(inv?.invoice_number || '') === deepLinkedInvoice
+    ));
+    openedDeepLink.current = true;
+    if (match) {
+      setInvoiceToPreview(match);
+      setShowPreviewModal(true);
+      return;
+    }
+    /*
+     * Said out loud rather than failing quietly. An invoice can be deleted, or
+     * belong to a company this account cannot see, and "nothing happened" is
+     * the one response that leaves somebody clicking the link again.
+     */
+    toast.error('That invoice could not be found. It may have been deleted.');
+  }, [deepLinkedInvoice, invoices]);
   const [stats, setStats] = useState({
     total: 0,
     draft: 0,

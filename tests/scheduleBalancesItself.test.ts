@@ -114,7 +114,10 @@ test('EVERY PATH THAT STORES A SCHEDULE GOES THROUGH IT', () => {
   // all of them call commitSchedule, so balancing there covers the lot.
   const commit = editor.slice(editor.indexOf('const commitSchedule = async'));
   const body = commit.slice(0, commit.indexOf('\n  };'));
-  assert.match(body, /withBalancedFinal\(draws, contractTotal\)/);
+  /* `scheduleBase`, not `contractTotal`, since 2026-11-30: the draws must
+     apportion what the customer actually owes, which is the quote total less
+     any discount. See discountReachesTheSchedule.test.ts. */
+  assert.match(body, /withBalancedFinal\(draws, scheduleBase\)/);
   assert.ok(
     body.indexOf('withBalancedFinal') < body.indexOf('persistQuotePatch'),
     'it must balance before it saves, not after',
@@ -136,7 +139,7 @@ test('a schedule stored short before today is fixed when the quote is opened', (
   assert.match(editor, /const autoBalanced = useRef<string \| null>\(null\)/);
   assert.match(editor, /if \(balanced\.moved === 0\) \{ autoBalanced\.current = mark; return; \}/,
     'a schedule that already adds up must not be rewritten');
-  assert.match(editor, /const mark = `\$\{quoteId\}:\$\{contractTotal\}`/,
+  assert.match(editor, /const mark = `\$\{quoteId\}:\$\{scheduleBase\}`/,
     'at most once per quote and total, or a save that re-renders saves again');
   assert.match(editor, /if \(editMode \|\| !quoteId/, 'edit mode belongs to the quote’s own Save');
 });

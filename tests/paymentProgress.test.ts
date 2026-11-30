@@ -267,3 +267,73 @@ test('the shared panel takes the account from the session, not from a prop', () 
   // could not find out" are different sentences.
   assert.match(panel, /if \(!projects\.length && !receipts\.length\) return null;/);
 });
+
+/* ── both copies of the quote, and the ask ──────────────────────────────── */
+
+test('A SETTLED PAYMENT UPDATES BOTH COPIES OF THE QUOTE', () => {
+  /*
+   * Eric, 2026-11-30: "i just opened the quote editor and the last payment is
+   * not shown in the payment schedule as paid".
+   *
+   * Because there are two copies of every quote and the payment routes wrote
+   * one. The editor and the PDF read `pipeline_<wr>.quote`; the payment
+   * routes read and wrote `quote:<id>`. So a paid deposit was recorded,
+   * receipted, marked on the schedule and shown on the pipeline card — and
+   * the editor, which is the desk Eric works from, still said the money was
+   * owed. Every quote, not just the demo.
+   */
+  const settle = server.slice(server.indexOf('async function settleQuotePayment('));
+  const body = settle.slice(0, settle.indexOf('\n  return out;\n}'));
+  assert.match(body, /kv\.set\(`quote:\$\{quote\.id\}`/, 'the canonical copy');
+  assert.match(body, /kv\.getByPrefix\('pipeline_'\)/, 'and the pipeline copy');
+  assert.match(body, /String\(row\?\.quote\?\.id \|\| ''\) !== String\(quote\.id\)/, 'matched by quote id');
+
+  // Only the fields this function decided — the two copies differ elsewhere
+  // on purpose, and overwriting wholesale would discard the editor's work.
+  const pipeBlock = body.slice(body.indexOf("kv.getByPrefix('pipeline_')"));
+  assert.match(pipeBlock, /paymentSchedule: paidSchedule/);
+  assert.ok(!/quote: \{ \.\.\.quote \}/.test(pipeBlock), 'never the whole quote');
+
+  // And its failure cannot fail the settlement — the money is on quote:<id>.
+  assert.match(pipeBlock, /catch \(err: any\)/);
+});
+
+test('THERE IS NOW A STEP TO ASK FOR THE NEXT PAYMENT', () => {
+  /*
+   * "how can i request the final payment there must be step to trigger the
+   * next payments". The quote link was issued once and carried the deposit;
+   * every later draw sat on the schedule with nothing able to ask for it.
+   */
+  const route = server.slice(server.indexOf("quotes/:id/request-payment'"));
+  const block = route.slice(0, route.indexOf('\napp.post('));
+
+  assert.match(block, /if \(!user\?\.email \|\| !admin\)/, 'staff only');
+  // Priced and validated by the same module the customer's checkout uses, so
+  // the figure asked for is the figure that will be charged.
+  assert.match(block, /quoteDrawPrice\(quote, wanted \|\| null\)/);
+  assert.match(block, /draw\.error \|\| draw\.amount <= 0/, 'an already-paid draw is refused');
+  // Both channels, reported separately.
+  assert.match(block, /buildPaymentRequestEmail\(/);
+  assert.match(block, /buildPaymentRequestSms\(/);
+  assert.match(block, /emailed, texted, requestedAt: nowIso/);
+  // The ask is recorded on the draw, in BOTH copies — an ask only one copy
+  // knows about is how somebody asks the same customer twice.
+  assert.match(block, /requestedAt: nowIso, requestedBy: String\(user\.email \|\| ''\)/);
+  assert.match(block, /kv\.getByPrefix\('pipeline_'\)/);
+});
+
+test('the request names the draw rather than re-sending the quote', () => {
+  // A customer who has already agreed and already paid something is being
+  // asked for a specific named amount. Sending the quote email again to ask
+  // for a final payment reads as a company that has lost track of its job.
+  const mod = readFileSync('supabase/functions/server/quoteLinkEmail.ts', 'utf8')
+    .split('\r\n').join('\n');
+  const fn = mod.slice(mod.indexOf('export function buildPaymentRequestEmail('));
+  const body = fn.slice(0, fn.indexOf('\n/** The same request, as a text.'));
+  assert.match(body, /Payment request/, 'it says what it is');
+  assert.match(body, /settles the contract in full/, 'and can say so truthfully');
+  assert.match(body, /remainingAfter/, 'because it knows what is left');
+  // The surcharge is disclosed where they decide, with the free alternative.
+  assert.match(body, /Card processing fee/);
+  assert.match(body, /Cash or check carries no fee/);
+});

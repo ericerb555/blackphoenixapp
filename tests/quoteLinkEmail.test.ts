@@ -233,3 +233,67 @@ test('THE ROUTE TEXTS THROUGH THE CONSENT DOOR, never around it', () => {
   assert.match(block, /texted = \{ sent: false, to: smsTo, error:/);
   assert.match(block, /expiresInDays: QUOTE_LINK_DAYS, emailed, texted/);
 });
+
+/* ── the toolbar at the top of the editor ───────────────────────────────── */
+
+test('THE TOP ROW HAS ONE SHAPE AND ONE EMPHASIS', () => {
+  /*
+   * Eric, 2026-11-30: "can you fix the buttons in the top of the quote editor
+   * as well the are all mis matched".
+   *
+   * Seven controls, each written at a different moment, each picking its own
+   * look: orange filled, orange outline, purple outline, blue outline, grey
+   * outline, red outline. Five accent colours for one row of actions — so
+   * none of them read as emphasis, and the one button that genuinely matters
+   * could not stand out by being coloured because everything already was.
+   * Only one carried `min-h-11`, so it also stood taller than its neighbours,
+   * which is the part the eye catches first.
+   */
+  const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8')
+    .split('\r\n').join('\n');
+
+  /*
+   * Eric, 2026-11-30: "can we make them look like the buttons on the
+   * unified dash revenue owed to you overdue active job but make them half
+   * the size". So the row borrows `StatCard` from CommandCenterHome — a
+   * bordered, gradient-tinted tile with a small uppercase label — at half
+   * its height. 44px is also the minimum tap target this row needs on a
+   * phone, so the two constraints agree rather than compete.
+   */
+  /* A plain string, not a regex: the class list contains `text-[11px]`, and
+     `[11px]` in a regex is a character class — the first version of this line
+     matched nothing and said so for the wrong reason. */
+  assert.ok(
+    editor.includes(
+      "const TOOLBAR_CARD = 'inline-flex min-h-11 items-center gap-2 rounded-xl border"
+      + " bg-gradient-to-br px-3 py-2 text-[11px] font-bold uppercase tracking-wide"
+      + " transition hover:brightness-125 disabled:opacity-50';",
+    ),
+    'the row shares one card shape, half the height of a StatCard',
+  );
+
+  // EXACTLY ONE filled button in the row: the one that asks for money.
+  const primaryUses = (editor.match(/className=\{TOOLBAR_PRIMARY\}/g) || []).length;
+  assert.equal(primaryUses, 1, 'only one action in this row is emphasised');
+
+  // And the colours that meant nothing are gone from it.
+  /* The row runs from the first toolbar button to the tab strip beneath it.
+     Bounded by the shared class rather than by a label — the labels carry
+     emoji and non-breaking characters, and `indexOf` on one of those returned
+     -1, which silently made this window the whole file. */
+  const row = editor.slice(
+    editor.indexOf('className={showWorkRequestDrawer ? TOOLBAR_QUIET_ON : TOOLBAR_QUIET}'),
+    editor.indexOf('Main Tabs'),
+  );
+  assert.ok(row.length > 2000, 'the toolbar was located');
+  assert.ok(!/purple-500\/40|purple-600\/10/.test(row), 'no purple for the estimator');
+  assert.ok(!/blue-500\/40|blue-600\/10/.test(row), 'no blue for the customer view');
+
+  // Red survives, because it is the only destructive control here.
+  /* Red survives on the delete, now as a gradient tint like the rest of the
+     row rather than a flat fill — and its armed step still goes solid, because
+     a tile that looked like its neighbours at the last step would be the
+     wrong kind of calm. */
+  assert.match(row, /from-red-600/, 'delete stays red');
+  assert.match(row, /'border-red-500 from-red-600 to-red-600 text-white'/, 'and goes solid when armed');
+});

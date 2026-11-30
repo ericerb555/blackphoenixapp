@@ -105,7 +105,7 @@ import { normalisePhone } from "./staffSms.ts";
 import { signMediaValues } from "./mediaSigning.ts";
 import { invoiceAfterRefund, planRefund, refundableOf } from "./refundMath.ts";
 import { quoteDepositPrice } from "./quoteDepositPrice.ts";
-import { buildQuoteLinkEmail, buildQuoteLinkSms } from "./quoteLinkEmail.ts";
+import { buildQuoteLinkEmail, buildQuoteLinkSms, buildPaymentRequestEmail, buildPaymentRequestSms } from "./quoteLinkEmail.ts";
 import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentReceiptEmail.ts";
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
@@ -7077,6 +7077,173 @@ app.get('/make-server-3eae23a6/quotes/list', async (c) => {
  */
 
 // Generate a shareable signing link for a quote (public token → quote id).
+/**
+ * POST /quotes/:id/request-payment — ask for one scheduled draw.
+ *
+ * Eric, 2026-11-30: "how can i request the final payment there must be step
+ * to trigger the next payments and we need to know everywhere that a payment
+ * was made".
+ *
+ * THERE WAS NO SUCH STEP. The quote link was issued once, when the quote went
+ * out, and it carried the deposit. Every later draw sat on the schedule with
+ * nothing able to ask for it — so a progress payment halfway through a job,
+ * and the final payment on a finished one, had to be chased by phone or
+ * turned into an invoice, which is a different document with a different
+ * number for money the contract already describes.
+ *
+ * THE DRAW IS NAMED BY THE SERVER unless the caller names one, and either way
+ * it is checked against the stored schedule by `quoteDrawPrice`. An
+ * already-paid draw is refused rather than requested again — asking a
+ * customer for money they have paid is the single worst message this system
+ * can send.
+ *
+ * THE LINK IS NEW EACH TIME, and that is deliberate. A share token is stored
+ * only as a hash, so the one in their original email cannot be recovered to
+ * re-send; issuing a fresh one is the only honest option, and the old one
+ * keeps working until it expires or is revoked.
+ *
+ * BOTH CHANNELS, REPORTED SEPARATELY. Email carries the breakdown, the text
+ * carries the figure and the link. "Sent" when only one went is how somebody
+ * waits on a message that never arrived.
+ *
+ * IT RECORDS THAT THE ASK HAPPENED, on the draw itself — `requestedAt` and
+ * `requestedBy`. That is the other half of what Eric asked for: knowing
+ * everywhere that a payment was made means also knowing when it was asked
+ * for, so nobody asks twice and anybody can see why a customer is waiting.
+ */
+app.post('/make-server-3eae23a6/quotes/:id/request-payment', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email || !admin) {
+      return c.json({ success: false, error: 'Administrator access is required to request a payment.' }, 403);
+    }
+    const quoteId = c.req.param('id');
+    const quote = await kv.get(`quote:${quoteId}`) as any;
+    if (!quote) return c.json({ success: false, error: 'Quote not found.' }, 404);
+
+    const body = await c.req.json().catch(() => ({} as any));
+    const wanted = String(body?.drawId || '').trim();
+
+    /* Priced and validated from the stored schedule — the same module the
+       customer's own checkout uses, so the figure asked for is the figure
+       that will be charged. */
+    const draw = quoteDrawPrice(quote, wanted || null);
+    if (draw.error || draw.amount <= 0) {
+      return c.json({ success: false, error: draw.error || 'That payment has nothing to charge.' }, 400);
+    }
+
+    /* What is left afterwards, so the email can say "this settles it" only
+       when that is true. */
+    const schedule = Array.isArray(quote.paymentSchedule) ? quote.paymentSchedule : [];
+    const remainingAfter = Math.round(
+      schedule
+        .filter((d: any) => String(d?.id || '') !== draw.drawId && String(d?.status || 'pending') !== 'paid')
+        .reduce((sum: number, d: any) => sum + (Number(d?.amount) || 0), 0) * 100,
+    ) / 100;
+
+    const nowIso = new Date().toISOString();
+    const { token, hash } = await mintShareToken();
+    await kv.set(`quote_token:${hash}`, shareTokenRecord(quoteId, nowIso, String(user.email || '')));
+    const link = `${APP_URL}/customer-quote-approval?token=${token}`;
+
+    const company = stripeAccountBrand('services');
+    const cardFee = cardFeeOn(draw.amount);
+
+    const sendTo = String(body?.email || quote.clientEmail || quote.customerEmail || '').trim().toLowerCase();
+    let emailed: { sent: boolean; to?: string; error?: string } = { sent: false };
+    if (!sendTo.includes('@')) {
+      emailed = { sent: false, error: 'This quote has no customer email on it.' };
+    } else {
+      try {
+        const mail = buildPaymentRequestEmail({
+          companyName: company,
+          customerName: quote.clientName || quote.customerName || '',
+          quoteNumber: quote.quoteNumber || quote.number || '',
+          projectTitle: quote.projectTitle || quote.title || '',
+          drawLabel: draw.label,
+          drawAmount: draw.amount,
+          cardFee,
+          cardFeeLabel: CARD_FEE_LABEL_SHORT,
+          remainingAfter,
+          link,
+          expiresInDays: QUOTE_LINK_DAYS,
+          replyTo: Deno.env.get('REPLY_TO_EMAIL') || undefined,
+        });
+        const result = await sendCompanyEmail({
+          to: sendTo, subject: mail.subject, html: mail.html,
+          templateKey: 'payment-request', sentBy: String(user.email || ''),
+        });
+        emailed = result.ok
+          ? { sent: true, to: sendTo }
+          : { sent: false, to: sendTo, error: result.error || 'The mail provider refused it.' };
+      } catch (err: any) {
+        emailed = { sent: false, to: sendTo, error: String(err?.message || err).slice(0, 200) };
+      }
+    }
+
+    const smsTo = String(body?.phone || quote.clientPhone || quote.customerPhone || '').trim();
+    let texted: { sent: boolean; to?: string; error?: string } = { sent: false };
+    if (smsTo.replace(/\D/g, '').length < 10) {
+      texted = { sent: false, error: 'This quote has no mobile number on it.' };
+    } else {
+      try {
+        const sms = buildPaymentRequestSms({
+          companyName: company,
+          drawLabel: draw.label,
+          drawAmount: draw.amount,
+          quoteNumber: quote.quoteNumber || quote.number || '',
+          link,
+        });
+        const result = await sendTextMessage(toE164(smsTo), sms, 'transactional');
+        texted = result.ok
+          ? { sent: true, to: smsTo }
+          : { sent: false, to: smsTo, error: result.error || 'The carrier refused it.' };
+      } catch (err: any) {
+        texted = { sent: false, to: smsTo, error: String(err?.message || err).slice(0, 200) };
+      }
+    }
+
+    /* Recorded on the draw in BOTH copies of the quote — the editor reads the
+       pipeline's copy, and an ask that only one of them knows about is how
+       somebody asks twice. */
+    const markedSchedule = schedule.map((d: any) => (
+      String(d?.id || '') === draw.drawId
+        ? { ...d, requestedAt: nowIso, requestedBy: String(user.email || '') }
+        : d
+    ));
+    await kv.set(`quote:${quoteId}`, { ...quote, paymentSchedule: markedSchedule, updatedAt: nowIso });
+    try {
+      const rows = (await kv.getByPrefix('pipeline_')) as any[] || [];
+      for (const row of rows) {
+        if (!row?.id || String(row?.quote?.id || '') !== String(quoteId)) continue;
+        await kv.set(`pipeline_${row.id}`, {
+          ...row,
+          quote: { ...row.quote, paymentSchedule: markedSchedule },
+          lastModified: nowIso, updatedAt: nowIso,
+        });
+      }
+    } catch (err: any) {
+      console.error('[RequestPayment] pipeline copy not updated:', err?.message || err);
+    }
+
+    console.log(
+      `[RequestPayment] ${quoteId} ${draw.drawId} ($${draw.amount.toFixed(2)})`
+      + ` → ${emailed.sent ? `emailed ${emailed.to}` : `not emailed (${emailed.error})`}`
+      + ` · ${texted.sent ? `texted ${texted.to}` : `not texted (${texted.error})`}`,
+    );
+
+    return c.json({
+      success: true,
+      drawId: draw.drawId, drawLabel: draw.label, amount: draw.amount,
+      cardFee, chargedTotal: Math.round((draw.amount + cardFee) * 100) / 100,
+      remainingAfter, link, expiresInDays: QUOTE_LINK_DAYS,
+      emailed, texted, requestedAt: nowIso,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to request that payment.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/quotes/generate-link', async (c) => {
   try {
     /**
@@ -16134,6 +16301,53 @@ async function settleQuotePayment(payment: any): Promise<{ accepted: boolean; dr
     });
     out.accepted = !!stamp;
     out.drawPaid = paidSchedule ? String(payment.drawId) : null;
+
+    /**
+     * AND THE PIPELINE'S OWN COPY OF THE QUOTE.
+     *
+     * Eric, 2026-11-30: "i just opened the quote editor and the last payment
+     * is not shown in the payment schedule as paid".
+     *
+     * Because there are TWO copies of every quote and this wrote one. The
+     * editor and the PDF read `pipeline_<wr>.quote`; the payment routes read
+     * and wrote `quote:<id>`. So a paid deposit was recorded, receipted,
+     * marked on the schedule and shown on the pipeline card — and the quote
+     * editor, which is the desk Eric actually works from, still said the
+     * money was owed.
+     *
+     * This is not a demo-only fault. It applies to every quote: pay a
+     * deposit on any job and the editor goes on offering that draw as
+     * outstanding, because the copy it reads never heard about it.
+     *
+     * THE SCHEDULE AND THE ACCEPTANCE, NOT THE WHOLE QUOTE. The two copies
+     * differ deliberately in places — the editor's copy is what staff have
+     * been editing — so overwriting it wholesale would throw away work. Only
+     * the fields this function just decided are carried across.
+     *
+     * A failure here cannot fail the settlement. The money is recorded on
+     * `quote:<id>`, which is what every figure is computed from; a stale
+     * editor copy is visible and recoverable, and the log says which quote to
+     * look at.
+     */
+    try {
+      const pipelineRows = (await kv.getByPrefix('pipeline_')) as any[] || [];
+      for (const row of pipelineRows) {
+        if (!row?.id || String(row?.quote?.id || '') !== String(quote.id)) continue;
+        await kv.set(`pipeline_${row.id}`, {
+          ...row,
+          quote: {
+            ...row.quote,
+            ...(paidSchedule ? { paymentSchedule: paidSchedule } : {}),
+            ...(stamp?.status ? { approvalStatus: stamp.status === 'approved' ? 'approved' : row.quote.approvalStatus } : {}),
+          },
+          lastModified: paidAt,
+          updatedAt: paidAt,
+        });
+        console.log(`[Deposit] pipeline ${row.id} quote copy updated for ${quote.id}`);
+      }
+    } catch (err: any) {
+      console.error(`[Deposit] could not update the pipeline copy for ${quote.id}:`, err?.message || err);
+    }
 
     if (paidSchedule) {
       console.log(`[Deposit] quote ${quote.id} draw ${payment.drawId} marked paid by ${payment.id}`);
