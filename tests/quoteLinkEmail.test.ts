@@ -301,66 +301,75 @@ test('THE TOP ROW HAS ONE SHAPE AND ONE EMPHASIS', () => {
 test('AND THE BUTTONS INSIDE THE SCREEN, NOT JUST THE SEVEN AT THE TOP', () => {
   /*
    * Eric, 2026-11-30: *"WHY DIDNT the buttons in the editor change in the
-   * editor like i asked to look like the button in the unified dash"*.
+   * editor like i asked to look like the button in the unified dash"*, and
+   * within the hour *"lets change the pipeline top buttons as well they dont
+   * look good"*.
    *
-   * Because the pass above this one changed the TOP ROW and nothing else,
-   * while the ask was "the buttons in the editor". Nineteen more sat in the
-   * body of the screen, in six accents — blue, cyan, green, orange, purple,
-   * red, yellow — each with a `hover:shadow` glow that nothing else in this
-   * application uses, and in two different strengths because nobody chose
-   * either on purpose. The row at the top became a half-size StatCard and the
-   * rest of the screen stayed a different application, which is exactly how it
-   * still looked unchanged to the person who asked.
-   */
-  const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8')
-    .split('\r\n').join('\n');
-  /* Comments stripped: the note on the constants quotes the glow it removed,
-     and a search of the raw file would find its own explanation. */
-  const code = editor.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
-
-  /*
-   * TWO GLOWS SURVIVE, AND THEY ARE NOT BUTTONS IN THIS SENSE.
+   * THREE PASSES TO REACH ONE SCREEN, which is the thing this test exists to
+   * stop happening a fourth time. The first fixed the seven buttons at the top
+   * of the editor. Nineteen more in the body of the same file were not
+   * touched; six more in `QuoteProcessEnhancements`, which renders INSIDE that
+   * editor, were not either; and the pipeline's own top row was five controls
+   * in three looks. Each pass fixed whichever file was open, because that is
+   * where the look lived.
    *
-   * The contract-type cards — Standard against Blockchain — are a choice
-   * between two things, where the colour is which option this is rather than
-   * decoration on an action. `border-2` is what separates them from the row of
-   * actions, and a later pass that flattens them into one look would make the
-   * selected one unreadable.
+   * So the look lives in `src/app/lib/actionButtons.ts` now, and this asserts
+   * that the screens take it from there rather than keeping a copy.
    */
-  const glowing = code.match(/className="[^"]*hover:shadow-\[0_0_[^"]*"/g) || [];
-  assert.equal(glowing.length, 2, 'an action button is glowing again');
-  assert.ok(
-    glowing.every((c) => c.includes('border-2')),
-    'the only glows left should be the two contract-type choice cards',
-  );
+  const read = (p: string) => readFileSync(p, 'utf8').split('\r\n').join('\n');
+  /* Comments stripped: the notes quote the glow they removed, and a search of
+     the raw files would find their own explanations. */
+  const strip = (c: string) => c.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
 
-  /* ONE DEFINITION, derived from the row above rather than invented beside it. */
+  const shared = read('src/app/lib/actionButtons.ts');
+  const screens = {
+    'src/app/components/QuoteToContractEditor.tsx': 19,
+    'src/app/components/QuoteProcessEnhancements.tsx': 6,
+    'src/app/pages/UnifiedProjectPipeline.tsx': 5,
+  };
+
+  /* ONE DEFINITION, and these are the figures Eric named: the StatCard tile. */
   assert.ok(
-    code.includes(
-      "const ACTION_CARD = 'inline-flex items-center gap-2 rounded-lg border"
+    shared.includes(
+      "export const ACTION_CARD =\n  'inline-flex items-center gap-2 rounded-lg border"
       + " bg-gradient-to-br px-3 py-1.5 text-sm font-bold transition"
       + " hover:brightness-125 disabled:opacity-50';",
     ),
-    'the body buttons no longer share one shape with each other or with the toolbar',
+    'the body size is not the shape it was agreed to be',
   );
-  assert.ok(
-    code.includes(
-      "const ACTION_CARD_LG = 'inline-flex items-center justify-center gap-2 rounded-lg"
-      + " border bg-gradient-to-br px-4 py-2 text-sm font-bold transition"
-      + " hover:brightness-125 disabled:opacity-50';",
-    ),
-    'Save, Send and Re-price keep their size, and it is still the same look',
-  );
+  assert.match(shared, /ACTION_CARD_LG =\n  'inline-flex[^']*px-4 py-2/, 'the bigger actions keep their size');
+  assert.match(shared, /ACTION_CARD_SM =\n  'inline-flex[^']*px-3 py-1 /, 'the dense chips have a size too');
 
   /* And the accents that survive are the ones that say something. */
-  assert.match(code, /const ACTION_GO = [^;]*green-500\/30/, 'green no longer means money or forward');
-  assert.match(code, /const ACTION_DANGER = [^;]*red-500\/30/, 'red no longer means destructive');
-  assert.match(code, /const ACTION_PRIMARY = [^;]*orange-500\/30/, "the app's own accent is no longer the emphasis");
+  assert.match(shared, /const GO = 'border-green-500\/30/, 'green no longer means money or forward');
+  assert.match(shared, /const PRIMARY = 'border-orange-500\/30/, "the app's own accent is no longer the emphasis");
+  assert.match(shared, /const DANGER = 'border-red-500\/30/, 'red no longer means destructive');
 
-  /*
-   * Every converted button, so a twentieth written the old way shows up here
-   * rather than on the screen.
-   */
-  const uses = (code.match(/ACTION_(QUIET|QUIET_LG|GO|GO_LG|DANGER|ICON_DANGER|PRIMARY)\}/g) || []).length;
-  assert.equal(uses, 19, 'nineteen body buttons were converted; this count moved');
+  for (const [path, expected] of Object.entries(screens)) {
+    const code = strip(read(path));
+
+    assert.match(
+      code,
+      /from '(\.\.\/)?lib\/actionButtons'/,
+      path + ' keeps its own copy of the look instead of importing it',
+    );
+
+    const uses = (code.match(/ACTION_[A-Z_]+\}/g) || []).length;
+    assert.equal(uses, expected, path + ': the number of converted buttons moved');
+
+    /*
+     * TWO GLOWS SURVIVE IN THE EDITOR, AND THEY ARE NOT ACTIONS.
+     *
+     * The contract-type cards — Standard against Blockchain — are a choice
+     * between two things, where the colour is which option this is rather than
+     * decoration on an action. `border-2` is what separates them from a row of
+     * actions, and flattening them would make the selected one unreadable. The
+     * vendor cards are the same: blue is Lowe's, orange is Home Depot.
+     */
+    const glowing = code.match(/className="[^"]*hover:shadow-\[0_0_[^"]*"/g) || [];
+    assert.ok(
+      glowing.every((c) => c.includes('border-2')),
+      path + ': an action button is glowing again',
+    );
+  }
 });
