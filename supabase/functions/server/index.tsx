@@ -1763,6 +1763,22 @@ const PUBLIC_POST_PATHS = [
    */
   '/storage-backup/run',
   /**
+   * The payments reconcile tick, and it needs TWO entries, not one.
+   *
+   * This list is the auth wall. The other is ORIGIN_LOCK_EXEMPT, because
+   * pg_cron posts straight at the Supabase origin and never passes through
+   * the Cloudflare worker that stamps the origin-lock header — so a tick
+   * listed only here is refused by the lock, and one listed only there is
+   * refused by the wall. The first version of this had only the second, and
+   * the deployed route answered "Sign in required." to its own secret.
+   *
+   * Same shape as the ticks around it: X-Payments-Cron-Secret against a
+   * private_cron_config row, refusing while that is unset. It takes no
+   * figures and settles only what Stripe confirms as paid against the session
+   * id already stored on the payment.
+   */
+  '/payments/cron-reconcile',
+  /**
    * The AI emergency attendant's three Twilio webhooks.
    *
    * Twilio carries no session and never will — it is a telephone company
