@@ -114,6 +114,9 @@ import {
   recallVerdict, voidedInvoice, withDrawRecalled, drawById,
   withDrawsFreedForInvoice, invoiceHasMoney,
 } from "./drawRecall.ts";
+import {
+  revocationPatch, messageFor, CUTOFF_FIELD, type RevocationReason,
+} from "./tokenRevocation.ts";
 import { paymentProgress, paymentHasLanded } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
@@ -16643,6 +16646,103 @@ async function sendPaymentReceipt(payment: any): Promise<{ sent: boolean; error?
  * recorded paid. A status somebody chose is an answer, and re-raising it as a
  * question is how a banner becomes something people learn to ignore.
  */
+/**
+ * POST /auth/revoke-tokens — sign somebody out of everywhere, now.
+ *
+ * Eric, 2026-11-30: "add tcken revication create a list or per user token so
+ * it invalidates all exsisting tokens when the user security state changes".
+ *
+ * TWO HALVES, AND BOTH ARE NEEDED.
+ *
+ *   the cutoff        stops the access tokens already in browsers
+ *   signing out       stops the refresh tokens minting new ones
+ *
+ * Revoking the session alone leaves a signed, stateless access token working
+ * until it expires — an hour, at the Supabase default. Bumping the cutoff
+ * alone would let the browser quietly refresh into a fresh token that passes.
+ * Doing one and calling it revocation is the mistake worth avoiding here.
+ *
+ * WHO MAY DO IT
+ *
+ * Yourself, always — that is "sign out of all my devices", and nobody needs
+ * permission to lock their own account down. Somebody else only if you are an
+ * owner or administrator, because signing a colleague out mid-job is a real
+ * act with a real cost.
+ *
+ * The reason is recorded. "Who signed Dylan out, and why" has a bad answer if
+ * nothing wrote it down.
+ */
+app.post('/make-server-3eae23a6/auth/revoke-tokens', async (c) => {
+  try {
+    const { user, admin: isAdmin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+
+    const body = await c.req.json().catch(() => ({}));
+    const targetId = String((body as any)?.userId || '').trim() || String(user.id);
+    const self = targetId === String(user.id);
+    if (!self && !isAdmin) {
+      return c.json({ success: false, error: 'Only an owner or administrator can sign somebody else out.' }, 403);
+    }
+
+    const reason = String((body as any)?.reason || '').trim() as RevocationReason;
+    const allowed: RevocationReason[] = [
+      'password-changed', 'role-changed', 'deactivated', 'email-changed',
+      'signed-out-everywhere', 'suspected-compromise', 'admin-action',
+    ];
+    /* A self-revocation is "sign me out everywhere" unless stated. */
+    const why: RevocationReason = allowed.includes(reason)
+      ? reason
+      : (self ? 'signed-out-everywhere' : 'admin-action');
+
+    /* The target as the auth server currently holds them. Needed because the
+       admin API REPLACES app_metadata, so the role has to be carried over —
+       losing it would sign somebody out and demote them in one call. */
+    const { data: target, error: readError } = await supabase.auth.admin.getUserById(targetId);
+    if (readError || !target?.user) return c.json({ success: false, error: 'No such account.' }, 404);
+
+    const patch = revocationPatch(why, String(user.email).toLowerCase(), new Date());
+    const { error: writeError } = await supabase.auth.admin.updateUserById(targetId, {
+      app_metadata: { ...(target.user.app_metadata || {}), ...patch },
+    });
+    if (writeError) {
+      return c.json({ success: false, error: `Could not revoke: ${writeError.message}` }, 500);
+    }
+
+    /*
+     * And the refresh tokens, so nothing renews into a fresh one.
+     *
+     * Reported rather than thrown on: the cutoff above is the half that
+     * actually stops requests, and it is already written. A failure here
+     * leaves a browser able to mint a token that the cutoff then refuses —
+     * untidy, not unsafe — and saying so beats a 500 that hides the part
+     * that worked.
+     */
+    let sessionsCleared = true;
+    try {
+      const signOut = await (supabase.auth.admin as any).signOut?.(targetId, 'global');
+      if (signOut?.error) sessionsCleared = false;
+    } catch {
+      sessionsCleared = false;
+    }
+
+    console.log(
+      `[auth] ${String(user.email).toLowerCase()} revoked tokens for ${targetId}`
+      + ` (${why}); sessions ${sessionsCleared ? 'cleared' : 'NOT cleared'}`,
+    );
+
+    return c.json({
+      success: true,
+      userId: targetId,
+      reason: why,
+      revokedAt: patch[CUTOFF_FIELD],
+      sessionsCleared,
+      /* What the person will be told on their next request. */
+      message: messageFor(why),
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Could not revoke those tokens.' }, 500);
+  }
+});
 app.get('/make-server-3eae23a6/payments/unconfirmed', async (c) => {
   try {
     const { user, admin } = await financialActor(c);

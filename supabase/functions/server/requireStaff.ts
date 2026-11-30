@@ -30,6 +30,7 @@
  */
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import { trustedRole, STAFF_ROLE_SET, ADMIN_ROLE_SET } from "./trustedRole.ts";
+import { tokenIsStale } from "./tokenRevocation.ts";
 
 /**
  * Both tiers come from `trustedRole.ts` now.
@@ -75,6 +76,8 @@ export async function verifiedActor(
   try {
     const { data, error } = await admin().auth.getUser(token);
     if (error || !data?.user) return null;
+    /* A revoked token is not an identity — see tokenRevocation.ts. */
+    if (tokenIsStale(token, data.user)) return null;
     const role = trustedRole(data.user);
     return {
       id: String(data.user.id || ""),
@@ -100,6 +103,8 @@ export async function isStaffRequest(c: any): Promise<boolean> {
   try {
     const { data, error } = await admin().auth.getUser(token);
     if (error || !data?.user) return false;
+    /* Revoked tokens are not staff either — see tokenRevocation.ts. */
+    if (tokenIsStale(token, data.user)) return false;
     return STAFF_ROLES.has(trustedRole(data.user));
   } catch {
     // Fail closed. An identity we could not establish is not a staff identity.
@@ -128,6 +133,8 @@ export async function isAdminRequest(c: any): Promise<boolean> {
   try {
     const { data, error } = await admin().auth.getUser(token);
     if (error || !data?.user) return false;
+    /* And emphatically not admins — this gate guards customer records. */
+    if (tokenIsStale(token, data.user)) return false;
     return ADMIN_ROLE_SET.has(trustedRole(data.user));
   } catch {
     // Fail closed, for the reason `isStaffRequest` gives.

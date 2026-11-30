@@ -34,6 +34,7 @@
  */
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import { trustedRole, ADMIN_ROLE_SET } from "./trustedRole.ts";
+import { tokenIsStale } from "./tokenRevocation.ts";
 
 /**
  * Created on first use rather than at import.
@@ -102,7 +103,25 @@ export async function intakeActor(c: any) {
   const raw = String(c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '');
   if (!raw) return null;
   const { data: { user }, error } = await admin().auth.getUser(raw);
-  return error || !user ? null : user;
+  if (error || !user) return null;
+
+  /*
+   * A REVOKED TOKEN IS NOT AN IDENTITY.
+   *
+   * A JWT is signed and stateless, so it keeps working until it expires even
+   * after the session behind it is revoked. At Supabase's default hour, a
+   * deactivated employee would keep full access for up to an hour after being
+   * switched off. `tokenIsStale` compares the token's own issue time against
+   * the cutoff on the user record — which `getUser` has just returned, so the
+   * check costs no extra round trip.
+   *
+   * Null rather than a distinct error, deliberately: a revoked token now
+   * behaves exactly like no token, so every one of the ~112 call sites refuses
+   * it through the path it already had instead of each needing a new branch.
+   */
+  if (tokenIsStale(raw, user)) return null;
+
+  return user;
 }
 
 export async function intakeIsAdmin(user: any) {
