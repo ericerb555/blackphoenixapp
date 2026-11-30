@@ -110,6 +110,9 @@ import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentRecei
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
+import {
+  recallVerdict, voidedInvoice, withDrawRecalled, drawById,
+} from "./drawRecall.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
   expectationFrom,
@@ -18771,6 +18774,129 @@ app.put('/make-server-3eae23a6/quotes/:id', async (c) => {
     await kv.set(`quote:${id}`, updated);
     return c.json({ success: true, quote: updated });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to update quote.' }, 500); }
+});
+
+/**
+ * POST /quotes/:id/draws/:drawId/recall — call back an invoice so the payment
+ * schedule can be changed again.
+ *
+ * Eric, 2026-11-29: "i want to be able to call back a sent invoice from the
+ * quote editor … i need to adjust the payment schedule but we need a fix going
+ * forward so that can be changed."
+ *
+ * THE ROW THAT PROVED IT NEEDED BUILDING
+ *
+ * Michael Saverse's fifth draw carried `status: "invoiced"` and
+ * `invoiceId: 9013a561-…`, and `invoice:9013a561-…` DOES NOT EXIST — the id is
+ * nowhere in the store but inside the quote itself. The editor marks a draw
+ * invoiced from `body?.invoice?.id || body?.id` without checking a record came
+ * back, and renders the amount inputs only for a `pending` draw. So a raise
+ * that half-failed froze the row, and a frozen row freezes the schedule,
+ * because the balancing draw cannot be recomputed around a locked sibling.
+ *
+ * Every rule lives in `drawRecall.ts` with tests on it. What is here is the
+ * reading and the writing, and the one thing only this layer knows:
+ *
+ * BOTH COPIES, DELIBERATELY. The editor reads the quote out of
+ * `pipeline_<workRequestId>.quote`, while `PUT /quotes/:id` writes only
+ * `quote:<id>`. Freeing the draw in one copy would show Eric a row that is
+ * editable until the page reloads, or a row that stays frozen while the record
+ * says otherwise. Michael's two copies currently agree, and they stay agreeing
+ * because this writes both or reports which one it could not.
+ */
+app.post('/make-server-3eae23a6/quotes/:id/draws/:drawId/recall', async (c) => {
+  try {
+    /* A quote is a customer record, so the admin tier — see trustedRole.ts. */
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const id = String(c.req.param('id') || '');
+    const drawId = String(c.req.param('drawId') || '');
+    const body = await c.req.json().catch(() => ({}));
+    const reason = String((body as any)?.reason || '').trim().slice(0, 500);
+
+    const quote = (await kv.get(`quote:${id}`)) as any;
+    if (!quote) return c.json({ success: false, error: 'Quote not found.' }, 404);
+
+    const draw = drawById(quote.paymentSchedule, drawId);
+    if (!draw) return c.json({ success: false, error: 'That payment is not on this quote.' }, 404);
+
+    /*
+     * The invoice, if there is one. A read that throws is treated as "not
+     * found" rather than failing the recall: the verdict below has a rule for
+     * a missing invoice, and it is the rule Michael's row needs.
+     */
+    const invoiceId = String(draw.invoiceId || '').trim();
+    const invoice = invoiceId
+      ? ((await kv.get(`invoice:${invoiceId}`).catch(() => null)) as any)
+      : null;
+
+    const verdict = recallVerdict(draw, invoice);
+    if (!verdict.allowed) {
+      /* 409, not 400: the request is well formed and the state refuses it. */
+      return c.json({ success: false, error: verdict.reason }, 409);
+    }
+
+    const stamp = {
+      at: new Date().toISOString(),
+      /* From the token. Never from the body — this is an audit trail. */
+      by: String(user.email).toLowerCase(),
+      ...(reason ? { reason } : {}),
+    };
+
+    /* The invoice first. If this throws, the draw is still frozen and the
+       state is consistent; freeing the draw first could leave a live invoice
+       against an editable row, which is the worse of the two failures. */
+    if (verdict.voidInvoice && invoice) {
+      await kv.set(`invoice:${invoiceId}`, voidedInvoice(invoice, stamp));
+    }
+
+    const freed = withDrawRecalled(quote.paymentSchedule, drawId, stamp);
+    if (!freed) return c.json({ success: false, error: 'That payment could not be changed.' }, 409);
+
+    await kv.set(`quote:${id}`, {
+      ...quote, paymentSchedule: freed.schedule, updatedAt: stamp.at,
+    });
+
+    /* The copy the editor actually reads. */
+    let pipelineUpdated = false;
+    const wrId = String(quote.workRequestId || quote.work_request_id || '').trim();
+    if (wrId) {
+      const item = (await kv.get(`pipeline_${wrId}`).catch(() => null)) as any;
+      if (item?.quote) {
+        const mirrored = withDrawRecalled(item.quote.paymentSchedule, drawId, stamp);
+        if (mirrored) {
+          await kv.set(`pipeline_${wrId}`, {
+            ...item,
+            quote: { ...item.quote, paymentSchedule: mirrored.schedule, updatedAt: stamp.at },
+            updatedAt: stamp.at,
+          });
+          pipelineUpdated = true;
+        }
+      }
+    }
+
+    console.log(
+      `[quotes] ${stamp.by} recalled draw ${drawId} on ${id}`
+      + ` (invoice ${invoiceId || 'none'}${verdict.voidInvoice ? ' voided' : ' not voided'};`
+      + ` pipeline ${pipelineUpdated ? 'updated' : 'not updated'})`,
+    );
+
+    return c.json({
+      success: true,
+      draw: freed.draw,
+      paymentSchedule: freed.schedule,
+      invoiceVoided: verdict.voidInvoice,
+      pipelineUpdated,
+      /* Said plainly, because "recalled" means something different when the
+         invoice it pointed at had already gone. */
+      note: verdict.note,
+    });
+  } catch (error: any) {
+    console.log(`[quotes] recall failed: ${error?.message || error}`);
+    return c.json({ success: false, error: error?.message || 'Unable to call that invoice back.' }, 500);
+  }
 });
 
 /**

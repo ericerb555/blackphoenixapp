@@ -45,7 +45,7 @@ import {
   MessageSquare,
   ThumbsUp,
   ThumbsDown,
-  Loader2, Receipt,
+  Loader2, Receipt, Undo2,
   ArrowRight,
   Download,
   Printer,
@@ -2227,6 +2227,71 @@ export function QuoteToContractEditor({
       toast.error(`Could not raise that invoice: ${err?.message || err}`);
     } finally {
       setRaisingDraw(null);
+    }
+  };
+
+  /**
+   * Call an invoice back, so this payment can be changed again.
+   *
+   * WHY THERE HAD TO BE A WAY BACK
+   *
+   * Raising an invoice marks the draw `invoiced`, and the inputs above render
+   * only for a `pending` draw. So the row froze — and a frozen row freezes the
+   * whole schedule, because the balancing payment cannot be recomputed around
+   * a locked sibling. Michael Saverse's fifth draw is in exactly that state in
+   * production, against an invoice id that was never stored: the mark above
+   * takes `body?.invoice?.id || body?.id` and does not check a record came
+   * back. Eric: "i need to adjust the payment schedule but we need a fix going
+   * forward so that can be changed."
+   *
+   * The server owns every rule — whether the invoice may be voided, whether
+   * money has already arrived, and writing both copies of the quote. This asks
+   * and reports. It deliberately does NOT decide locally that a recall is
+   * allowed, because the one state that must be refused is the one the browser
+   * cannot see: a payment that landed by webhook after this page loaded.
+   */
+  const [recallingDraw, setRecallingDraw] = useState<string | null>(null);
+
+  const recallDraw = async (draw: Draw) => {
+    const quoteId = workRequest.quote?.id || (currentQuote as any)?.id;
+    if (!quoteId) {
+      toast.error('This quote has not been saved yet, so there is nothing to call back.');
+      return;
+    }
+
+    setRecallingDraw(draw.id);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/quotes/${encodeURIComponent(quoteId)}`
+        + `/draws/${encodeURIComponent(draw.id)}/recall`,
+        { method: 'POST', headers: await quoteAuthHeaders(true), body: JSON.stringify({}) },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body?.success) {
+        /* The server's sentence, not a generic one: a refusal here says
+           whether to refund instead, which is the thing worth reading. */
+        throw new Error(body?.error || `HTTP ${res.status}`);
+      }
+
+      /* From the server's schedule rather than a local edit, so the page shows
+         what was actually stored — including the trail it stamped on the row. */
+      if (Array.isArray(body.paymentSchedule)) {
+        const updated = { ...(editedQuote || currentQuote), paymentSchedule: body.paymentSchedule } as any;
+        setEditedQuote(updated);
+        syncQuote({ ...workRequest, quote: updated } as any);
+      }
+
+      toast.success(`${draw.label} can be changed again. ${body.note || ''}`.trim());
+      if (body.pipelineUpdated === false) {
+        /* Said out loud rather than swallowed. The editor reads the pipeline
+           copy, so if only one copy moved, a reload would undo what was just
+           shown — and silently is the worst way to find that out. */
+        toast.error('Only one copy of the quote was updated. Reload before editing further.');
+      }
+    } catch (err: any) {
+      toast.error(`Could not call that invoice back: ${err?.message || err}`);
+    } finally {
+      setRecallingDraw(null);
     }
   };
 
@@ -6511,6 +6576,38 @@ export function QuoteToContractEditor({
                                     className="rounded border border-red-500/40 px-1.5 py-0.5 text-red-400 transition hover:border-red-500 hover:bg-red-500/10 disabled:opacity-30"
                                   >
                                     <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              )}
+                              {/*
+                                THE WAY BACK.
+
+                                An invoiced draw renders a plain number above —
+                                no amount input, no percent, no reorder, no
+                                remove — so without this the row is frozen and
+                                the schedule with it, since the balancing
+                                payment cannot be recomputed around a locked
+                                sibling.
+
+                                Not shown for a PAID draw. Money that has
+                                arrived is a refund, not a recall, and offering
+                                a button that can only be refused is worse than
+                                offering none. The server refuses it too; this
+                                just does not invite it.
+                              */}
+                              {draw.status === 'invoiced' && (
+                                <div className="mt-1.5 flex items-center justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => recallDraw(draw)}
+                                    disabled={recallingDraw === draw.id || savingSchedule}
+                                    title="Void the invoice for this payment and make it editable again. Refused if any of it has been paid."
+                                    className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/5 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition hover:border-amber-500 hover:bg-amber-500/15 disabled:opacity-40"
+                                  >
+                                    {recallingDraw === draw.id
+                                      ? <Loader2 className="h-3 w-3 animate-spin" />
+                                      : <Undo2 className="h-3 w-3" />}
+                                    Call invoice back
                                   </button>
                                 </div>
                               )}
