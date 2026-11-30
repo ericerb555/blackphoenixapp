@@ -9,7 +9,7 @@
  * - Convert approved quotes to contracts
  */
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   X,
   FileText,
@@ -2271,6 +2271,46 @@ export function QuoteToContractEditor({
    */
   const [recallingDraw, setRecallingDraw] = useState<string | null>(null);
 
+  /**
+   * WHAT HAS ACTUALLY ARRIVED, as opposed to what the schedule plans to bill.
+   *
+   * Eric, 2026-11-30: "the quote editor is still showing a ten dollar balance
+   * when it has been all paid. this is a serious problem."
+   *
+   * It was not a wrong sum. The footer below says "the draws add up to the
+   * contract total of $10.00" — true, and about whether the SCHEDULE matches
+   * the CONTRACT. Nothing on this screen has ever said what was RECEIVED, so a
+   * job paid in full reads exactly like a job that has paid nothing, and the
+   * only figure on the page is the one still being billed.
+   *
+   * From the server, through `paymentProgress` — the one module that answers
+   * this, deliberately, because "a payment summary computed four times is four
+   * chances to disagree about whether a job is paid up". It takes `paid` from
+   * the PAYMENT RECORDS rather than from the draws: a draw marked paid is a
+   * claim, a payment record is the evidence, and where they differ it reports
+   * a discrepancy instead of picking one.
+   */
+  const [progress, setProgress] = useState<any>(null);
+
+  const loadProgress = useCallback(async () => {
+    const quoteId = workRequest.quote?.id || (currentQuote as any)?.id;
+    if (!quoteId) { setProgress(null); return; }
+    try {
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/progress`, {
+        headers: await quoteAuthHeaders(),
+      });
+      const body = await res.json().catch(() => ({}));
+      /* Absent is not zero. A failed fetch leaves this null and the summary
+         simply does not draw — stating "$0.00 received" because a request
+         failed is worse than saying nothing. */
+      setProgress(res.ok && body?.success ? (body.progress?.[quoteId] ?? null) : null);
+    } catch {
+      setProgress(null);
+    }
+  }, [workRequest.quote?.id, (currentQuote as any)?.id]);
+
+  useEffect(() => { void loadProgress(); }, [loadProgress]);
+
   const recallDraw = async (draw: Draw) => {
     const quoteId = workRequest.quote?.id || (currentQuote as any)?.id;
     if (!quoteId) {
@@ -2301,6 +2341,8 @@ export function QuoteToContractEditor({
       }
 
       toast.success(`${draw.label} can be changed again. ${body.note || ''}`.trim());
+      /* What is owed has moved. */
+      void loadProgress();
       if (body.pipelineUpdated === false) {
         /* Said out loud rather than swallowed. The editor reads the pipeline
            copy, so if only one copy moved, a reload would undo what was just
@@ -6700,6 +6742,59 @@ export function QuoteToContractEditor({
                         needs telling. Silence here would mean the first person
                         to notice the gap is the customer.
                       */}
+                      {/*
+                        RECEIVED AND OUTSTANDING, which this panel never showed.
+                        Drawn before the schedule-versus-contract line below,
+                        because "what do they still owe" is the question being
+                        asked and "does the schedule foot" is the bookkeeping
+                        behind it.
+                      */}
+                      {progress && (Number(progress.paidTotal) > 0 || Number(progress.pendingCount) > 0) && (() => {
+                        const fmt = (n: number) => Number(n || 0)
+                          .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                        const paid = Number(progress.paidTotal) || 0;
+                        const left = Number(progress.remaining) || 0;
+                        const settled = left <= 0.005 && paid > 0;
+                        return (
+                          <div className="mt-3 rounded-xl border border-[#2A2A2A] bg-[#0F0F0F] p-3">
+                            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                              <span className={`text-sm font-bold ${settled ? 'text-emerald-300' : 'text-gray-200'}`}>
+                                {settled ? 'Paid in full' : `${fmt(left)} outstanding`}
+                              </span>
+                              <span className="text-xs text-gray-500">
+                                ${fmt(paid)} received of ${fmt(progress.contractTotal)}
+                              </span>
+                            </div>
+                            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#1A1A1A]">
+                              <div
+                                className={`h-full rounded-full ${settled ? 'bg-emerald-500' : 'bg-orange-500'}`}
+                                style={{ width: `${Math.min(100, Math.max(0, Number(progress.percentPaid) || 0))}%` }}
+                              />
+                            </div>
+                            {progress.lastPaid && (
+                              <p className="mt-2 text-[11px] text-gray-500">
+                                Last payment ${fmt(progress.lastPaid.amount)}
+                                {progress.lastPaid.label ? ` — ${progress.lastPaid.label}` : ''}
+                                {progress.lastPaid.at ? ` on ${new Date(progress.lastPaid.at).toLocaleDateString()}` : ''}
+                              </p>
+                            )}
+                            {/* A payment opened and never completed. Shown because it is
+                               money that may already have left the customer. */}
+                            {Number(progress.pendingCount) > 0 && (
+                              <p className="mt-1 text-[11px] text-amber-400">
+                                {progress.pendingCount} payment{Number(progress.pendingCount) === 1 ? '' : 's'} started
+                                {' '}and never confirmed — check before billing again.
+                              </p>
+                            )}
+                            {/* The books and the agreement disagreeing is not a
+                               rounding error; `paymentProgress` reports it rather
+                               than smoothing it over, so this says it out loud. */}
+                            {progress.discrepancy && (
+                              <p className="mt-1 text-[11px] text-amber-400">{progress.discrepancy}</p>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {(() => {
                         const drawn = scheduleTotal(paymentSchedule);
                         const gap = Math.round((drawn - contractTotal) * 100) / 100;

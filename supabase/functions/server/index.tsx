@@ -15617,6 +15617,24 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
       cancel_url: `${appUrl}/${returnTo}?tab=payments`,
       ...lineItems,
       customer_email: user.email,
+      /*
+       * ASK FOR A MOBILE NUMBER, so the receipt can be texted.
+       *
+       * Eric: "after there payment is procced the customer should get a thank
+       * you for payment on there device along with a text and email."
+       *
+       * `sendPaymentReceipt` texts the number on the quote or the invoice, and
+       * on the demo quote both are empty — so the text had nowhere to go and
+       * only the email ever went. Stripe collects this on the page the customer
+       * is already filling in, and the number they type there is the one on the
+       * device they are paying from.
+       *
+       * Optional to the customer: Stripe shows the field and accepts a blank,
+       * so a payment is never blocked for want of a phone number. An absent
+       * number simply means the email is the whole receipt, which is what
+       * happens today.
+       */
+      'phone_number_collection[enabled]': 'true',
       'metadata[payment_id]': paymentId, 'metadata[invoice_id]': String(invoice?.id || ''),
       'metadata[tip]': String(tip || 0),
     }), rail);
@@ -16256,8 +16274,23 @@ async function sendPaymentReceipt(payment: any): Promise<{ sent: boolean; error?
      * because "sent" when only one went is how somebody ends up waiting on a
      * confirmation that was never delivered.
      */
+    /*
+     * THE PAYMENT'S OWN NUMBER FIRST, because often it is the only one.
+     *
+     * This read the quote and the invoice and nothing else, so a text could
+     * only go to a customer whose record already carried a phone. Measured on
+     * the demo quote 2026-11-30: `clientPhone` is the empty string and
+     * `customerPhone` is absent, so no receipt text has ever been possible on
+     * it — Eric asked for "a text and email" and the text had nowhere to go.
+     *
+     * `customerPhone` on the payment is what Stripe collected at checkout,
+     * which is the number the person who actually paid typed, on the device
+     * they paid from. It goes first for that reason, and the stored records
+     * stay as the fallback for a payment taken some other way.
+     */
     const smsTo = String(
-      quote?.clientPhone || quote?.customerPhone || invoice?.customerPhone || '',
+      payment?.customerPhone
+      || quote?.clientPhone || quote?.customerPhone || invoice?.customerPhone || '',
     ).trim();
     let texted = false;
     if (smsTo.replace(/\D/g, '').length >= 10) {
@@ -16310,6 +16343,131 @@ async function sendPaymentReceipt(payment: any): Promise<{ sent: boolean; error?
   }
 }
 
+/**
+ * POST /payments/reconcile-pending — money Stripe took that we never recorded.
+ *
+ * WHY THIS HAD TO EXIST, measured on the demo quote 2026-11-30
+ *
+ * Eric: "the final payment on the demo was done but after there payment is
+ * procced the customer should get a thank you for payment on there device
+ * along with a text and email. the user submits payment but has no
+ * notification of it confromation."
+ *
+ * He had paid. The payment record sat at `pending_confirmation` with no
+ * `paidAt` and no `receiptSentAt`, and no `stripe_event:` row existed for it
+ * at all. Two independent things settle a payment and neither had:
+ *
+ *   the return leg   `/payment-complete` confirms and shows the thank-you —
+ *                    but only if the browser comes back and stays long enough
+ *   the webhook      settles it without any browser — but only if the event
+ *                    is delivered, and for this payment none ever arrived
+ *
+ * Both are best-effort, and the receipt hangs off settlement, so when both
+ * miss there is no email, no text, no thank-you and no record. Nothing in the
+ * system ever looked again. That is the gap: not a broken notifier, but a
+ * payment that stays unconfirmed forever and therefore notifies nobody.
+ *
+ * So this asks STRIPE, which is the only party that actually knows.
+ *
+ * IT DOES NOT SETTLE ANYTHING ITSELF. Every payment it finds paid is handed to
+ * `payments/confirm`, the same route the webhook calls, which re-verifies the
+ * session, marks the payment, settles the quote's schedule, stamps acceptance
+ * and sends the receipt — and answers `duplicate: true` for one already done.
+ * A second implementation of settlement is precisely how two figures end up
+ * disagreeing about what a customer paid, so there is only ever one.
+ *
+ * Nothing is invented: a session Stripe does not report as paid is reported
+ * back untouched, not nudged along.
+ */
+app.post('/make-server-3eae23a6/payments/reconcile-pending', async (c) => {
+  try {
+    /* Money and customer records, so the admin tier. */
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const body = await c.req.json().catch(() => ({}));
+    const only = String((body as any)?.paymentId || '').trim();
+
+    const rows = (await kv.getByPrefix('payment:').catch(() => [])) as any[];
+    const stuck = (Array.isArray(rows) ? rows : []).filter((p: any) => {
+      if (!p?.id || !p?.stripeCheckoutSessionId) return false;
+      if (only && String(p.id) !== only) return false;
+      const status = String(p.status || '').trim().toLowerCase();
+      /* `processing` as well as `pending_confirmation`: a bank debit that
+         settled late sits there, and it is the same question. */
+      return status === 'pending_confirmation' || status === 'processing';
+    });
+
+    const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET') || '';
+    const base = Deno.env.get('SUPABASE_URL') || '';
+    const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+    if (!secret || !base || !serviceKey) {
+      return c.json({
+        success: false,
+        error: 'Cannot reconcile: PAYMENT_CONFIRMATION_SECRET or the server keys are not configured.',
+      }, 500);
+    }
+
+    const results: any[] = [];
+    let settled = 0;
+
+    for (const payment of stuck) {
+      const rail = payment.paymentRail === 'tbpco_ecommerce' ? 'tbpco_ecommerce' : 'services';
+      const sessionId = String(payment.stripeCheckoutSessionId);
+      try {
+        const verified = await retrieveStripeCheckoutSession(sessionId, rail as any);
+        const paidAtStripe = String((verified as any)?.payment_status || '') === 'paid';
+        if (!paidAtStripe) {
+          results.push({
+            paymentId: payment.id, amount: payment.amount,
+            outcome: 'not paid at Stripe',
+            stripeStatus: String((verified as any)?.payment_status || 'unknown'),
+          });
+          continue;
+        }
+
+        /* Through the one settlement path. Idempotent by design. */
+        const res = await fetch(`${base}/functions/v1/make-server-3eae23a6/payments/confirm`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${serviceKey}`,
+            apikey: serviceKey,
+            'X-Payment-Confirmation-Secret': secret,
+          },
+          body: JSON.stringify({ paymentId: payment.id, sessionId }),
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok || !(payload as any)?.success) {
+          results.push({
+            paymentId: payment.id, amount: payment.amount,
+            outcome: 'confirm refused',
+            error: String((payload as any)?.error || `HTTP ${res.status}`),
+          });
+          continue;
+        }
+        settled += 1;
+        results.push({
+          paymentId: payment.id, amount: payment.amount,
+          outcome: (payload as any)?.duplicate ? 'already recorded' : 'settled — receipt sent',
+          quoteId: payment.quoteId || null, drawId: payment.drawId || null,
+        });
+      } catch (err: any) {
+        results.push({
+          paymentId: payment.id, amount: payment.amount,
+          outcome: 'error', error: String(err?.message || err).slice(0, 200),
+        });
+      }
+    }
+
+    console.log(`[payments] ${user.email} reconciled ${stuck.length} pending; ${settled} settled`);
+    return c.json({ success: true, examined: stuck.length, settled, results });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Unable to reconcile payments.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
   try {
     const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET') || '';
@@ -16321,6 +16479,13 @@ app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
     const verified = await retrieveStripeCheckoutSession(String(body.sessionId || payment.stripeCheckoutSessionId || ''), payment.paymentRail === 'tbpco_ecommerce' ? 'tbpco_ecommerce' : 'services');
     if (verified.id !== payment.stripeCheckoutSessionId || verified.payment_status !== 'paid') return c.json({ success: false, error: 'Stripe has not confirmed this payment.' }, 409);
     payment.status = 'paid'; payment.paidAt = new Date().toISOString(); payment.stripePaymentIntentId = verified.payment_intent || null; payment.updatedAt = payment.paidAt;
+    /* The number Stripe collected at checkout, kept so the receipt can be
+       texted. Only written when Stripe actually has one — an absent phone
+       must not overwrite a number already on the record. */
+    {
+      const collected = String((verified as any)?.customer_details?.phone || "").trim();
+      if (collected) payment.customerPhone = collected;
+    }
     await kv.set(`payment:${payment.id}`, payment);
     if (payment.subscriptionId) {
       const subscription = await kv.get(subscriptionKey(payment.subscriptionId)) as any;
@@ -16452,6 +16617,13 @@ app.post('/make-server-3eae23a6/payments/complete-quote', async (c) => {
     payment.status = 'paid';
     payment.paidAt = now;
     payment.stripePaymentIntentId = verified.payment_intent || null;
+    /* The number Stripe collected at checkout, kept so the receipt can be
+       texted. Only written when Stripe actually has one — an absent phone
+       must not overwrite a number already on the record. */
+    {
+      const collected = String((verified as any)?.customer_details?.phone || "").trim();
+      if (collected) payment.customerPhone = collected;
+    }
     payment.updatedAt = now;
     await kv.set(`payment:${payment.id}`, payment);
     console.log(`[payments] quote payment ${payment.id} confirmed from a link (${payment.drawLabel || payment.depositBasis})`);
@@ -16479,7 +16651,14 @@ app.post('/make-server-3eae23a6/payments/complete', async (c) => {
       const now = new Date().toISOString(); payment.status = 'processing'; payment.updatedAt = now; payment.stripePaymentStatus = verified.payment_status || 'processing'; await kv.set(`payment:${payment.id}`, payment);
       return c.json({ success: true, processing: true, payment, message: 'Your bank payment is processing. The invoice will update automatically after Stripe confirms settlement.' });
     }
-    const now = new Date().toISOString(); payment.status = 'paid'; payment.paidAt = now; payment.stripePaymentIntentId = verified.payment_intent || null; payment.updatedAt = now; await kv.set(`payment:${payment.id}`, payment);
+    const now = new Date().toISOString(); payment.status = 'paid'; payment.paidAt = now; payment.stripePaymentIntentId = verified.payment_intent || null; payment.updatedAt = now;
+    /* Before the write, not after it — see the note at the other two confirm
+       sites. The phone is what lets the receipt be texted. */
+    {
+      const collected = String((verified as any)?.customer_details?.phone || "").trim();
+      if (collected) payment.customerPhone = collected;
+    }
+    await kv.set(`payment:${payment.id}`, payment);
 
     /**
      * The tip becomes somebody's money here, and nowhere earlier.
