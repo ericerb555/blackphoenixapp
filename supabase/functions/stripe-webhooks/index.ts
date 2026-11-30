@@ -461,6 +461,57 @@ async function forwardTo(path: string, raw: string): Promise<Record<string, unkn
  * behaviour whose absence let a paid deposit go unrecorded. Answering 200 on
  * a failed settlement would throw away the only other chance to record it.
  */
+/**
+ * A checkout that ENDED WITHOUT MONEY: expired, or a delayed payment refused.
+ *
+ * Eric subscribed this endpoint to all four `checkout.session.*` events on
+ * 2026-11-30. Two of them settle a payment and are handled below. These two
+ * end one, and without this they fell through to `handlePlanEvent`, found no
+ * `plan_id`, and were answered 200 as "ignored" — so the payment record sat at
+ * `pending_confirmation` for ever.
+ *
+ * THAT IS NOT HARMLESS. An unresolved payment is indistinguishable from one
+ * whose webhook simply has not arrived yet, which is the state that hid a real
+ * payment earlier the same day. It shows on the quote editor as "started and
+ * never confirmed", it is what `payments/reconcile-pending` has to go and ask
+ * Stripe about, and three such records had been sitting in production since
+ * August. A checkout nobody completed should say so.
+ *
+ * IT NEVER TOUCHES MONEY, and the guard is the point: a record already `paid`
+ * is left exactly alone. Stripe can deliver `completed` and `expired` for one
+ * session, and the order is not guaranteed — so this may only ever close a
+ * payment that is still waiting, never reopen or downgrade one that landed.
+ *
+ * The draw on the quote is deliberately NOT touched either. A draw is marked
+ * paid by settlement and freed by a recall; an abandoned checkout leaves it
+ * exactly where it was, which is owed.
+ */
+async function closePlatformPayment(
+  paymentId: string, outcome: "expired" | "failed", eventType: string,
+): Promise<Record<string, unknown>> {
+  const key = `payment:${paymentId}`;
+  const payment = await kvGet(key);
+  if (!payment?.id) return { closedPayment: paymentId, skipped: "no such payment" };
+
+  const status = String(payment.status || "").trim().toLowerCase();
+  /* Money that arrived outranks any later word about the session. */
+  if (["paid", "completed", "succeeded", "refunded"].includes(status)) {
+    return { closedPayment: paymentId, skipped: `already ${status}` };
+  }
+  if (status === outcome) return { closedPayment: paymentId, duplicate: true };
+
+  const now = new Date().toISOString();
+  await kvSet(key, {
+    ...payment,
+    status: outcome,
+    closedAt: now,
+    closedBy: eventType,
+    updatedAt: now,
+  });
+  console.log(`[stripe-webhooks] closed payment ${paymentId} as ${outcome} (${eventType})`);
+  return { closedPayment: paymentId, outcome };
+}
+
 async function settlePlatformPayment(paymentId: string, sessionId: string): Promise<Record<string, unknown>> {
   const base = Deno.env.get('SUPABASE_URL');
   const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET');
@@ -1571,6 +1622,25 @@ Deno.serve(async (req) => {
     if (settlesAPayment) {
       const settled = await settlePlatformPayment(platformPaymentId, String(object?.id || ''));
       return new Response(JSON.stringify({ received: true, type: event?.type, ...settled }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    /*
+     * The same claim, for a checkout that ended with no money. See
+     * `closePlatformPayment` — these two events used to be answered 200 and
+     * ignored, leaving the payment pending for ever.
+     */
+    const CLOSES: Record<string, "expired" | "failed"> = {
+      'checkout.session.expired': "expired",
+      'checkout.session.async_payment_failed': "failed",
+    };
+    const closesAPayment = platformPaymentId && !isStore && CLOSES[String(event?.type || '')];
+    if (closesAPayment) {
+      const closed = await closePlatformPayment(
+        platformPaymentId, closesAPayment, String(event?.type || ''),
+      );
+      return new Response(JSON.stringify({ received: true, type: event?.type, ...closed }), {
         headers: { 'Content-Type': 'application/json' },
       });
     }

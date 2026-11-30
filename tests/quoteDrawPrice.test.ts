@@ -292,3 +292,47 @@ test('and the checkout stamps the id the webhook claims it by', () => {
   // the webhook has nothing to match and the whole path is dead again.
   assert.match(server, /'metadata\[payment_id\]': paymentId/);
 });
+
+/* ── all four checkout events are accounted for ──────────────────────────── */
+
+/**
+ * Eric subscribed the endpoint to every `checkout.session.*` event on
+ * 2026-11-30, after a real payment went unrecorded because no event had been
+ * delivered for it at all.
+ *
+ * Two of the four settle a payment. The other two END one, and before this they
+ * fell through to `handlePlanEvent`, found no `plan_id` and were answered 200 as
+ * "ignored" — leaving the payment at `pending_confirmation` for ever, which is
+ * indistinguishable from a webhook that has not arrived yet. Three such records
+ * had been sitting in production since August.
+ *
+ * Source-text assertions, because this file is a Deno function the test runner
+ * cannot import — same approach as the card-fee checks.
+ */
+test('EVERY checkout.session event the endpoint subscribes to is handled', () => {
+  const hook = readFileSync('supabase/functions/stripe-webhooks/index.ts', 'utf8')
+    .split('\r\n').join('\n');
+
+  // Settled.
+  assert.match(hook, /'checkout\.session\.completed',\s*'checkout\.session\.async_payment_succeeded'/);
+  // Closed.
+  assert.match(hook, /'checkout\.session\.expired':\s*"expired"/);
+  assert.match(hook, /'checkout\.session\.async_payment_failed':\s*"failed"/);
+});
+
+test('A CLOSE MAY NEVER OVERWRITE MONEY THAT ARRIVED', () => {
+  /*
+   * Stripe can deliver `completed` and `expired` for one session and the order
+   * is not guaranteed, so the closer has to refuse to downgrade a payment that
+   * landed. This is the guard that makes the new branch safe.
+   */
+  const hook = readFileSync('supabase/functions/stripe-webhooks/index.ts', 'utf8')
+    .split('\r\n').join('\n');
+  const from = hook.slice(hook.indexOf('async function closePlatformPayment('));
+  const body = from.slice(0, from.indexOf('\n}'));
+  assert.ok(body.length > 200 && body.length < 4000, 'the function body was located');
+  assert.match(body, /\["paid", "completed", "succeeded", "refunded"\]\.includes\(status\)/);
+  // And it must not touch the schedule: a draw is settled by payment and freed
+  // by a recall, never by an abandoned checkout.
+  assert.ok(!/paymentSchedule/.test(body), 'closing a checkout must not edit the schedule');
+});

@@ -2400,6 +2400,51 @@ export function QuoteToContractEditor({
 
   useEffect(() => { void loadProgress(); }, [loadProgress]);
 
+  /**
+   * Ask Stripe about payments that were started and never confirmed.
+   *
+   * The settlement paths are both best-effort — the return leg needs the
+   * browser to come back, the webhook needs the event to arrive — and when
+   * both miss, the money is taken and nothing says so. This is the third
+   * path: ask the only party that actually knows.
+   *
+   * It settles nothing itself; the server hands each paid session to the same
+   * confirm route the webhook calls, which sends the receipt. A session Stripe
+   * does not report as paid is left exactly alone and reported back.
+   */
+  const [reconciling, setReconciling] = useState(false);
+
+  const reconcilePayments = async () => {
+    setReconciling(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/reconcile-pending`, {
+        method: 'POST', headers: await quoteAuthHeaders(true), body: JSON.stringify({}),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body?.success) throw new Error(body?.error || `HTTP ${res.status}`);
+      const settled = Number(body.settled) || 0;
+      const examined = Number(body.examined) || 0;
+      if (settled > 0) {
+        toast.success(
+          `${settled} payment${settled === 1 ? '' : 's'} confirmed and receipted`
+          + ` (of ${examined} checked).`,
+        );
+      } else {
+        /* Not a failure. "Nothing was owing" is the answer most of the time,
+           and reporting it as success with a zero is how somebody learns to
+           trust the button. */
+        toast.success(examined
+          ? `Checked ${examined} unconfirmed payment${examined === 1 ? '' : 's'} — Stripe has taken none of them.`
+          : 'No unconfirmed payments to check.');
+      }
+      void loadProgress();
+    } catch (err: any) {
+      toast.error(`Could not check with Stripe: ${err?.message || err}`);
+    } finally {
+      setReconciling(false);
+    }
+  };
+
   const recallDraw = async (draw: Draw) => {
     const quoteId = workRequest.quote?.id || (currentQuote as any)?.id;
     if (!quoteId) {
@@ -7074,7 +7119,16 @@ export function QuoteToContractEditor({
                             {Number(progress.pendingCount) > 0 && (
                               <p className="mt-1 text-[11px] text-amber-400">
                                 {progress.pendingCount} payment{Number(progress.pendingCount) === 1 ? '' : 's'} started
-                                {' '}and never confirmed — check before billing again.
+                                {' '}and never confirmed.{' '}
+                                {/* Offered here because this is where the doubt is. */}
+                                <button
+                                  type="button"
+                                  onClick={reconcilePayments}
+                                  disabled={reconciling}
+                                  className="underline decoration-dotted hover:text-amber-300 disabled:opacity-50"
+                                >
+                                  {reconciling ? 'Asking Stripe…' : 'Ask Stripe whether they were paid'}
+                                </button>
                               </p>
                             )}
                             {/* The books and the agreement disagreeing is not a
