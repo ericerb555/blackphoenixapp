@@ -6583,17 +6583,19 @@ export function QuoteToContractEditor({
                                   to open the invoices page and find it by
                                   customer name.
 
-                                  It opens the invoices list filtered to THIS
-                                  job rather than claiming to open the one
-                                  document: `?project=` is a filter the
-                                  invoices page already honours, so this works
-                                  today instead of being a link to a deep route
-                                  nobody has built.
+                                  It opens THAT invoice: `?invoice=` is read by
+                                  the invoices page, which waits for its list
+                                  to load and then opens the preview. The
+                                  `?project=` filter rides along so that
+                                  closing the preview leaves this job's
+                                  invoices on screen rather than every invoice
+                                  ever raised.
                                 */}
                                 {(draw as any).invoiceId && (
                                   <a
-                                    href={`/invoices-new?project=${encodeURIComponent(String(workRequest.id || ''))}`}
-                                    title={`Open the invoices for this job — this draw raised ${(draw as any).invoiceId}`}
+                                    href={`/invoices-new?invoice=${encodeURIComponent(String((draw as any).invoiceId))}`
+                                      + `&project=${encodeURIComponent(String(workRequest.id || ''))}`}
+                                    title={`Open invoice ${(draw as any).invoiceId}`}
                                     className="rounded border border-blue-500/30 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-blue-300 transition hover:bg-blue-500/10"
                                   >
                                     view invoice

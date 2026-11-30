@@ -121,3 +121,46 @@ test('a SIGNED quote keeps apportioning what the customer agreed to', () => {
   const signed = { agreedTotal: 18000, totalCost: 20000, laborSubtotal: 8000 };
   assert.equal(contractTotalOf(signed), 18000);
 });
+
+/* ── back to the invoice a draw raised ──────────────────────────────────── */
+
+test('AN INVOICED DRAW LINKS TO THAT INVOICE, not to a list', () => {
+  /*
+   * Eric, 2026-11-30: "i can pull that ivoice back in the quote editor yet?"
+   * and then "yes add the deep link to open that invoice".
+   *
+   * Raising an invoice from a draw marked it `invoiced` and stored the invoice
+   * id on it — the trail was in the data and nothing surfaced it, so the only
+   * way back was the invoices page and a hunt by customer name.
+   */
+  assert.match(editor, /\(draw as any\)\.invoiceId && \(/, 'only a draw that raised one');
+  assert.match(editor, /\/invoices-new\?invoice=\$\{encodeURIComponent\(String\(\(draw as any\)\.invoiceId\)\)\}/);
+  // The job filter rides along, so closing the preview leaves this job's
+  // invoices on screen rather than every invoice ever raised.
+  assert.match(editor, /&project=\$\{encodeURIComponent\(String\(workRequest\.id \|\| ''\)\)\}/);
+});
+
+test('the invoices page opens it AFTER the list has loaded', () => {
+  /*
+   * The invoices arrive asynchronously. A lookup that ran once on mount would
+   * find nothing and silently do nothing, which is indistinguishable from a
+   * broken link — so the effect depends on the list and waits for it.
+   */
+  const page = readFileSync('src/app/pages/InvoicesNew.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(page, /\}, \[deepLinkedInvoice, invoices\]\);/, 'it waits for the invoices');
+  assert.match(page, /if \(!deepLinkedInvoice \|\| openedDeepLink\.current \|\| !invoices\.length\) return;/);
+
+  // Once per id: without the guard, closing the preview re-opens it on the
+  // next render and the only way out of the screen is the back button.
+  assert.match(page, /const openedDeepLink = useRef\(false\);/);
+  assert.match(page, /openedDeepLink\.current = true;/);
+
+  // Matched on either the id or the human invoice number, because a link
+  // pasted from a document carries the number.
+  assert.match(page, /String\(inv\?\.invoice_number \|\| ''\) === deepLinkedInvoice/);
+
+  // A miss is SAID, not swallowed. "Nothing happened" is the one response
+  // that leaves somebody clicking the link again.
+  assert.match(page, /That invoice could not be found\./);
+});
