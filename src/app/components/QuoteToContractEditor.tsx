@@ -4750,7 +4750,11 @@ export function QuoteToContractEditor({
                   /* Spelled out rather than built from `tiles.length` — a
                      class name assembled at runtime is one Tailwind never
                      sees and therefore never emits. */
-                  const columns = tiles.length <= 3 ? 'grid-cols-3'
+                  /* Two across on a phone, never three: a tile holding "$21,371.55" at
+                     text-2xl needs about 140px, and three columns at 390px give
+                     it 105. The same squeeze that turned the contract cards
+                     into vertical text. */
+                  const columns = tiles.length <= 3 ? 'grid-cols-2 sm:grid-cols-3'
                     : tiles.length === 4 ? 'grid-cols-2 md:grid-cols-4'
                     : 'grid-cols-2 md:grid-cols-3';
 
@@ -7051,14 +7055,20 @@ export function QuoteToContractEditor({
                   )}
                 </div>
 
-                {/* Customer Info */}
-                <div className="grid grid-cols-2 gap-4 mb-6">
+                {/*
+                  Customer Info — stacked on a phone, for the same reason as
+                  the contract cards below. Worse here, in fact: an email
+                  address contains no spaces, so in a 140px column it does not
+                  wrap, it breaks mid-word or runs out of the card.
+                */}
+                <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="bg-gradient-to-br from-[#0A0A0A] to-[#1a1a1a] border border-gray-700 rounded-lg p-4">
                     <div className="flex items-center gap-2 mb-2">
                       <Mail className="w-4 h-4 text-[#ea580c]" />
                       <div className="text-sm text-gray-400">Email</div>
                     </div>
-                    <div className="text-white font-semibold">{workRequest.customerEmail}</div>
+                    {/* `break-all`, because an address has no space to break at. */}
+                    <div className="break-all font-semibold text-white">{workRequest.customerEmail}</div>
                   </div>
                   {workRequest.customerPhone && (
                     <div className="bg-gradient-to-br from-[#0A0A0A] to-[#1a1a1a] border border-gray-700 rounded-lg p-4">
@@ -7155,7 +7165,7 @@ export function QuoteToContractEditor({
                     {/* Contract Type Selection */}
                     {!currentQuote.contractTypeSelected ? (
                       <div className="space-y-4">
-                        <div className="bg-gradient-to-br from-purple-500/10 to-blue-500/10 border-2 border-purple-500/50 rounded-xl p-6">
+                        <div className="rounded-xl border-2 border-purple-500/50 bg-gradient-to-br from-purple-500/10 to-blue-500/10 p-4 sm:p-6">
                           <div className="flex items-center gap-3 mb-4">
                             <Sparkles className="w-8 h-8 text-purple-400" />
                             <div>
@@ -7164,7 +7174,27 @@ export function QuoteToContractEditor({
                             </div>
                           </div>
                           
-                          <div className="grid grid-cols-2 gap-4">
+                          {/*
+                            ONE COLUMN ON A PHONE.
+
+                            Eric, 2026-11-30: "the two contract button are not
+                            legablie the coloums are really long and the words
+                            go vertical."
+
+                            `grid-cols-2` with no breakpoint. At 390px the two
+                            cards get about 95px of text width each once the
+                            page padding, the card's own p-6 and the gap are
+                            taken out — so "Soroban", "BLOCKCHAIN" and
+                            "milestones" have nowhere to break and wrap one
+                            letter per line, which is the vertical text. The
+                            columns then run the height of the screen.
+
+                            Stacked below `sm`, side by side above it. The
+                            padding and the 64px icons come down on small
+                            screens too, because they were most of what was
+                            squeezing the words.
+                          */}
+                          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                             {/* Standard Contract */}
                             <button
                               onClick={() => {
@@ -7183,11 +7213,11 @@ export function QuoteToContractEditor({
                                   description: 'Traditional contract with manual milestone tracking'
                                 });
                               }}
-                              className="group bg-gradient-to-br from-blue-500/10 to-blue-600/10 border-2 border-blue-500/50 hover:border-blue-400 hover:shadow-[0_0_20px_rgba(59,130,246,0.4)] rounded-xl p-6 transition-all"
+                              className="group bg-gradient-to-br from-blue-500/10 to-blue-600/10 border-2 border-blue-500/50 hover:border-blue-400 hover:shadow-[0_0_20px_rgba(59,130,246,0.4)] rounded-xl p-5 sm:p-6 transition-all"
                             >
                               <div className="flex flex-col items-center text-center">
-                                <FileText className="w-16 h-16 text-blue-400 mb-4 group-hover:scale-110 transition-transform" />
-                                <h5 className="text-lg font-bold text-white mb-2">Standard Contract</h5>
+                                <FileText className="mb-4 h-12 w-12 text-blue-400 transition-transform group-hover:scale-110 sm:h-16 sm:w-16" />
+                                <h5 className="mb-2 text-balance text-lg font-bold text-white">Standard Contract</h5>
                                 <p className="text-sm text-gray-400 mb-4">
                                   Traditional legal contract with manual payment processing and milestone tracking
                                 </p>
@@ -7230,7 +7260,7 @@ export function QuoteToContractEditor({
                                   description: 'Blockchain-powered contract with automated escrow and payments'
                                 });
                               }}
-                              className="group bg-gradient-to-br from-purple-500/10 to-purple-600/10 border-2 border-purple-500/50 hover:border-purple-400 hover:shadow-[0_0_20px_rgba(168,85,247,0.4)] rounded-xl p-6 transition-all relative overflow-hidden"
+                              className="group bg-gradient-to-br from-purple-500/10 to-purple-600/10 border-2 border-purple-500/50 hover:border-purple-400 hover:shadow-[0_0_20px_rgba(168,85,247,0.4)] rounded-xl p-5 sm:p-6 transition-all relative overflow-hidden"
                             >
                               <div className="absolute top-2 right-2">
                                 <span className="px-2 py-1 bg-purple-500 text-white text-xs font-bold rounded-full">
@@ -7238,8 +7268,8 @@ export function QuoteToContractEditor({
                                 </span>
                               </div>
                               <div className="flex flex-col items-center text-center">
-                                <Sparkles className="w-16 h-16 text-purple-400 mb-4 group-hover:scale-110 transition-transform" />
-                                <h5 className="text-lg font-bold text-white mb-2">Soroban Smart Contract</h5>
+                                <Sparkles className="mb-4 h-12 w-12 text-purple-400 transition-transform group-hover:scale-110 sm:h-16 sm:w-16" />
+                                <h5 className="mb-2 text-balance text-lg font-bold text-white">Soroban Smart Contract</h5>
                                 <p className="text-sm text-gray-400 mb-4">
                                   Blockchain-based contract on Stellar network with automated escrow and milestone payments
                                 </p>

@@ -658,7 +658,10 @@ export default function CustomerQuoteApproval() {
             {/* Each block appears only where the record has something to put in
                 it. An empty "Project Location" heading over a blank line is how
                 the old merge advertised that it had nothing. */}
-            <div className="grid grid-cols-2 gap-4">
+            {/* Stacked on a phone: an email address has no space to break
+                at, so in a 140px column it breaks mid-word or runs out of
+                the card. */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {(quote.customerName || quote.customerEmail || quote.customerPhone) && (
                 <div className="flex items-start gap-3">
                   <User className="w-5 h-5 text-[#ea580c] mt-0.5" />
@@ -668,7 +671,7 @@ export default function CustomerQuoteApproval() {
                       <div className="text-white font-medium">{quote.customerName}</div>
                     )}
                     {quote.customerEmail && (
-                      <div className="text-gray-400 text-sm">{quote.customerEmail}</div>
+                      <div className="break-all text-sm text-gray-400">{quote.customerEmail}</div>
                     )}
                     {quote.customerPhone && (
                       <div className="text-gray-400 text-sm">{quote.customerPhone}</div>
@@ -1008,11 +1011,23 @@ export default function CustomerQuoteApproval() {
           </h2>
           <p className="text-gray-400 mb-6">Choose how you'd like to execute this contract</p>
 
-          <div className="grid grid-cols-2 gap-4">
+          {/*
+            ONE COLUMN ON A PHONE.
+
+            Eric, 2026-11-30: "the two contract button are not legablie the
+            coloums are really long and the words go vertical."
+
+            `grid-cols-2` with no breakpoint. At 390px each card has roughly
+            95px of text width once the page padding, the card's own p-6 and
+            the gap come out — so the headings wrap one letter per line and
+            the columns run the height of the screen. This is the screen a
+            CUSTOMER commits on, which makes it the worse of the two copies.
+          */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {/* Standard Contract */}
             <button
               onClick={() => setContractType('standard')}
-              className={`p-6 rounded-xl border-2 transition-all text-left ${
+              className={`rounded-xl border-2 p-5 text-left transition-all sm:p-6 ${
                 contractType === 'standard'
                   ? 'border-[#ea580c] bg-[#ea580c]/10'
                   : 'border-[#2A2A2A] bg-[#0A0A0A] hover:border-[#ea580c]/50'
