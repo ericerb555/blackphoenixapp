@@ -78,3 +78,35 @@ test('and both prefer the agreed total once it exists', () => {
   assert.equal(contractTotalOf(signed), 11750);
   assert.equal(quoteTotal(signed), 11750);
 });
+
+/* ── Michael Saverse's quote, 2026-11-29 ─────────────────────────────────── */
+
+test("MICHAEL'S QUOTE: totalCost is the price, total is the first draft", () => {
+  /*
+   * Measured in production. `pipeline_wr_1795195448482_1wag8` carried
+   * `total: 57924.44` against `totalCost: 53545.47` — the auto-draft's opening
+   * estimate against the price Eric actually built, $4,378.97 apart. Every
+   * other field, every subtotal, matched between the two stored copies; only
+   * this scalar disagreed.
+   *
+   * Eric, asked which was right: "the 53545 is the correct one."
+   *
+   * His five draws sum to exactly 53,545.47, which is the independent check:
+   * the schedule was always apportioning the right figure, and the readers
+   * that showed 57,924.44 were the ones bypassing this helper.
+   */
+  const michael = { totalCost: 53545.47, total: 57924.44 };
+  assert.equal(quoteTotal(michael), 53545.47);
+  assert.equal(contractTotalOf(michael), 53545.47);
+
+  const draws = [17000, 20000, 10000, 6069.87, 475.6];
+  const summed = Math.round(draws.reduce((a, b) => a + b, 0) * 100) / 100;
+  assert.equal(summed, 53545.47, 'the schedule agrees with totalCost, not total');
+  assert.equal(summed, quoteTotal(michael));
+});
+
+test('a quote with ONLY the legacy total still yields it', () => {
+  // The reason `total` stays in the list at all: a record old enough to have
+  // nothing else must give a number rather than a null.
+  assert.equal(quoteTotal({ total: 57924.44 }), 57924.44);
+});

@@ -37,6 +37,7 @@ import * as kv from "./kv_store.tsx";
 import { readWorkRequests, workRequestBelongsTo } from "./workRequestStore.ts";
 import { trustedRole, ADMIN_ROLE_SET } from "./trustedRole.ts";
 import { CRM_CONTACTS_KEY } from "./crmContacts.ts";
+import { quoteTotal } from "./quoteTotal.ts";
 
 const app = new Hono();
 
@@ -156,7 +157,10 @@ app.get("/context", requireStaff, async (c) => {
 
     const quotes = (quotesRaw || []).filter(mine).map((q: any) => ({
       id: q.id, number: q.number, type: q.type, status: q.status,
-      total: q.total ?? null, issueDate: q.issueDate, updatedAt: q.updatedAt,
+      /* Through the shared precedence. `q.total` is legacy and unmaintained —
+         the editor recomputes `totalCost` and leaves `total` at the first draft,
+         so this column showed a figure nobody had quoted since. */
+      total: quoteTotal(q), issueDate: q.issueDate, updatedAt: q.updatedAt,
     }));
 
     const invoices = (invoicesRaw || []).filter(mine).map((i: any) => ({

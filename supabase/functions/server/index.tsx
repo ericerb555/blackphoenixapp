@@ -18820,6 +18820,35 @@ app.put('/make-server-3eae23a6/quotes/:id', async (c) => {
     if (!existing) return c.json({ success: false, error: 'Quote not found.' }, 404);
     const body = stripBase64(await c.req.json().catch(() => ({})));
     const updated = { ...existing, ...body, id, updatedAt: new Date().toISOString() };
+
+    /*
+     * THE LEGACY `total` IS KEPT IN STEP, so it stops being a second answer.
+     *
+     * The editor recomputes `totalCost` on every edit and has never written
+     * `total`, so `total` holds whatever the quote was FIRST drafted as and
+     * drifts from there. Michael Saverse's quote read 57,924.44 under `total`
+     * against 53,545.47 under `totalCost` — the auto-draft's opening estimate
+     * versus the price Eric actually built, four thousand dollars apart. Eric
+     * confirmed 53,545.47 is the real one.
+     *
+     * `quoteTotal` already ranks `total` last for this reason and every screen
+     * that uses it is right. The problem is the ones that do not: the code
+     * tracker's job value and the design centre's dossier both read `.total`
+     * directly and showed a figure nobody had quoted since the first draft.
+     * Those are fixed, but the next naive reader would be wrong again while a
+     * stale number sits in the record.
+     *
+     * So the record stops disagreeing with itself. Nothing compares the two
+     * fields — checked — and nothing treats `total` as a snapshot of the
+     * original estimate; `quoteTotal.ts` calls it legacy and unmaintained.
+     *
+     * ONLY WHEN `totalCost` IS A REAL FIGURE. A patch that does not touch the
+     * money must not rewrite it, and a zero or absent `totalCost` is not a
+     * price — it is an edit about something else.
+     */
+    const maintained = Number(updated.totalCost);
+    if (Number.isFinite(maintained) && maintained > 0) updated.total = maintained;
+
     await kv.set(`quote:${id}`, updated);
     return c.json({ success: true, quote: updated });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to update quote.' }, 500); }
