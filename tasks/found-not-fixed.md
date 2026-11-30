@@ -1324,3 +1324,20 @@ spinner up permanently, with no error shown and no retry. "The pipeline never
 loads" is one exception away at any time. Now in a `finally`, with the error
 logged: an empty board with its filters and its refresh button is more use than
 a spinner over data that had already arrived.
+---
+
+## `prune_security_audit_log` ships without a pinned `search_path` (2026-11-19)
+
+`tests/migrationSearchPath.test.ts` fails on `main`:
+
+    20261119220000_log_retention_policy_and_nightly_prune.sql:
+      public.prune_security_audit_log
+
+The suite is otherwise green — 4138 of 4139. The test states the remedy:
+add `set search_path = ''` to the declaration if every object reference in
+the body is schema-qualified, `= public` if not.
+
+**Why it is not fixed here:** the migration landed today and is not mine; the
+session that wrote it may still have it open, and editing another session's
+in-flight migration is how two people write the same file. It is a security
+pin on a function that runs nightly, so it should not sit long.
