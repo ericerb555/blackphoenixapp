@@ -37,6 +37,7 @@ import { Loader2, Plus, Check, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../../lib/supabase';
 import { API_BASE_URL } from '../../lib/apiConfig';
+import { ACTION_QUIET, ACTION_DANGER } from '../../lib/actionButtons';
 
 const API = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -58,6 +59,15 @@ interface MyPlan {
   addOns?: string[];
   available?: AvailableAddOn[];
   monthlyTotalCents?: number | null;
+  /* Whether this plan can be stopped, and whether it already has been. The
+     server answers both — a trial has nothing to cancel, and a button offered
+     there would fail on press. */
+  cancellation?: {
+    canCancel?: boolean;
+    scheduled?: boolean;
+    requestedAt?: string | null;
+    endsAt?: string | null;
+  };
   totalBasis?: 'subscription' | 'trial' | 'free';
 }
 
@@ -72,6 +82,9 @@ export default function SubscriptionAddOnsPanel() {
   const [failed, setFailed] = useState(false);
   const [ticked, setTicked] = useState<string[]>([]);
   const [buying, setBuying] = useState<string | null>(null);
+  /* Stopping the plan, and changing your mind about stopping it. */
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -133,6 +146,71 @@ export default function SubscriptionAddOnsPanel() {
       toast.error(error?.message || 'That could not be added.');
     } finally {
       setBuying(null);
+    }
+  };
+
+  /**
+   * STOP THE PLAN, AT THE END OF WHAT THEY PAID FOR.
+   *
+   * Eric, 2026-11-30: *"fix the cancellation issue"*. Until this there was no
+   * way for a subscriber to stop a charge from inside the app at all, which
+   * sends them to their bank instead — and a chargeback on a subscription is
+   * the one Stripe is least forgiving about.
+   *
+   * Two steps on purpose. The first press asks, the second does it: this is
+   * the one control on the screen that cannot be undone by pressing it again,
+   * and a mis-tap on a phone should not end somebody's plan.
+   *
+   * The date comes back from the server, which got it from Stripe. The page
+   * does not work out when access ends — the period end is Stripe's fact, and
+   * a page that guessed it would eventually tell somebody the wrong day.
+   */
+  const stopPlan = async () => {
+    setCancelBusy(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) throw new Error('Sign in again, then try that once more.');
+      const res = await fetch(`${API}/plan/cancel`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'That did not go through.');
+      const until = data.endsAt ? new Date(data.endsAt).toLocaleDateString() : null;
+      toast.success(
+        until ? `Cancelled. You keep your plan until ${until}.` : 'Cancelled at the end of this period.',
+      );
+      setConfirmingCancel(false);
+      await load();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not cancel that plan.', { duration: 8000 });
+    } finally {
+      setCancelBusy(false);
+    }
+  };
+
+  /** They changed their mind before it ran out, and Stripe still has it open. */
+  const keepPlan = async () => {
+    setCancelBusy(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) throw new Error('Sign in again, then try that once more.');
+      const res = await fetch(`${API}/plan/resume`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'That did not go through.');
+      toast.success('Your plan is staying on.');
+      await load();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not resume that plan.', { duration: 8000 });
+    } finally {
+      setCancelBusy(false);
     }
   };
 
@@ -198,6 +276,79 @@ export default function SubscriptionAddOnsPanel() {
             <strong className="tabular-nums">{money(previewCents)}</strong>. Nothing changes
             until you add it.
           </p>
+        )}
+
+        {/*
+          ALREADY CANCELLED: what they have, and until when.
+
+          Shown before the cancel control and in place of it, because somebody
+          who cancels and sees the same button again assumes it did not work
+          and cancels again through their bank.
+        */}
+        {plan?.cancellation?.scheduled && (
+          <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3">
+            <p className="text-sm font-bold text-amber-200">
+              This plan is set to stop
+              {plan.cancellation.endsAt
+                ? ` on ${new Date(plan.cancellation.endsAt).toLocaleDateString()}`
+                : ' at the end of this billing period'}.
+            </p>
+            <p className="mt-1 text-xs text-amber-200/80">
+              Nothing more will be charged. You keep everything on the plan until then.
+            </p>
+            <button
+              onClick={() => void keepPlan()}
+              disabled={cancelBusy}
+              className={`mt-3 ${ACTION_QUIET}`}
+            >
+              {cancelBusy ? 'Just a moment…' : 'Keep my plan'}
+            </button>
+          </div>
+        )}
+
+        {/*
+          THE CANCEL CONTROL, offered only when there is something to cancel.
+
+          `canCancel` is the server's answer: a trial or a hand-placed grant has
+          no Stripe subscription behind it, and a button there would fail on
+          press. Two steps, because this is the one control on this screen that
+          pressing again does not undo.
+        */}
+        {plan?.cancellation?.canCancel && !plan?.cancellation?.scheduled && (
+          <div className="mt-4 border-t border-[#2A2A2A] pt-4">
+            {!confirmingCancel ? (
+              <button
+                onClick={() => setConfirmingCancel(true)}
+                className="text-xs font-bold text-gray-400 underline underline-offset-4 hover:text-white"
+              >
+                Cancel my plan
+              </button>
+            ) : (
+              <div className="rounded-lg border border-red-500/30 bg-red-500/5 px-4 py-3">
+                <p className="text-sm font-bold text-white">Stop this plan?</p>
+                <p className="mt-1 text-xs text-gray-300">
+                  You keep it until the end of the period you have already paid for, and
+                  nothing is charged after that. Your add-ons stop with it.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    onClick={() => void stopPlan()}
+                    disabled={cancelBusy}
+                    className={ACTION_DANGER}
+                  >
+                    {cancelBusy ? 'Cancelling…' : 'Yes, cancel it'}
+                  </button>
+                  <button
+                    onClick={() => setConfirmingCancel(false)}
+                    disabled={cancelBusy}
+                    className={ACTION_QUIET}
+                  >
+                    Keep it
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
