@@ -70,7 +70,19 @@ test('cash, cheque and bank transfer carry no fee', () => {
 
 /* ── where it is applied ────────────────────────────────────────────────── */
 
-const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+/*
+ * Line endings normalised on the way in.
+ *
+ * This file is checked out CRLF on Windows, and the slice below looks for
+ * `\n  return out;\n}` to find the end of a function. With CRLF that
+ * `indexOf` returns -1, `slice(0, -1)` keeps almost the whole file, and the
+ * test fails on the length guard — on a machine where nothing is wrong.
+ *
+ * A source-text assertion must not also be a line-ending assertion, so every
+ * read here is LF regardless of what git handed us.
+ */
+const server = readFileSync('supabase/functions/server/index.tsx', 'utf8')
+  .split('\r\n').join('\n');
 
 test('THE SERVICES CHECKOUT NOW ADDS IT', () => {
   assert.match(server, /const cardFee = methodCarriesCardFee\(paymentMethod\) \? cardFeeOn\(amount \+ tip\) : 0/);
