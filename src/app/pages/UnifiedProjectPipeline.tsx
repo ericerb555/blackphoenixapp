@@ -2285,7 +2285,24 @@ export default function UnifiedProjectPipeline() {
                   confident number with nothing behind it.
                 */}
                 {(() => {
-                  const money = jobFinancials(quoteTotal(selectedItem.quote), invoicesByJobId.get(selectedItem.id));
+                  /*
+                    PAYMENTS, NOT ONLY INVOICES.
+
+                    Eric, 2026-11-30: "the paid amount is shown as 0.00 and it
+                    fully paid … we can not have miss matching amounts this is
+                    very important." His demo quote was paid in full by two
+                    draws, which raise no invoice — and every figure here came
+                    from invoices, so it read zero.
+
+                    `directPaidTotal` is the part with no invoice behind it,
+                    summed by `paymentProgress` on the server so this does not
+                    become a second opinion about the same money.
+                  */
+                  const money = jobFinancials(
+                    quoteTotal(selectedItem.quote),
+                    invoicesByJobId.get(selectedItem.id),
+                    Number(progressFor(selectedItem)?.directPaidTotal) || 0,
+                  );
                   if (money.quoted === null && money.invoiceCount === 0) return null;
                   const fmt = (n: number) => `${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
                   return (
@@ -2300,8 +2317,14 @@ export default function UnifiedProjectPipeline() {
                           <dd className="tabular-nums text-white">{fmt(money.invoiced)}{money.invoiceCount > 1 ? ` (${money.invoiceCount})` : ''}</dd></div>
                         <div className="flex justify-between"><dt className="text-gray-500">Paid</dt>
                           <dd className="tabular-nums text-emerald-300">{fmt(money.paid)}</dd></div>
+                        {/*
+                          WHAT THEY STILL OWE, which is not the same as what is
+                          unpaid on invoices. `outstanding` only knows invoices,
+                          so on a job collected entirely through its schedule it
+                          is zero whether they have paid everything or nothing.
+                        */}
                         <div className="flex justify-between"><dt className="text-gray-500">Owed</dt>
-                          <dd className={`tabular-nums ${money.outstanding > 0 ? 'text-amber-300' : 'text-gray-400'}`}>{fmt(money.outstanding)}</dd></div>
+                          <dd className={`tabular-nums ${(money.stillToCollect ?? money.outstanding) > 0 ? 'text-amber-300' : 'text-gray-400'}`}>{fmt(money.stillToCollect ?? money.outstanding)}</dd></div>
                         {money.toInvoice !== null && money.toInvoice > 0 && (
                           <div className="flex justify-between border-t border-white/5 pt-1.5"><dt className="text-gray-500">Still to bill</dt>
                             <dd className="tabular-nums text-cyan-300">{fmt(money.toInvoice)}</dd></div>

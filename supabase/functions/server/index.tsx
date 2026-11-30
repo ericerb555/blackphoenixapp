@@ -14721,6 +14721,40 @@ app.post('/make-server-3eae23a6/invoices', async (c) => {
      * date-plus-id. All of that is now pinned by tests/invoiceDraft.test.ts.
      */
     if (!requestedDraft && !recipient.customerEmail) return c.json({ success: false, error: 'A recipient email is required before an invoice can be issued.' }, 400);
+
+    /*
+     * A DRAW THAT HAS BEEN PAID CANNOT BE BILLED AGAIN.
+     *
+     * Eric, 2026-11-30: "i should not be able to bill out something already
+     * paid."
+     *
+     * The editor only offers the Raise-invoice button on a `pending` draw, so
+     * this closes the rest of the door: a stale page, a second tab, a retry
+     * after a slow response, or anything calling the route directly. A guard
+     * that lives only in a disabled button is not a guard — and what it would
+     * produce here is a second invoice for money already in the bank, sent to
+     * the customer who paid it.
+     *
+     * Read from the quote this server holds, never from the request. The
+     * browser is the one party whose copy of the schedule may be minutes old.
+     */
+    const billedQuoteId = String(body.quoteId || body.quote_id || '').trim();
+    const billedDrawId = String(body.drawId || body.draw_id || '').trim();
+    if (billedQuoteId && billedDrawId) {
+      const quoteForDraw = await kv.get(`quote:${billedQuoteId}`).catch(() => null) as any;
+      const theDraw = drawById(quoteForDraw?.paymentSchedule, billedDrawId);
+      const drawStatus = String(theDraw?.status || '').trim().toLowerCase();
+      if (drawStatus === 'paid') {
+        return c.json({
+          success: false,
+          error: `${theDraw?.label || 'That payment'} has already been paid, so it cannot be invoiced again.`,
+          alreadyPaid: true,
+        }, 409);
+      }
+      /* Already invoiced is a softer case and stays allowed: re-raising after
+         deleting a draft is ordinary, and `recall` is the deliberate way back.
+         Only money that has arrived is refused. */
+    }
     const now = new Date().toISOString();
     const built = buildInvoiceRecord(body, { recipient, createdBy: user.email, now });
     if (built.postedTotalIgnored !== null) {

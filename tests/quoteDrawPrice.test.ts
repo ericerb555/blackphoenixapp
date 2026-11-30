@@ -344,3 +344,46 @@ test('A CLOSE MAY NEVER OVERWRITE MONEY THAT ARRIVED', () => {
   // by a recall, never by an abandoned checkout.
   assert.ok(!/paymentSchedule/.test(body), 'closing a checkout must not edit the schedule');
 });
+
+/* ── a paid draw cannot be billed again ──────────────────────────────────── */
+
+test('POST /invoices REFUSES A DRAW THAT HAS BEEN PAID', () => {
+  /*
+   * Eric, 2026-11-30: "i should not be able to bill out something already
+   * paid."
+   *
+   * The editor only offers the Raise-invoice button on a `pending` draw, so
+   * this is the rest of the door: a stale page, a second tab, a retry after a
+   * slow response, or anything calling the route directly. What it would
+   * otherwise produce is a second invoice for money already in the bank, sent
+   * to the customer who paid it.
+   *
+   * Source-text assertions, because `index.tsx` is a Deno function the test
+   * runner cannot import.
+   */
+  const src = readFileSync('supabase/functions/server/index.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  const from = src.slice(src.indexOf("app.post('/make-server-3eae23a6/invoices'"));
+  const handler = from.slice(0, from.indexOf('\napp.'));
+  assert.ok(handler.length > 500, 'the handler was located');
+
+  // The draw is read from the stored quote, never from the request body.
+  assert.match(handler, /kv\.get\(`quote:\$\{billedQuoteId\}`\)/);
+  assert.match(handler, /drawById\(quoteForDraw\?\.paymentSchedule, billedDrawId\)/);
+  // Paid is refused, with a 409 rather than a 400: the request is well formed
+  // and the state is what says no.
+  assert.match(handler, /drawStatus === 'paid'/);
+  assert.match(handler, /alreadyPaid: true/);
+  assert.match(handler, /\}, 409\);/);
+});
+
+test('but an already-INVOICED draw is still allowed to be re-raised', () => {
+  // Re-raising after deleting a draft is ordinary, and `recall` is the
+  // deliberate way back. Only money that has arrived is refused.
+  const src = readFileSync('supabase/functions/server/index.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  const from = src.slice(src.indexOf("app.post('/make-server-3eae23a6/invoices'"));
+  const handler = from.slice(0, from.indexOf('\napp.'));
+  assert.ok(!/drawStatus === 'invoiced'/.test(handler),
+    'an invoiced draw must not be blocked — only a paid one');
+});

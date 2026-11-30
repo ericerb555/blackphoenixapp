@@ -53,6 +53,17 @@ export interface PaymentProgress {
   contractTotal: number;
   /** What actually arrived, from payment records only. */
   paidTotal: number;
+  /**
+   * Of that, what arrived with NO invoice behind it — a deposit, a draw.
+   *
+   * Reported separately because an invoice already carries its own payments in
+   * `paid_amount`, so anything adding the two together needs to know which is
+   * which or it reports the money twice. `jobFinancials` is that caller: its
+   * figures come from invoices, and this is the part it would otherwise miss
+   * entirely — which is how Eric's demo quote read "Paid 0.00" while fully
+   * paid by its draws.
+   */
+  directPaidTotal: number;
   /** Contract less paid, never below zero. */
   remaining: number;
   /** 0–100, for a bar. Zero when there is no contract figure to divide by. */
@@ -103,6 +114,10 @@ export function paymentProgress(quote: any, payments: any[] = []): PaymentProgre
      card and the tip is the crew's, and neither reduces what is owed on the
      contract. */
   const paidTotal = money(landed.reduce((sum: number, p: any) => sum + money(p.amount), 0));
+  /* The part with no invoice behind it. See the field note. */
+  const directPaidTotal = money(landed
+    .filter((p: any) => !String(p?.invoiceId ?? p?.invoice_id ?? "").trim())
+    .reduce((sum: number, p: any) => sum + money(p.amount), 0));
 
   /* The contract figure, preferring what the schedule adds up to when there is
      one — the draws are what the customer agreed to pay, and a stored total
@@ -145,6 +160,7 @@ export function paymentProgress(quote: any, payments: any[] = []): PaymentProgre
   return {
     contractTotal,
     paidTotal,
+    directPaidTotal,
     remaining: Math.max(0, money(contractTotal - paidTotal)),
     percentPaid: contractTotal > 0 ? Math.min(100, Math.round((paidTotal / contractTotal) * 100)) : 0,
     next,
