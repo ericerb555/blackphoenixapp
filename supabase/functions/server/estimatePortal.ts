@@ -92,9 +92,15 @@ export function customerStageOf(status: unknown): { stage: string; says: string 
  * default the moment anybody forgets.
  *
  * The figures ARE included, and that is not a slip: the customer has already
- * been shown the price, the range and the hourly rates on the page where they
+ * been shown the price, the range and the breakdown on the page where they
  * asked us to confirm. Withholding them now would make the portal useless
  * without making anything private.
+ *
+ * What the breakdown may NOT carry is the rate card, which is why `lines` goes
+ * through `customerFacingLines` rather than straight out. Eric's call,
+ * 2026-11-29: *"we can hide the rates disposal rate. show the trip cost
+ * minimum cost and the final rate as well as the tire cost fridge,
+ * electronics exc"*.
  */
 export function customerEstimateView(estimate: any): Record<string, unknown> | null {
   if (!estimate?.id) return null;
@@ -118,7 +124,7 @@ export function customerEstimateView(estimate: any): Record<string, unknown> | n
     cost: estimate.cost ?? null,
     volumeCuYd: estimate.volumeCuYd ?? null,
     loads: estimate.loads ?? null,
-    lines: Array.isArray(estimate.lines) ? estimate.lines : [],
+    lines: customerFacingLines(estimate.lines),
 
     /* Why it is not a firm number, when it is not. */
     needsSiteVisit: Boolean(estimate.needsSiteVisit),
@@ -127,6 +133,102 @@ export function customerEstimateView(estimate: any): Record<string, unknown> | n
     refused: Array.isArray(estimate.refused) ? estimate.refused : [],
     notes: Array.isArray(estimate.notes) ? estimate.notes : [],
   };
+}
+
+/**
+ * What we charge, with what it costs us taken back out.
+ *
+ * ERIC'S CALL, 2026-11-29: *"we can hide the rates disposal rate. show the
+ * trip cost minimum cost and the final rate as well as the tire cost fridge,
+ * electronics exc"*.
+ *
+ * WHY THE BREAKDOWN WAS THE LEAK, NOT THE ENDPOINT
+ *
+ * Every line arrives with a quantity beside its cost, so a reader divides one
+ * by the other and has the figure: 5 crew hours against $200 is the labour
+ * rate, 2.4 tons against $264 is the gate fee per ton. `GET /rates` is staff
+ * only and calls those numbers "competitors' homework" — and the itemisation
+ * handed them to anybody who priced a garage with no account.
+ *
+ * WHAT KEEPS ITS QUANTITY, AND WHY THOSE
+ *
+ * The trip, the minimum and the per-item surcharges, because each of those IS
+ * the price rather than a rate behind it: a dump fee per truckload, the floor
+ * under a job, $35 for a tyre. Somebody querying a mattress charge has to be
+ * able to see the mattress charge.
+ *
+ * WHAT MERGES
+ *
+ * Labour, demolition and disposal, into one amount with no quantity beside it.
+ *
+ * Merged rather than dropped, because lines that do not add up to the total
+ * make a page look like it is hiding something, which is worse than a line
+ * that is simply not itemised. Merged rather than kept-without-quantities,
+ * because labour and disposal as separate amounts, against the crew hours and
+ * tonnage printed on the same page, are two equations in two unknowns.
+ *
+ * The STORED estimate keeps every figure. This is a view, not a write: when a
+ * number is disputed the office still has to see what made it.
+ */
+const MERGED_KINDS = new Set(['labour', 'demolition', 'disposal']);
+
+const MERGED_LABEL = 'Labour, loading and disposal';
+
+export function customerFacingLines(lines: unknown): any[] {
+  if (!Array.isArray(lines)) return [];
+
+  const out: any[] = [];
+  let merged: any = null;
+
+  for (const line of lines) {
+    if (!line || typeof line !== 'object') continue;
+    if (!MERGED_KINDS.has(String((line as any).kind || ''))) {
+      out.push(line);
+      continue;
+    }
+    const cost = Number((line as any).cost) || 0;
+    if (!merged) {
+      /*
+       * Takes the position of the FIRST line it swallows, so the breakdown
+       * still reads in the order the job was priced in.
+       */
+      merged = { kind: 'work', label: MERGED_LABEL, cost, assumed: Boolean((line as any).assumed) };
+      out.push(merged);
+      continue;
+    }
+    merged.cost += cost;
+    merged.assumed = merged.assumed || Boolean((line as any).assumed);
+  }
+
+  if (merged) merged.cost = Math.round(merged.cost * 100) / 100;
+  return out;
+}
+
+/**
+ * The stored estimate, with every figure the rate card can be read back from.
+ *
+ * A DENYLIST, DELIBERATELY, AND ONLY HERE
+ *
+ * `customerEstimateView` above is an allowlist and has to stay one. This is
+ * the other shape: what `/read` and `/confirm-anonymous` answer is the record
+ * the estimator panel was built around, and projecting THAT to a named list
+ * would be a third copy to keep in step with a screen — which is the failure
+ * the quote projections already taught us. So the fields that must not travel
+ * are named instead, in one place, and the test asserts the list.
+ *
+ * `tons` and `labourHours` go because they are the divisors: either one
+ * against the amount beside it gives back the rate `customerFacingLines` just
+ * merged away. `evidence` goes because it carries the whole rate card
+ * verbatim, and no screen has ever read it.
+ */
+export const NOT_IN_A_CUSTOMER_ESTIMATE = ['evidence', 'tons', 'labourHours'] as const;
+
+export function withoutRateCard(estimate: any): any {
+  if (!estimate || typeof estimate !== 'object') return estimate;
+  const view: Record<string, unknown> = { ...estimate };
+  for (const field of NOT_IN_A_CUSTOMER_ESTIMATE) delete view[field];
+  view.lines = customerFacingLines((estimate as any).lines);
+  return view;
 }
 
 /**

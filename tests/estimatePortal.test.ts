@@ -22,7 +22,8 @@ import { join } from 'node:path';
 import {
   estimateTokenKey, estimatePortalRecord, estimatePortalUsable,
   estimatePortalUrl, customerStageOf, customerEstimateView,
-  NEVER_IN_A_CUSTOMER_VIEW,
+  NEVER_IN_A_CUSTOMER_VIEW, customerFacingLines, withoutRateCard,
+  NOT_IN_A_CUSTOMER_ESTIMATE,
 } from '../supabase/functions/server/estimatePortal.ts';
 
 const NOW = '2026-11-20T01:15:29.017Z';
@@ -154,6 +155,145 @@ test('arrays stay arrays even when the record is missing them', () => {
   for (const k of ['lines', 'siteVisitReasons', 'excluded', 'refused', 'notes']) {
     assert.ok(Array.isArray(view[k]), `${k} should be an array, so the page can map it`);
   }
+});
+
+/* ── the rate card ──────────────────────────────────────────── */
+
+
+/**
+ * Eric, 2026-11-29: *"we can hide the rates disposal rate. show the trip cost
+ * minimum cost and the final rate as well as the tire cost fridge,
+ * electronics exc"*.
+ *
+ * The leak was never the staff-only /rates endpoint. It was the itemisation:
+ * a quantity beside an amount is the rate it came from, so 5 crew hours
+ * against $200 is the labour rate and 2.4 tons against $264 is the gate fee.
+ */
+const priced = [
+  { kind: 'demolition', label: 'Demolition labour', quantity: 2, unit: 'crew hours', unitCost: 40, cost: 80 },
+  { kind: 'labour', label: 'Load out and haul', quantity: 5, unit: 'crew hours', unitCost: 40, cost: 200, from: '15 cu yd at 3 cu yd per crew hour' },
+  { kind: 'disposal', label: 'Disposal — mixed household', quantity: 2.4, unit: 'tons', unitCost: 110, cost: 264, from: '16 cu yd at 0.15 tons per cu yd' },
+  { kind: 'trip', label: 'Truck and dump fee', quantity: 1, unit: 'trips', unitCost: 85, cost: 85 },
+  { kind: 'surcharge', label: 'Tyres', quantity: 2, unit: 'items', unitCost: 15, cost: 30 },
+  { kind: 'surcharge', label: 'Fridge or freezer', quantity: 1, unit: 'item', unitCost: 45, cost: 45 },
+  { kind: 'minimum', label: 'Minimum charge', quantity: 1, unit: 'job', unitCost: 0, cost: 0 },
+];
+
+test('labour and disposal become one amount, and nothing divides out', () => {
+  const lines = customerFacingLines(priced);
+
+  const merged = lines.filter((l: any) => l.kind === 'work');
+  assert.equal(merged.length, 1, 'labour, demolition and disposal are one line');
+  assert.equal(merged[0].cost, 544, '80 + 200 + 264, so the breakdown still adds up');
+  assert.equal(merged[0].quantity, undefined, 'a quantity beside it would give back the rate');
+  assert.equal(merged[0].unitCost, undefined);
+  assert.equal(merged[0].unit, undefined);
+
+  const wire = JSON.stringify(lines);
+  assert.ok(!wire.includes('110'), 'the gate fee per ton is on the wire');
+  assert.ok(!wire.includes('crew hour'), 'the crew-hour productivity rate is on the wire');
+  assert.ok(!wire.includes('tons per cu yd'), 'the tonnage conversion is on the wire');
+});
+
+test('the trip, the minimum and the per-item surcharges keep their quantities', () => {
+  const lines = customerFacingLines(priced);
+  const by = (label: string) => lines.find((l: any) => l.label === label) as any;
+
+  assert.equal(by('Truck and dump fee').quantity, 1, 'Eric: show the trip cost');
+  assert.equal(by('Truck and dump fee').cost, 85);
+  assert.equal(by('Minimum charge').quantity, 1, 'Eric: show the minimum cost');
+  assert.equal(by('Tyres').cost, 30, 'Eric: show the tire cost');
+  assert.equal(by('Fridge or freezer').cost, 45, 'Eric: fridge, electronics exc');
+});
+
+test('the lines still sum to what the customer was quoted', () => {
+  const total = (ls: any[]) => Math.round(ls.reduce((n, l) => n + (Number(l.cost) || 0), 0) * 100) / 100;
+  assert.equal(total(customerFacingLines(priced)), total(priced));
+});
+
+test('the order the job was priced in survives the merge', () => {
+  const labels = customerFacingLines(priced).map((l: any) => l.label);
+  assert.deepEqual(labels, [
+    'Labour, loading and disposal',
+    'Truck and dump fee',
+    'Tyres',
+    'Fridge or freezer',
+    'Minimum charge',
+  ]);
+});
+
+test('a record with nothing to merge is left exactly as it was', () => {
+  const only = [{ kind: 'trip', label: 'Truck and dump fee', quantity: 1, unit: 'trips', cost: 85 }];
+  assert.deepEqual(customerFacingLines(only), only);
+  assert.deepEqual(customerFacingLines(undefined), []);
+  assert.deepEqual(customerFacingLines('nonsense'), []);
+});
+
+test('the divisors and the stored rate card do not travel with an estimate', () => {
+  const view = withoutRateCard({
+    ...stored,
+    tons: 2.4,
+    labourHours: 7,
+    lines: priced,
+    evidence: { rates: { laborPerHour: 40, disposalPerTon: { 'mixed-household': 110 }, minimum: 125 } },
+  });
+
+  for (const field of NOT_IN_A_CUSTOMER_ESTIMATE) {
+    assert.equal(field in view, false, field + ' is being sent to the customer');
+  }
+  const wire = JSON.stringify(view);
+  assert.ok(!wire.includes('laborPerHour'), 'the rate card rode out on evidence');
+  assert.ok(!wire.includes('disposalPerTon'), 'the rate card rode out on evidence');
+
+  assert.equal(view.cost.likely, 1112, 'the price itself is untouched');
+  assert.equal(view.lines.length, 5, 'and the breakdown is still a breakdown');
+});
+
+test('withoutRateCard does not invent an estimate out of nothing', () => {
+  assert.equal(withoutRateCard(null), null);
+  assert.equal(withoutRateCard(undefined), undefined);
+});
+
+/**
+ * The portal is one of four exits, and this is the one that proves it uses the
+ * same redaction as the other three rather than a second copy of the rule.
+ */
+test('the portal view carries the merged breakdown, not the itemised one', () => {
+  const view: any = customerEstimateView({ ...stored, lines: priced });
+  assert.equal(view.lines.filter((l: any) => l.kind === 'work').length, 1);
+  assert.ok(!JSON.stringify(view.lines).includes('crew hour'));
+});
+
+test('every customer exit on the estimator goes through the redaction', () => {
+  const code = strip(read('supabase/functions/server/trash-estimator.tsx'));
+
+  /*
+   * FOUR EXITS, AND A FIFTH THAT MUST NOT BE REDACTED.
+   *
+   * /read, ask-us-to-confirm, confirm-anonymous and the customer's own
+   * GET /estimates/:id all answer a record to somebody who is not staff.
+   * /estimates/:id/schedule is staff only and keeps the working — the office
+   * argues about a disputed number with the hours and the tonnage in front of
+   * it, which is the whole reason the stored record keeps them.
+   */
+  assert.match(code, /isStaffActor\(c\) \? estimate : withoutRateCard\(estimate\)/, '/read ships the rate card');
+  assert.match(code, /estimate: withoutRateCard\(updated\), portalUrl/, 'confirm-anonymous ships the rate card');
+  assert.match(code, /estimate: \{ \.\.\.withoutRateCard\(priced\), media \}/, 'the single read ships the rate card');
+  assert.match(code, /staff \? priced : priced\.map/, 'the list ships the rate card to customers');
+
+  const alreadyBranches = code.match(/already: true/g) || [];
+  assert.equal(alreadyBranches.length, 2, 'both already-asked branches still exist');
+  assert.equal(
+    (code.match(/estimate: withoutRateCard\(record\), already: true/g) || []).length,
+    2,
+    'an already-asked estimate is answered with the rate card still on it',
+  );
+});
+
+test('the panel prints a quantity only when a line has one', () => {
+  const panel = read('src/app/components/portals/TrashEstimatePanel.tsx');
+  assert.match(panel, /l\.quantity == null/, 'a merged line would render "undefined undefined"');
+  assert.match(panel, /Number\.isFinite\(Number\(estimate\.labourHours\)\)/, 'crew hours are printed unconditionally');
 });
 
 /* ── the wiring ──────────────────────────────────────────────────────────── */

@@ -72,7 +72,7 @@ import { putIntoCrmSafely } from "./crmContacts.ts";
 import { mintShareToken, hashToken } from "./shareToken.ts";
 import {
   estimateTokenKey, estimatePortalRecord, estimatePortalUsable,
-  estimatePortalUrl, customerEstimateView,
+  estimatePortalUrl, customerEstimateView, withoutRateCard,
 } from "./estimatePortal.ts";
 import { notifyStaffInBackground } from "./staff-notifications.tsx";
 
@@ -786,7 +786,16 @@ trashEstimatorRouter.post("/read", async (c: any) => {
      * The estimate is still recorded and still appears in the dashboard list,
      * so nothing is lost — it is just not worth a phone buzzing.
      */
-    return c.json({ success: true, estimate });
+    /*
+     * STAFF GET THE WORKING, EVERYBODY ELSE GETS THE PRICE.
+     *
+     * The record stored above keeps every figure; what goes on the wire to a
+     * customer or a stranger on a texted link has the rate card taken out of
+     * it — `withoutRateCard` in `estimatePortal.ts` says which figures and
+     * why. Staff price jobs in the field with this same panel and need the
+     * hours and the tonnage, so the gate is the actor, not the route.
+     */
+    return c.json({ success: true, estimate: isStaffActor(c) ? estimate : withoutRateCard(estimate) });
   } catch (err: any) {
     await refund(user, "trash", units);
     await call.failed(err, { summary: "refunded the reserved reads" });
@@ -1033,7 +1042,12 @@ trashEstimatorRouter.get("/estimates", async (c: any) => {
     ? visible.map((r) => withDiscount(r, resolved))
     : visible;
 
-  return c.json({ success: true, estimates: priced, staff });
+  /* The office sees the working; a customer sees their own price. */
+  return c.json({
+    success: true,
+    estimates: staff ? priced : priced.map((r: any) => withoutRateCard(r)),
+    staff,
+  });
 });
 
 /**
@@ -1058,7 +1072,7 @@ trashEstimatorRouter.post("/estimates/:id/ask-us-to-confirm", async (c: any) => 
     return c.json({ success: false, error: "No such estimate." }, 404);
   }
   if (record.confirmationRequestedAt) {
-    return c.json({ success: true, estimate: record, already: true });
+    return c.json({ success: true, estimate: withoutRateCard(record), already: true });
   }
 
   const body = await c.req.json().catch(() => ({}));
@@ -1118,7 +1132,7 @@ trashEstimatorRouter.post("/estimates/:id/ask-us-to-confirm", async (c: any) => 
     console.log(`[trash-estimator] could not notify staff: ${err}`);
   }
 
-  return c.json({ success: true, estimate: updated });
+  return c.json({ success: true, estimate: withoutRateCard(updated) });
 });
 
 /**
@@ -1178,7 +1192,7 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
     return c.json({ success: false, error: "No such estimate." }, 404);
   }
   if (record.confirmationRequestedAt) {
-    return c.json({ success: true, estimate: record, already: true });
+    return c.json({ success: true, estimate: withoutRateCard(record), already: true });
   }
 
   const nowIso = new Date().toISOString();
@@ -1337,7 +1351,7 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
     console.log(`[trash-estimator] could not notify staff: ${err}`);
   }
 
-  return c.json({ success: true, estimate: updated, portalUrl });
+  return c.json({ success: true, estimate: withoutRateCard(updated), portalUrl });
 });
 
 /**
@@ -1641,6 +1655,11 @@ trashEstimatorRouter.get("/estimates/:id", async (c: any) => {
     media = [];
   }
 
-  /* `priced`, not `record` — the discount is the point of reading this. */
-  return c.json({ success: true, estimate: { ...priced, media } });
+  /*
+   * `priced`, not `record` — the discount is the point of reading this. And
+   * through `withoutRateCard`, because this route is the customer's own
+   * estimate: the office reads the same record off GET /estimates, which keeps
+   * the working for them.
+   */
+  return c.json({ success: true, estimate: { ...withoutRateCard(priced), media } });
 });
