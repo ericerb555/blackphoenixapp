@@ -109,6 +109,29 @@ export interface Quote {
   generatedAt: string;
   validUntil: string;
   approvalStatus: 'pending' | 'approved' | 'rejected';
+  /**
+   * THE REAL DRAWS, when the quote has any.
+   *
+   * Eric, 2026-11-29: "yes do the link for the final payment too".
+   *
+   * This reader did not carry the schedule, and `CustomerQuoteApproval` was
+   * already reading `quote.paymentSchedule` off the result — so the list was
+   * always empty and the page always drew the synthetic 30/70 split instead
+   * of the draws the quote actually holds. A customer whose quote had three
+   * stages was shown two, and the final-payment button had no draw to name.
+   *
+   * Empty means "this quote has no schedule", which is a real and common
+   * state; the page falls back to the deposit-and-balance view for it. The
+   * two must never both render — that would be two different answers to the
+   * same question.
+   */
+  paymentSchedule: Array<{
+    id: string;
+    label: string;
+    trigger: string;
+    amount: number;
+    status: 'pending' | 'invoiced' | 'paid';
+  }>;
 }
 
 /** The first candidate that is a non-empty string, else ''. */
@@ -276,6 +299,23 @@ export function readQuote(payload: any): Quote {
     approvalStatus: qd.status === 'approved' ? 'approved'
       : qd.status === 'rejected' ? 'rejected'
       : 'pending',
+    /*
+     * A draw with no id or no amount is dropped rather than carried: the page
+     * offers a payment button per draw, and a button that cannot name a draw
+     * or has nothing to charge is one the server would refuse anyway. See the
+     * note on the type.
+     */
+    paymentSchedule: list(qd.paymentSchedule)
+      .map((draw: any) => ({
+        id: text(draw?.id),
+        label: text(draw?.label, draw?.phase) || 'Payment',
+        trigger: text(draw?.trigger),
+        amount: figure(draw?.amount) ?? 0,
+        status: (draw?.status === 'paid' ? 'paid'
+          : draw?.status === 'invoiced' ? 'invoiced'
+          : 'pending') as 'pending' | 'invoiced' | 'paid',
+      }))
+      .filter((draw) => draw.amount > 0),
   };
 }
 

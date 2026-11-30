@@ -2298,6 +2298,184 @@ export function QuoteToContractEditor({
    * be worse than no preview.
    */
   const [previewing, setPreviewing] = useState(false);
+  const [sendingLink, setSendingLink] = useState(false);
+  /**
+   * THE LINK, ON SCREEN, when we could not send it for them.
+   *
+   * Eric, 2026-11-30: "i am trying to get a deposit for a job and want it
+   * fuctioning correct."
+   *
+   * The payment side of this works — the customer can approve the quote and
+   * pay the deposit from this link today. What is broken is the mail
+   * provider, and a failed send used to leave the link on the CLIPBOARD and
+   * nowhere else. That is fine until the clipboard write is refused (it needs
+   * a permission, and Safari withholds it outside a direct user gesture), and
+   * then the one thing that would have got the deposit paid is gone and there
+   * is no way to ask for it again.
+   *
+   * So it is also rendered, selectable, with the link visible rather than
+   * described. Shown only after a send that could not deliver — a link
+   * sitting on the page as a matter of course is a credential left lying
+   * about, and this one signs a contract.
+   */
+  const [unsentLink, setUnsentLink] = useState<string | null>(null);
+
+  /**
+   * CAN THIS PLATFORM SEND EMAIL AT ALL?
+   *
+   * Eric, 2026-11-29: "yes add the check".
+   *
+   * Email stopped working on 25 November and was found on the 29th, in a log.
+   * Resend had stopped treating the sending domain as verified and answered
+   * 403 to everything; the DNS it asks for was live and correct throughout.
+   * Five attempts to email one customer his estimate all failed and nothing
+   * on this screen said why — so the next four days of quotes went nowhere
+   * while the editor looked exactly as it does when it works.
+   *
+   * Checked when the editor opens, so the warning is on screen BEFORE the
+   * send rather than after it. `canSend !== false` is the test used below:
+   * `unknown` (the provider could not be reached) must not raise an alarm,
+   * for the reason set out in `emailDomainStatus.ts` — a check that cries
+   * wolf is one people learn to ignore.
+   */
+  const [mailDomain, setMailDomain] = useState<
+    { canSend: boolean; state: string; summary: string; action?: string } | null
+  >(null);
+
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/make-server-3eae23a6/email-center/domain-status`,
+          { headers: await quoteAuthHeaders(true) },
+        );
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (live && data?.success) setMailDomain(data);
+      } catch {
+        /* A status line that cannot be fetched stays absent. It must never
+           become a banner saying the mail is broken. */
+      }
+    })();
+    return () => { live = false; };
+  }, []);
+
+  /**
+   * SEND THE LINK — the quote, its deposit button and its payment schedule.
+   *
+   * Eric, 2026-11-29: "i see it in the quote editor but i dont see where i can
+   * send the deposit request."
+   *
+   * Because there was nowhere. This editor had three controls that all sound
+   * like the answer and none of which is:
+   *
+   *   Email customer     emails the PDF. A document, with no way to pay.
+   *   View as customer   opens the page in a tab and emails nobody.
+   *   Send to Customer   records `status: sent`. Sends nothing at all.
+   *
+   * The only button on the platform that emailed the signing-and-deposit link
+   * was "Send Quote" on the pipeline card — so a quote reached through the
+   * editor could not be sent to the person it was for, and a quote with no
+   * pipeline card could not be sent at all.
+   *
+   * `generate-link` is the route that owns it: it mints the share token,
+   * builds the email with the total and the deposit, and sends it. This asks
+   * for that and then records the quote as sent.
+   *
+   * THE EMAIL FIRST, THE RECORD SECOND — the order `markQuoteSent` already
+   * argues for. Marking first means a failed email leaves a quote recorded as
+   * sent that the customer never got, and Eric waiting on a reply to
+   * something that never arrived. This way the worst case is visible: they
+   * have it and the record lags.
+   *
+   * AND IT REPORTS WHAT THE MAIL ACTUALLY DID. `emailed` carries the address
+   * or the reason, because "probably sent" is useless here — the customer is
+   * waiting and the only other copy of that token is a clipboard.
+   */
+  const handleSendQuoteLink = async () => {
+    const quoteId = (currentQuote as any)?.id || workRequest.quote?.id;
+    if (!quoteId) { toast.error('Save the quote before sending it.'); return; }
+
+    const to = String(workRequest.customerEmail || '').trim();
+    const phone = String(workRequest.customerPhone || '').trim();
+    const hasEmail = /^\S+@\S+\.\S+$/.test(to);
+    const hasPhone = phone.replace(/\D/g, '').length >= 10;
+    /* Either one is enough — the link goes by both legs and the route reports
+       each. Refusing because one is missing would block a send the other
+       could have made. The commonest cause of a missing email, worth naming:
+       a quote drafted from a work request carried none at all until
+       2026-11-21. */
+    if (!hasEmail && !hasPhone) {
+      toast.error('This quote has no customer email or mobile number on it.', {
+        description: 'Add one in the customer details above, then send.',
+      });
+      return;
+    }
+
+    setSendingLink(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/quotes/generate-link`, {
+        method: 'POST',
+        headers: await quoteAuthHeaders(true),
+        body: JSON.stringify({
+          quoteId,
+          ...(hasEmail ? { email: to } : {}),
+          ...(hasPhone ? { phone } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.link) {
+        toast.error(data?.error || `Could not send the quote link (HTTP ${res.status}).`);
+        return;
+      }
+
+      /* Both legs are reported, and separately. "Sent" when only one of the
+         two went is the kind of half-truth that has Eric waiting on a reply
+         to a message that never arrived. */
+      /* A send that worked clears any link left over from one that did not,
+         so a stale credential is not left on screen reading as current. */
+      if (data.emailed?.sent || data.texted?.sent) setUnsentLink(null);
+
+      if (data.emailed?.sent || data.texted?.sent) {
+        const went = [
+          data.emailed?.sent ? `emailed ${data.emailed.to}` : null,
+          data.texted?.sent ? `texted ${data.texted.to}` : null,
+        ].filter(Boolean).join(' and ');
+        const missed = [
+          !data.emailed?.sent && data.emailed?.error ? `Email: ${data.emailed.error}` : null,
+          !data.texted?.sent && data.texted?.error ? `Text: ${data.texted.error}` : null,
+        ].filter(Boolean).join(' ');
+        toast.success(`Quote ${went}.`, {
+          description: missed
+            ? `${missed} They can still approve and pay the deposit from the link that did go.`
+            : 'They can approve it and pay the deposit from the link. Paying accepts the quote.',
+        });
+      } else {
+        /*
+         * The link exists and the email did not go. Said plainly rather than
+         * reported as a success, and copied to the clipboard so the send can
+         * still happen by hand — which is what everyone was doing before this
+         * route learned to send.
+         */
+        navigator.clipboard?.writeText(data.link).catch(() => {});
+        /* And on screen, because the clipboard can refuse — see `unsentLink`. */
+        setUnsentLink(String(data.link));
+        toast.error(
+          data.emailed?.error || data.texted?.error || 'The link was created but nothing was sent.',
+          { description: 'The link is below — send it yourself and the deposit still works.' },
+        );
+      }
+
+      /* Records `status: sent`, `sentAt` and `sentBy`. May raise the unpriced
+         dialog, which is Eric's decision to make and not this function's. */
+      await markQuoteSent();
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not send the quote link just now.');
+    } finally {
+      setSendingLink(false);
+    }
+  };
 
   const handlePreviewAsCustomer = async () => {
     const quoteId = workRequest.quote?.id;
@@ -2307,7 +2485,22 @@ export function QuoteToContractEditor({
       const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/quotes/generate-link`, {
         method: 'POST',
         headers: await quoteAuthHeaders(true),
-        body: JSON.stringify({ quoteId }),
+        /**
+         * `notify: false` — A PREVIEW MUST NOT EMAIL THE CUSTOMER.
+         *
+         * `generate-link` started sending the quote-link email on 2026-11-29
+         * ("check if it emails and wire it if not"), and this call did not say
+         * it was a preview. So from that deploy until this fix, a staff member
+         * pressing "Preview as customer" sent the customer their quote — a
+         * link, a price and a deposit request they had not been shown on
+         * purpose, triggered by a button whose whole promise is that it only
+         * LOOKS.
+         *
+         * The link is still minted, and the warning above still stands: a
+         * preview issues a real, sendable credential. What it no longer does
+         * is put that credential in somebody's inbox.
+         */
+        body: JSON.stringify({ quoteId, notify: false }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.link) {
@@ -4103,6 +4296,98 @@ export function QuoteToContractEditor({
                 Email customer
               </button>
             )}
+            {/*
+              THE ONE THAT ACTUALLY SENDS THE DEPOSIT REQUEST.
+
+              Deliberately first in this row and deliberately the only filled
+              button of the three, because "Email customer" (a PDF) and "View
+              as customer" (a tab) both read like the answer and neither sends
+              the link the customer pays from. Eric looked for this and could
+              not find it, which is the whole reason it exists.
+            */}
+            {/*
+              THE WARNING SITS ON THE BUTTON, not in a settings page nobody
+              opens. When the sending domain is refused, pressing Send cannot
+              deliver anything — so it says so here, before the press, and
+              names the one place that fixes it.
+
+              The button stays ENABLED on purpose. The link is still minted and
+              still copied to the clipboard on a failure, so sending by hand
+              remains possible — and a disabled button with no explanation is
+              how the four-day outage felt from this screen.
+            */}
+            {mailDomain && mailDomain.canSend === false && (
+              <div className="w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+                <p className="font-bold text-amber-300">Email is not sending — {mailDomain.summary}</p>
+                {mailDomain.action && (
+                  <p className="mt-1 text-amber-200/80">{mailDomain.action}</p>
+                )}
+                <p className="mt-1 text-amber-200/60">
+                  The deposit itself still works. Press Send and you will get the link to pass on yourself.
+                </p>
+              </div>
+            )}
+            {/*
+              THE LINK ITSELF, when the mail provider would not take it.
+              Selectable and visible rather than described: the customer can
+              approve and pay from this today, so it is the difference between
+              getting the deposit and not.
+            */}
+            {unsentLink && (
+              <div className="w-full rounded-lg border border-[#ea580c]/40 bg-[#ea580c]/5 px-4 py-3 text-sm">
+                <p className="font-bold text-[#ea580c]">Send this to the customer — it takes the deposit</p>
+                <p className="mt-1 text-gray-400">
+                  Text it or paste it into your own email. They approve the quote and pay from it;
+                  paying the deposit signs it.
+                </p>
+                <input
+                  id="unsent-quote-link"
+                  readOnly
+                  value={unsentLink}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="mt-2 w-full select-all rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-3 py-2 font-mono text-xs text-gray-200"
+                />
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    onClick={() => {
+                      navigator.clipboard?.writeText(unsentLink)
+                        .then(() => toast.success('Link copied.'))
+                        /* Not a silent failure: the field above is the fallback
+                           and the message has to point at it. */
+                        .catch(() => toast.error('Could not copy — select the link above and copy it.'));
+                    }}
+                    className="min-h-11 rounded-lg border border-[#ea580c]/50 px-4 py-2 text-sm font-bold text-[#ea580c] transition hover:bg-[#ea580c]/10"
+                  >
+                    Copy link
+                  </button>
+                  <a
+                    href={`sms:?&body=${encodeURIComponent(`Your quote from Black Phoenix Builds — approve and pay the deposit here: ${unsentLink}`)}`}
+                    className="inline-flex min-h-11 items-center rounded-lg border border-[#2A2A2A] px-4 py-2 text-sm font-bold text-gray-300 transition hover:border-gray-500"
+                  >
+                    Text it
+                  </a>
+                  <button
+                    onClick={() => setUnsentLink(null)}
+                    className="min-h-11 rounded-lg px-3 py-2 text-sm text-gray-500 transition hover:text-gray-300"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
+            {(workRequest.quote?.id || (currentQuote as any)?.id) && (
+              <button
+                onClick={handleSendQuoteLink}
+                disabled={sendingLink}
+                title="Emails the customer their quote with a link to approve it and pay the deposit. Paying the deposit accepts the quote."
+                className="flex min-h-11 items-center gap-2 rounded-lg bg-[#ea580c] px-4 py-2 text-sm font-bold text-white transition-all hover:bg-[#f97316] disabled:opacity-50"
+              >
+                {sendingLink
+                  ? <Loader2 className="h-4 w-4 animate-spin" />
+                  : <Send className="h-4 w-4" />}
+                {sendingLink ? 'Sending…' : 'Send quote & deposit request'}
+              </button>
+            )}
             {workRequest.quote?.id && (
               <button
                 onClick={handlePreviewAsCustomer}
@@ -4465,7 +4750,11 @@ export function QuoteToContractEditor({
                   /* Spelled out rather than built from `tiles.length` — a
                      class name assembled at runtime is one Tailwind never
                      sees and therefore never emits. */
-                  const columns = tiles.length <= 3 ? 'grid-cols-3'
+                  /* Two across on a phone, never three: a tile holding "$21,371.55" at
+                     text-2xl needs about 140px, and three columns at 390px give
+                     it 105. The same squeeze that turned the contract cards
+                     into vertical text. */
+                  const columns = tiles.length <= 3 ? 'grid-cols-2 sm:grid-cols-3'
                     : tiles.length === 4 ? 'grid-cols-2 md:grid-cols-4'
                     : 'grid-cols-2 md:grid-cols-3';
 
@@ -6766,14 +7055,20 @@ export function QuoteToContractEditor({
                   )}
                 </div>
 
-                {/* Customer Info */}
-                <div className="grid grid-cols-2 gap-4 mb-6">
+                {/*
+                  Customer Info — stacked on a phone, for the same reason as
+                  the contract cards below. Worse here, in fact: an email
+                  address contains no spaces, so in a 140px column it does not
+                  wrap, it breaks mid-word or runs out of the card.
+                */}
+                <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="bg-gradient-to-br from-[#0A0A0A] to-[#1a1a1a] border border-gray-700 rounded-lg p-4">
                     <div className="flex items-center gap-2 mb-2">
                       <Mail className="w-4 h-4 text-[#ea580c]" />
                       <div className="text-sm text-gray-400">Email</div>
                     </div>
-                    <div className="text-white font-semibold">{workRequest.customerEmail}</div>
+                    {/* `break-all`, because an address has no space to break at. */}
+                    <div className="break-all font-semibold text-white">{workRequest.customerEmail}</div>
                   </div>
                   {workRequest.customerPhone && (
                     <div className="bg-gradient-to-br from-[#0A0A0A] to-[#1a1a1a] border border-gray-700 rounded-lg p-4">
@@ -6870,7 +7165,7 @@ export function QuoteToContractEditor({
                     {/* Contract Type Selection */}
                     {!currentQuote.contractTypeSelected ? (
                       <div className="space-y-4">
-                        <div className="bg-gradient-to-br from-purple-500/10 to-blue-500/10 border-2 border-purple-500/50 rounded-xl p-6">
+                        <div className="rounded-xl border-2 border-purple-500/50 bg-gradient-to-br from-purple-500/10 to-blue-500/10 p-4 sm:p-6">
                           <div className="flex items-center gap-3 mb-4">
                             <Sparkles className="w-8 h-8 text-purple-400" />
                             <div>
@@ -6879,7 +7174,27 @@ export function QuoteToContractEditor({
                             </div>
                           </div>
                           
-                          <div className="grid grid-cols-2 gap-4">
+                          {/*
+                            ONE COLUMN ON A PHONE.
+
+                            Eric, 2026-11-30: "the two contract button are not
+                            legablie the coloums are really long and the words
+                            go vertical."
+
+                            `grid-cols-2` with no breakpoint. At 390px the two
+                            cards get about 95px of text width each once the
+                            page padding, the card's own p-6 and the gap are
+                            taken out — so "Soroban", "BLOCKCHAIN" and
+                            "milestones" have nowhere to break and wrap one
+                            letter per line, which is the vertical text. The
+                            columns then run the height of the screen.
+
+                            Stacked below `sm`, side by side above it. The
+                            padding and the 64px icons come down on small
+                            screens too, because they were most of what was
+                            squeezing the words.
+                          */}
+                          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                             {/* Standard Contract */}
                             <button
                               onClick={() => {
@@ -6898,11 +7213,11 @@ export function QuoteToContractEditor({
                                   description: 'Traditional contract with manual milestone tracking'
                                 });
                               }}
-                              className="group bg-gradient-to-br from-blue-500/10 to-blue-600/10 border-2 border-blue-500/50 hover:border-blue-400 hover:shadow-[0_0_20px_rgba(59,130,246,0.4)] rounded-xl p-6 transition-all"
+                              className="group bg-gradient-to-br from-blue-500/10 to-blue-600/10 border-2 border-blue-500/50 hover:border-blue-400 hover:shadow-[0_0_20px_rgba(59,130,246,0.4)] rounded-xl p-5 sm:p-6 transition-all"
                             >
                               <div className="flex flex-col items-center text-center">
-                                <FileText className="w-16 h-16 text-blue-400 mb-4 group-hover:scale-110 transition-transform" />
-                                <h5 className="text-lg font-bold text-white mb-2">Standard Contract</h5>
+                                <FileText className="mb-4 h-12 w-12 text-blue-400 transition-transform group-hover:scale-110 sm:h-16 sm:w-16" />
+                                <h5 className="mb-2 text-balance text-lg font-bold text-white">Standard Contract</h5>
                                 <p className="text-sm text-gray-400 mb-4">
                                   Traditional legal contract with manual payment processing and milestone tracking
                                 </p>
@@ -6945,7 +7260,7 @@ export function QuoteToContractEditor({
                                   description: 'Blockchain-powered contract with automated escrow and payments'
                                 });
                               }}
-                              className="group bg-gradient-to-br from-purple-500/10 to-purple-600/10 border-2 border-purple-500/50 hover:border-purple-400 hover:shadow-[0_0_20px_rgba(168,85,247,0.4)] rounded-xl p-6 transition-all relative overflow-hidden"
+                              className="group bg-gradient-to-br from-purple-500/10 to-purple-600/10 border-2 border-purple-500/50 hover:border-purple-400 hover:shadow-[0_0_20px_rgba(168,85,247,0.4)] rounded-xl p-5 sm:p-6 transition-all relative overflow-hidden"
                             >
                               <div className="absolute top-2 right-2">
                                 <span className="px-2 py-1 bg-purple-500 text-white text-xs font-bold rounded-full">
@@ -6953,8 +7268,8 @@ export function QuoteToContractEditor({
                                 </span>
                               </div>
                               <div className="flex flex-col items-center text-center">
-                                <Sparkles className="w-16 h-16 text-purple-400 mb-4 group-hover:scale-110 transition-transform" />
-                                <h5 className="text-lg font-bold text-white mb-2">Soroban Smart Contract</h5>
+                                <Sparkles className="mb-4 h-12 w-12 text-purple-400 transition-transform group-hover:scale-110 sm:h-16 sm:w-16" />
+                                <h5 className="mb-2 text-balance text-lg font-bold text-white">Soroban Smart Contract</h5>
                                 <p className="text-sm text-gray-400 mb-4">
                                   Blockchain-based contract on Stellar network with automated escrow and milestone payments
                                 </p>

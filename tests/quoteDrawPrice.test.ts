@@ -1,0 +1,249 @@
+/**
+ * Pricing any draw on a quote, and marking it when it is paid.
+ *
+ * Eric, 2026-11-29: "yes do the link for the final payment too then i can
+ * test it please make sure it the corret business black phoenix builds".
+ *
+ * The deposit was the only thing payable from a link. Every other draw had to
+ * become an invoice, and an invoice is only visible to a signed-in account —
+ * so the customer who paid a deposit from their phone was then chased for the
+ * balance by another route entirely.
+ *
+ * What is asserted here is the part that decides money: that a draw is priced
+ * from the stored schedule and never from a request, that an already-paid draw
+ * is REFUSED rather than quietly replaced by a different one of the same size,
+ * and that marking a draw paid reports honestly when it changed nothing.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { quoteDrawPrice, withDrawPaid } from '../supabase/functions/server/quoteDrawPrice.ts';
+
+const quote = (draws: any[]) => ({ id: 'qt-1', paymentSchedule: draws });
+
+const twoStage = () => quote([
+  { id: 'd1', label: 'Deposit', amount: 5, status: 'pending' },
+  { id: 'd2', label: 'Final payment', amount: 5, status: 'pending' },
+]);
+
+/* ── pricing ────────────────────────────────────────────────────────────── */
+
+test('a named draw is priced from the schedule', () => {
+  const d = quoteDrawPrice(twoStage(), 'd2');
+  assert.equal(d.drawId, 'd2');
+  assert.equal(d.label, 'Final payment');
+  assert.equal(d.amount, 5);
+  assert.equal(d.index, 2);
+  assert.equal(d.of, 2);
+  assert.equal(d.error, undefined);
+});
+
+test('with no id it is the next one owed, not the first on the list', () => {
+  const q = twoStage();
+  q.paymentSchedule[0].status = 'paid';
+  const d = quoteDrawPrice(q, null);
+  assert.equal(d.drawId, 'd2');
+  assert.equal(d.index, 2, 'the position shown is its real place in the schedule');
+});
+
+test('AN ALREADY-PAID DRAW IS REFUSED, never swapped for the next one', () => {
+  // The two draws here are the same size. A customer returning to an old link
+  // and pressing the button again must be told it is settled — silently
+  // charging them for a different draw of identical value is the worst
+  // available outcome, because the receipt would look right.
+  const q = twoStage();
+  q.paymentSchedule[0].status = 'paid';
+  const d = quoteDrawPrice(q, 'd1');
+  assert.equal(d.amount, 0);
+  assert.match(String(d.error), /already been made/);
+  assert.equal(d.drawId, 'd1', 'it names the draw they asked for, not another');
+});
+
+test('an id that is not on this quote is refused', () => {
+  // The id is the one thing taken from the request, so it is the one thing
+  // that has to be checked against the record.
+  const d = quoteDrawPrice(twoStage(), 'd9');
+  assert.equal(d.amount, 0);
+  assert.match(String(d.error), /not on this quote/);
+});
+
+test('a draw with no amount cannot be charged', () => {
+  for (const amount of [0, null, undefined, -5, 'free', NaN]) {
+    const d = quoteDrawPrice(quote([{ id: 'd1', label: 'Deposit', amount }]), 'd1');
+    assert.equal(d.amount, 0, JSON.stringify(amount));
+    assert.ok(d.error, JSON.stringify(amount));
+  }
+});
+
+test('a fully paid schedule says so rather than offering something', () => {
+  const q = quote([
+    { id: 'd1', label: 'Deposit', amount: 5, status: 'paid' },
+    { id: 'd2', label: 'Final payment', amount: 5, status: 'paid' },
+  ]);
+  const d = quoteDrawPrice(q, null);
+  assert.equal(d.amount, 0);
+  assert.match(String(d.error), /Every payment .* has been made/);
+});
+
+test('a quote with no schedule, and no quote at all', () => {
+  assert.match(String(quoteDrawPrice(quote([]), null).error), /no payment schedule/);
+  assert.match(String(quoteDrawPrice(null, null).error), /could not be found/);
+  // A schedule that is not a list is treated as no schedule, not crashed on.
+  assert.ok(quoteDrawPrice({ paymentSchedule: 'soon' } as any, null).error);
+});
+
+test('an unlabelled draw still gets something a customer can read', () => {
+  const d = quoteDrawPrice(quote([{ id: 'd1', amount: 100 }]), 'd1');
+  assert.equal(d.label, 'Payment');
+  assert.equal(d.amount, 100);
+});
+
+test('the figure is rounded to the cent and never scaled', () => {
+  assert.equal(quoteDrawPrice(quote([{ id: 'd1', amount: 3333.335 }]), 'd1').amount, 3333.34);
+  assert.equal(quoteDrawPrice(quote([{ id: 'd1', amount: '250.50' }]), 'd1').amount, 250.5);
+});
+
+/* ── marking it paid ────────────────────────────────────────────────────── */
+
+test('marking a draw paid records when, and by which payment', () => {
+  const q = twoStage();
+  const next = withDrawPaid(q, 'd2', '2026-11-29T12:00:00.000Z', 'pay_1');
+  assert.ok(next);
+  assert.equal(next![1].status, 'paid');
+  assert.equal(next![1].paidAt, '2026-11-29T12:00:00.000Z');
+  assert.equal(next![1].paymentId, 'pay_1');
+  assert.equal(next![0].status, 'pending', 'the other draws are untouched');
+});
+
+test('IT DOES NOT MUTATE THE STORED SCHEDULE', () => {
+  // The caller writes the returned list back under its own key. A function
+  // that edited the object in place would have already changed the record
+  // before the write it reports, so a failed write would leave the two
+  // disagreeing.
+  const q = twoStage();
+  withDrawPaid(q, 'd1', 'now', 'pay_1');
+  assert.equal(q.paymentSchedule[0].status, 'pending');
+});
+
+test('NOTHING CHANGED IS REPORTED AS NULL, not as a successful write', () => {
+  // This is what lets the route tell "recorded" from "there was nothing to
+  // record" — a retried Stripe confirmation must not write the same schedule
+  // back and log a second success.
+  const q = twoStage();
+  q.paymentSchedule[0].status = 'paid';
+  assert.equal(withDrawPaid(q, 'd1', 'now', 'pay_2'), null, 'already paid');
+  assert.equal(withDrawPaid(q, 'd9', 'now', 'pay_2'), null, 'unknown id');
+  assert.equal(withDrawPaid(q, '', 'now', 'pay_2'), null, 'no id');
+  assert.equal(withDrawPaid({}, 'd1', 'now'), null, 'no schedule');
+});
+
+test('a paid draw keeps the payment that paid it', () => {
+  // Re-confirming must not overwrite the first payment id with a later one;
+  // that is the thread back from the money to the record.
+  const q = twoStage();
+  const once = withDrawPaid(q, 'd1', 't1', 'pay_1')!;
+  assert.equal(withDrawPaid({ paymentSchedule: once }, 'd1', 't2', 'pay_2'), null);
+  assert.equal(once[0].paymentId, 'pay_1');
+});
+
+/* ── where it is wired ──────────────────────────────────────────────────── */
+
+const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+
+/**
+ * One route, from its registration to the next one.
+ *
+ * These assertions used a fixed 6,000-character window, and the consent
+ * gate added about ninety lines — which pushed the checkout URLs out of
+ * view and left a security assertion passing against an empty match list.
+ * An absence test that cannot see the code it is watching is worse than no
+ * test, so the bounds are now the route itself.
+ */
+function routeBody(marker: string): string {
+  const from = server.slice(server.indexOf(marker));
+  const end = from.indexOf('\napp.post(', 40);
+  const body = end > 0 ? from.slice(0, end) : from;
+  if (body.length < 200) throw new Error(`route not found: ${marker}`);
+  return body;
+}
+
+test('THE LINK ROUTE PRICES THE DRAW, and takes only its name from the body', () => {
+  const block = routeBody("quotes/by-token/:token/pay'");
+  assert.match(block, /quoteDrawPrice\(quote, wantedDraw\)/);
+  assert.match(block, /quoteDepositPrice\(quote\)/, 'no drawId still means the deposit');
+  assert.ok(!/body\.amount|body\?\.amount/.test(block), 'the body must never set the amount');
+  assert.ok(!/body\.description|body\?\.description/.test(block), 'nor the description');
+});
+
+test('A QUOTE SETTLES INTO BLACK PHOENIX BUILDS, by construction', () => {
+  // Eric: "please make sure it the corret business black phoenix builds".
+  const block = routeBody("quotes/by-token/:token/pay'");
+  assert.match(block, /const rail: StripeAccount = 'services'/);
+  assert.ok(!/tbpco/i.test(block), 'the store rail is not reachable from a quote');
+  assert.match(block, /stripeAccountBrand\(rail\)/, 'the line the customer reads names that account');
+});
+
+test('and the share token is kept out of the URLs Stripe stores', () => {
+  // A credential good for thirty days does not belong in a third party's
+  // dashboard; the return leg is identified by the payment and session ids.
+  /* Sliced to the END OF THE ROUTE rather than a fixed window. The consent
+     gate added ~90 lines ahead of the session, which pushed both URLs past a
+     6,000-character cut-off — so the assertion started passing vacuously on
+     an empty match list, which is the way a security test fails worst. */
+  const from = server.slice(server.indexOf("quotes/by-token/:token/pay'"));
+  const block = from.slice(0, from.indexOf('\napp.post('));
+  const urls = block.match(/(success_url|cancel_url):[^\n]*/g) || [];
+  assert.ok(urls.length >= 2, 'both URLs are set');
+  for (const u of urls) assert.ok(!/token/i.test(u), u);
+});
+
+test('the schedule is marked and the quote stamped in ONE place', () => {
+  // It was written into `payments/confirm` only — the one route a browser
+  // cannot call, because it demands PAYMENT_CONFIRMATION_SECRET. So the
+  // feature lived on the path no customer takes.
+  assert.match(server, /async function settleQuotePayment\(/);
+  assert.match(server, /withDrawPaid\(quote, String\(payment\.drawId\)/);
+  const calls = server.match(/await settleQuotePayment\(payment\)/g) || [];
+  assert.ok(calls.length >= 3, `all three payment routes settle the quote (found ${calls.length})`);
+});
+
+test('the return leg for a link customer does not ask for a sign-in', () => {
+  /* Cut at the next route, or the window runs into `payments/complete`
+     below — which does demand a session, correctly, and would have made this
+     assertion pass for the wrong reason. */
+  /* By its registration, not by the path string — the path also appears in
+     PUBLIC_POST_PATHS above, whose note quotes "Sign in required." and so
+     matched the very thing this test is checking is absent. */
+  const from = server.slice(server.indexOf("app.post('/make-server-3eae23a6/payments/complete-quote'"));
+  const route = from.slice(0, from.indexOf('app.post(', 40));
+  assert.ok(!/financialActor|Sign in/.test(route), 'no session is demanded');
+  // But it is still proved: the presented session id must be the one we opened.
+  assert.match(route, /String\(payment\.stripeCheckoutSessionId \|\| ''\) !== sessionId/);
+  assert.match(route, /retrieveStripeCheckoutSession/);
+  assert.match(route, /verified\.payment_status !== 'paid'/);
+  // And it must never be a way to settle anything else.
+  assert.match(route, /!payment\.quoteId \|\| !payment\.depositBasis/);
+});
+
+test('AND IT IS REACHABLE — the auth wall lets that one path through', () => {
+  // Probed on production before this was added: the route answered
+  // "Sign in required." to a customer who had already paid. A 401 here
+  // protects nothing, because the money has already moved; it only loses the
+  // record. Public at the wall, proved at the door — the assertions above are
+  // that door.
+  const list = server.slice(server.indexOf('const PUBLIC_POST_PATHS'));
+  const body = list.slice(0, list.indexOf('\n];'));
+  assert.match(body, /^\s*'\/payments\/complete-quote',$/m);
+  // The authenticated routes must NOT be on it.
+  assert.ok(!/'\/payments\/complete',/.test(body), 'the signed-in route stays behind the wall');
+  assert.ok(!/'\/payments\/confirm',/.test(body), 'and so does the secret one');
+  assert.ok(!/'\/payments\/create-checkout',/.test(body), 'and the general checkout');
+});
+
+test('the by-token pay route needs no wall entry — the prefix already covers it', () => {
+  // `/quotes/by-token/` is a PUBLIC_PREFIX because reading and signing a quote
+  // from a link were already public. Paying one belongs in the same family,
+  // and putting it there means no new surface was opened at the wall.
+  const prefixes = server.slice(server.indexOf('const PUBLIC_PREFIXES'));
+  assert.match(prefixes.slice(0, prefixes.indexOf('\n];')), /'\/quotes\/by-token\/',/);
+});

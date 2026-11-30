@@ -343,6 +343,18 @@ export function normalizeQuoteDoc(input: any) {
             ? String(draw.status)
             : 'pending',
           invoiceId: draw?.invoiceId ? String(draw.invoiceId).slice(0, 120) : undefined,
+          /**
+           * WHEN IT WAS PAID, AND BY WHICH PAYMENT.
+           *
+           * `withDrawPaid` writes these when a draw is settled from the quote
+           * link. This whitelist did not name them, so `status: 'paid'`
+           * survived an editor save and the two fields that say WHEN and
+           * PROVE IT did not — the thread from the money back to the record,
+           * gone the next time anybody touched the quote. That is the eighth
+           * field this normaliser has quietly eaten; see the header.
+           */
+          paidAt: draw?.paidAt ? String(draw.paidAt).slice(0, 40) : undefined,
+          paymentId: draw?.paymentId ? String(draw.paymentId).slice(0, 120) : undefined,
         }))
       : [],
 

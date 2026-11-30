@@ -19,16 +19,30 @@ import {
 
 /* ── the money ───────────────────────────────────────────────────────────── */
 
-test('three per cent of the transaction, on a card', () => {
-  assert.equal(cardFeeFor(100, 'card'), 3);
-  assert.equal(cardFeeFor(1000, 'card'), 30);
+test('2.9% OF THE TRANSACTION PLUS 30 CENTS, on a card', () => {
+  // Eric, 2026-11-30: "the percentage is 2.9 percent plus 30cents per
+  // transaction". It was a flat 3%, which over-recovers on large payments
+  // and under-recovers on small ones — and a surcharge above the cost of
+  // acceptance is the half the card networks actually forbid.
+  assert.equal(cardFeeFor(100, 'card'), 3.20);
+  assert.equal(cardFeeFor(1000, 'card'), 29.30);
+  assert.equal(cardFeeFor(5, 'card'), 0.45);
 });
 
-test('rounded to the cent, once', () => {
-  // 3% of 49.99 is 1.4997 — a figure rendered to two places from four is a
-  // total that misses by a penny.
-  assert.equal(cardFeeFor(49.99, 'card'), 1.5);
-  assert.equal(cardFeeFor(0.33, 'card'), 0.01);
+test('the fixed 30 cents is PER TRANSACTION, and dominates a small one', () => {
+  // Worth stating as its own case: on a $5 payment the fixed part is two
+  // thirds of the fee. A flat percentage would have charged 15 cents and
+  // left 30 on the table every time.
+  assert.equal(cardFeeFor(5, 'card'), 0.45);
+  assert.equal(cardFeeFor(1, 'card'), 0.33);
+});
+
+test('rounded to the cent, once — after both parts are added', () => {
+  // Rounding the percentage and the fixed fee separately can land a cent
+  // away from what the processor takes, and matching it is the point of a
+  // surcharge capped at the cost of acceptance.
+  assert.equal(cardFeeFor(49.99, 'card'), 1.75);
+  assert.equal(cardFeeFor(0.33, 'card'), 0.31);
   for (const amount of [1, 7.77, 123.45, 9999.99]) {
     const fee = cardFeeFor(amount, 'card');
     assert.equal(fee, Math.round(fee * 100) / 100, `${amount} produced sub-cent precision`);
@@ -81,10 +95,19 @@ test('a negative amount is never a negative fee', () => {
 /* ── the words ───────────────────────────────────────────────────────────── */
 
 test('the label is derived from the rate, not typed twice', () => {
-  assert.equal(CARD_FEE_LABEL, '3%');
-  assert.equal(CARD_FEE_RATE, 0.03);
-  assert.match(CARD_FEE_LINE, /3%/);
-  assert.match(CARD_FEE_NOTICE, /3%/);
+  assert.equal(CARD_FEE_LABEL, '2.9% + $0.30');
+  assert.equal(CARD_FEE_RATE, 0.029);
+  assert.match(CARD_FEE_LINE, /2\.9% \+ \$0\.30/);
+  assert.match(CARD_FEE_NOTICE, /2\.9% \+ \$0\.30/);
+});
+
+test('AND IT NEVER PRINTS 3%, which is what 2.9 rounds to', () => {
+  // The label is built with one decimal place for exactly this reason.
+  // A notice reading "3%" over a charge of 2.9% + 30c is the untruth this
+  // change set out to remove, and it would read as correct to everyone.
+  for (const s of [CARD_FEE_LABEL, CARD_FEE_LINE, CARD_FEE_NOTICE]) {
+    assert.ok(!/(^|[^.\d])3%/.test(s), `still says 3%: ${s}`);
+  }
 });
 
 /**

@@ -306,3 +306,61 @@ test('list takes the first non-empty array and never returns a non-array', () =>
   assert.deepEqual(list('not an array', { length: 3 }), []);
   assert.deepEqual(list(), []);
 });
+
+/**
+ * THE SCHEDULE REACHES THE PAGE.
+ *
+ * Eric, 2026-11-29: "yes do the link for the final payment too".
+ *
+ * `CustomerQuoteApproval` read `quote.paymentSchedule` off this reader's
+ * result, and this reader did not carry it — so the list was always empty,
+ * the page always drew the synthetic 30/70 deposit-and-balance split, and a
+ * customer whose quote had three real stages was shown two invented ones.
+ * The final-payment button had no draw to name either.
+ */
+test('the real draws come through, with the id a payment names them by', () => {
+  const q = readQuote({
+    quoteId: 'qt-1',
+    quoteData: {
+      totalCost: 10,
+      paymentSchedule: [
+        { id: 'demo-d1', label: 'Deposit', trigger: 'On accepting this quote', amount: 5, status: 'paid' },
+        { id: 'demo-d2', label: 'Final payment', trigger: 'On completion', amount: 5, status: 'pending' },
+      ],
+    },
+  });
+  assert.equal(q.paymentSchedule.length, 2);
+  assert.equal(q.paymentSchedule[0].id, 'demo-d1');
+  assert.equal(q.paymentSchedule[0].status, 'paid');
+  assert.equal(q.paymentSchedule[1].id, 'demo-d2');
+  assert.equal(q.paymentSchedule[1].amount, 5);
+});
+
+test('a quote with no schedule reads as none, so the fallback split renders', () => {
+  // Empty is a real state and the page needs it to be empty rather than
+  // undefined — the two views must never both draw.
+  assert.deepEqual(readQuote({ quoteData: { totalCost: 100 } }).paymentSchedule, []);
+  assert.deepEqual(readQuote(null).paymentSchedule, []);
+});
+
+test('a draw with nothing to charge is dropped rather than offered', () => {
+  // The page puts a payment button on each draw. One with no amount is a
+  // button the server would refuse, so it never gets drawn.
+  const q = readQuote({
+    quoteData: {
+      paymentSchedule: [
+        { id: 'd1', label: 'Deposit', amount: 500 },
+        { id: 'd2', label: 'Allowance TBC', amount: 0 },
+        { id: 'd3', label: 'Broken', amount: null },
+      ],
+    },
+  });
+  assert.equal(q.paymentSchedule.length, 1);
+  assert.equal(q.paymentSchedule[0].id, 'd1');
+});
+
+test('an unlabelled draw still reads as something', () => {
+  const q = readQuote({ quoteData: { paymentSchedule: [{ id: 'd1', phase: 'Framing', amount: 100 }] } });
+  assert.equal(q.paymentSchedule[0].label, 'Framing');
+  assert.equal(readQuote({ quoteData: { paymentSchedule: [{ id: 'd2', amount: 100 }] } }).paymentSchedule[0].label, 'Payment');
+});

@@ -11,6 +11,7 @@ import { Hono } from 'npm:hono@4.13.19';
 import * as kv from './kv_store.tsx';
 import { verifiedActor } from './requireStaff.ts';
 import { REPLY_TO_EMAIL } from './emailIdentity.ts';
+import { readDomainStatus } from './emailDomainStatus.ts';
 
 export const emailCenterRouter = new Hono();
 
@@ -189,6 +190,103 @@ emailCenterRouter.get('/log', async (c) => {
   } catch (error) {
     console.error('[EmailCenter] Failed to list sent log:', error);
     return c.json({ error: `Failed to list sent emails: ${error}` }, 500);
+  }
+});
+
+/**
+ * GET /email-center/domain-status — can this platform send email at all?
+ *
+ * Eric, 2026-11-29: "yes add the check".
+ *
+ * Email stopped working on 25 November and was found on 29 November, in a
+ * log. Resend had stopped treating `send.theblackphoenixcompany.com` as
+ * verified and answered 403 to every send; the DNS it asks for was live and
+ * correct the whole time. Five attempts to email one customer his estimate
+ * all failed, and nothing in this application would have said why.
+ *
+ * So this asks the provider directly and reports it where a person can see
+ * it. `readDomainStatus` holds the reading of the answer and is tested; this
+ * route is the part that needs the key and the network.
+ *
+ * STAFF ONLY. It names the sending domain and the provider's view of it —
+ * not a secret, but not a stranger's business either, and a probe that
+ * reported our mail was down would be useful to somebody forging it.
+ *
+ * CACHED FOR A MINUTE. The quote editor asks on every open, and Resend's
+ * rate limit is not something to spend on a status line. A minute is short
+ * enough that re-running Verify in the dashboard shows up while you are still
+ * looking at the screen.
+ *
+ * A FAILURE TO CHECK IS `unknown`, NEVER `verified` AND NEVER `broken` — see
+ * the note in `emailDomainStatus.ts`. A check that cries wolf on a blip is
+ * one people learn to ignore, which is how a four-day outage happens twice.
+ */
+const DOMAIN_STATUS_KEY = 'email_domain_status:cache';
+const DOMAIN_STATUS_TTL_MS = 60_000;
+
+emailCenterRouter.get('/domain-status', async (c) => {
+  try {
+    const who = await verifiedActor(c);
+    if (!who?.staff) {
+      return c.json({ error: 'Company access is required for this.' }, 403);
+    }
+
+    /*
+     * THE MODULE'S OWN SENDER, not a fresh read of the environment.
+     *
+     * `FROM_EMAIL` above resolves `NOTIFICATION_FROM_EMAIL` with its own
+     * fallback, and the note beside it records that this file and the other
+     * two senders have already drifted on that fallback. A check that read
+     * the environment again could therefore report on a different domain than
+     * `sendCompanyEmail` actually sends from — which is a check that lies, and
+     * worse than none. Same constant, same answer.
+     */
+    const from = FROM_EMAIL;
+    const fresh = String(c.req.query('fresh') || '') === '1';
+
+    if (!fresh) {
+      const cached = await kv.get(DOMAIN_STATUS_KEY) as any;
+      if (cached?.at && Date.now() - Date.parse(cached.at) < DOMAIN_STATUS_TTL_MS && cached.verdict) {
+        return c.json({ success: true, ...cached.verdict, checkedAt: cached.at, cached: true });
+      }
+    }
+
+    const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY') || '';
+    if (!RESEND_API_KEY) {
+      const verdict = readDomainStatus(null, from, 'RESEND_API_KEY is not configured on the server.');
+      return c.json({ success: true, ...verdict, checkedAt: new Date().toISOString() });
+    }
+
+    let body: unknown = null;
+    let fetchError: string | null = null;
+    try {
+      const res = await fetch('https://api.resend.com/domains', {
+        headers: { Authorization: `Bearer ${RESEND_API_KEY}` },
+      });
+      if (res.ok) {
+        body = await res.json().catch(() => null);
+      } else {
+        /* The provider's own words, trimmed — and never the key, which is the
+           one thing a status line must not echo back. */
+        fetchError = `The mail provider answered ${res.status}.`;
+      }
+    } catch (err: any) {
+      fetchError = `Could not reach the mail provider: ${String(err?.message || err).slice(0, 120)}`;
+    }
+
+    const verdict = readDomainStatus(body, from, fetchError);
+    const at = new Date().toISOString();
+    /* Cached even when unknown, so a provider outage does not turn one status
+       line into a request per page view. */
+    await kv.set(DOMAIN_STATUS_KEY, { at, verdict }).catch(() => {});
+
+    if (!verdict.canSend) {
+      console.error(`[EmailCenter] SENDING DOMAIN NOT USABLE: ${verdict.summary}`);
+    }
+    return c.json({ success: true, ...verdict, checkedAt: at });
+  } catch (error) {
+    console.error('[EmailCenter] domain status failed:', error);
+    return c.json({ error: `Could not check the sending domain: ${error}` }, 500);
   }
 });
 
