@@ -252,8 +252,25 @@ test('THE TOP ROW HAS ONE SHAPE AND ONE EMPHASIS', () => {
   const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8')
     .split('\r\n').join('\n');
 
-  // One geometry, shared — and 44px tall, because this row is used on a phone.
-  assert.match(editor, /const TOOLBAR_BTN = 'inline-flex min-h-11 items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-all disabled:opacity-50';/);
+  /*
+   * Eric, 2026-11-30: "can we make them look like the buttons on the
+   * unified dash revenue owed to you overdue active job but make them half
+   * the size". So the row borrows `StatCard` from CommandCenterHome — a
+   * bordered, gradient-tinted tile with a small uppercase label — at half
+   * its height. 44px is also the minimum tap target this row needs on a
+   * phone, so the two constraints agree rather than compete.
+   */
+  /* A plain string, not a regex: the class list contains `text-[11px]`, and
+     `[11px]` in a regex is a character class — the first version of this line
+     matched nothing and said so for the wrong reason. */
+  assert.ok(
+    editor.includes(
+      "const TOOLBAR_CARD = 'inline-flex min-h-11 items-center gap-2 rounded-xl border"
+      + " bg-gradient-to-br px-3 py-2 text-[11px] font-bold uppercase tracking-wide"
+      + " transition hover:brightness-125 disabled:opacity-50';",
+    ),
+    'the row shares one card shape, half the height of a StatCard',
+  );
 
   // EXACTLY ONE filled button in the row: the one that asks for money.
   const primaryUses = (editor.match(/className=\{TOOLBAR_PRIMARY\}/g) || []).length;
@@ -273,5 +290,10 @@ test('THE TOP ROW HAS ONE SHAPE AND ONE EMPHASIS', () => {
   assert.ok(!/blue-500\/40|blue-600\/10/.test(row), 'no blue for the customer view');
 
   // Red survives, because it is the only destructive control here.
-  assert.match(row, /bg-red-600/, 'delete stays red');
+  /* Red survives on the delete, now as a gradient tint like the rest of the
+     row rather than a flat fill — and its armed step still goes solid, because
+     a tile that looked like its neighbours at the last step would be the
+     wrong kind of calm. */
+  assert.match(row, /from-red-600/, 'delete stays red');
+  assert.match(row, /'border-red-500 from-red-600 to-red-600 text-white'/, 'and goes solid when armed');
 });

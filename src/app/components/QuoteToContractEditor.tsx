@@ -69,6 +69,9 @@ import { buildPaymentSchedule, scheduleTotal, groupPhasesInto, DEPOSIT_MINIMUM, 
 import { drawReadiness, isPhaseComplete, withPhaseCompletion, dueCount } from '../lib/phaseCompletion';
 import { renamePhase, wouldMerge } from '../lib/phaseRename';
 import { schedulePhasesOf, contractTotalOf } from '../lib/quoteToSchedule';
+/* The one place the labour discount is worked out — shared with the approval
+   page and the PDF, so no screen can disagree about a price. */
+import { labourDiscountAmount } from '../../../supabase/functions/server/discounts.ts';
 import { drawToInvoice } from '../lib/drawToInvoice';
 import DocumentPreviewModal from './documents/DocumentPreviewModal';
 import QuoteDocument from './documents/QuoteDocument';
@@ -558,13 +561,35 @@ function IncludeToggle({ on, onToggle, noun }: { on: boolean; onToggle: () => vo
  * on a phone, where a 44px target is the difference between pressing a
  * button and pressing near it.
  */
-const TOOLBAR_BTN = 'inline-flex min-h-11 items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition-all disabled:opacity-50';
-/** Looks, navigates, opens a panel. The default. */
-const TOOLBAR_QUIET = `${TOOLBAR_BTN} border border-[#2A2A2A] bg-[#141414] text-gray-300 hover:border-gray-500 hover:text-white`;
-/** Pressed state for the quiet buttons that toggle something. */
-const TOOLBAR_QUIET_ON = `${TOOLBAR_BTN} border border-[#ea580c]/50 bg-[#ea580c]/15 text-[#ea580c]`;
-/** The one action in this row that asks a customer for money. */
-const TOOLBAR_PRIMARY = `${TOOLBAR_BTN} bg-[#ea580c] text-white hover:bg-[#f97316]`;
+/**
+ * THE COMMAND CENTRE'S CARD LANGUAGE, AT HALF SCALE.
+ *
+ * Eric, 2026-11-30: "can we make them look like the buttons on the unified
+ * dash revenue owed to you overdue active job but make them half the size".
+ *
+ * Those are `StatCard` in `CommandCenterHome` — a bordered, gradient-tinted
+ * tile with a small uppercase label and its icon, `p-4` and a 2xl figure,
+ * which lands around 88px tall. Half of that is 44px, which is also the
+ * minimum tap target this row needs on a phone, so the two constraints
+ * agree: `min-h-11`, `px-3 py-2`, an 11px uppercase label, and the same
+ * `rounded-xl border bg-gradient-to-br` with `hover:brightness-125`.
+ *
+ * THE TINTS STILL MEAN SOMETHING, which is the half worth keeping from the
+ * dashboard. There, green is money collected and red is overdue — the
+ * colour is the reading, not the decoration. Here almost everything is a
+ * neutral tile, because looking at a PDF and opening the estimator are not
+ * events; green marks the one control that asks a customer for money, and
+ * red the one that destroys something. That is the opposite of the five
+ * accents this row had before, where nothing stood out because everything
+ * did.
+ */
+const TOOLBAR_CARD = 'inline-flex min-h-11 items-center gap-2 rounded-xl border bg-gradient-to-br px-3 py-2 text-[11px] font-bold uppercase tracking-wide transition hover:brightness-125 disabled:opacity-50';
+/** Looks, navigates, opens a panel — most of the row. */
+const TOOLBAR_QUIET = `${TOOLBAR_CARD} border-[#2A2A2A] from-[#1A1A1A] to-[#141414] text-gray-300`;
+/** A quiet tile whose thing is currently open. */
+const TOOLBAR_QUIET_ON = `${TOOLBAR_CARD} border-orange-500/30 from-orange-600/15 to-orange-700/5 text-orange-300`;
+/** Money leaving the customer towards us: the one emphasis in the row. */
+const TOOLBAR_PRIMARY = `${TOOLBAR_CARD} border-green-500/30 from-green-600/15 to-green-700/5 text-green-300`;
 export function QuoteToContractEditor({
   workRequest,
   onClose,
@@ -1774,10 +1799,42 @@ export function QuoteToContractEditor({
   const [savingSchedule, setSavingSchedule] = useState(false);
 
   const contractTotal = contractTotalOf(currentQuote);
+
+  /**
+   * WHAT THE DRAWS HAVE TO ADD UP TO, once a discount applies.
+   *
+   * Eric, 2026-11-30: "when i have discounts added to the quote it needs to be
+   * listed and deducted from payment scheduler".
+   *
+   * The schedule apportioned `contractTotal`, which is the price BEFORE any
+   * discount. So a 10% discount on a $20,000 job produced draws adding up to
+   * $20,000 while the customer's own copy showed $18,000 and they signed for
+   * that — and every invoice raised off those draws billed back the discount
+   * they had just been given. The arithmetic was never wrong; it was
+   * apportioning the wrong number.
+   *
+   * `contractTotalOf` already prefers `agreedTotal` once a quote is SIGNED,
+   * which is why this has not bitten on a signed job. The gap is the window
+   * where it matters most: the quote is being built, the discount has just
+   * been added, and the schedule is written from the undiscounted figure
+   * before anybody sees it.
+   *
+   * THE DISCOUNT IS ON LABOUR ONLY, and `labourDiscountAmount` is the one
+   * place that arithmetic lives — the same function the approval page and the
+   * PDF use. Computing it here a second way is how two screens come to
+   * disagree about a price.
+   */
+  const discountAmount = labourDiscountAmount(
+    Number((currentQuote as any)?.laborSubtotal) || 0,
+    quoteDiscount?.percent || 0,
+  );
+  /* Never below zero, and never above the contract: a discount larger than
+     the job would otherwise produce negative draws. */
+  const scheduleBase = Math.max(0, Math.round((contractTotal - discountAmount) * 100) / 100);
   const savedDepositPct = (() => {
     const deposit = paymentSchedule.find((d) => d.type === 'deposit');
-    if (!deposit || !(contractTotal > 0)) return null;
-    return Math.round((deposit.amount / contractTotal) * 100);
+    if (!deposit || !(scheduleBase > 0)) return null;
+    return Math.round((deposit.amount / scheduleBase) * 100);
   })();
   /**
    * The deposit, never below the company minimum.
@@ -1831,7 +1888,7 @@ export function QuoteToContractEditor({
      * stored exactly as typed and the mismatch banner says what is wrong.
      * That is deliberate: those two are mistakes to show, not to paper over.
      */
-    const balanced = withBalancedFinal(draws, contractTotal);
+    const balanced = withBalancedFinal(draws, scheduleBase);
     const base: any = editedQuote || currentQuote;
     const updated = { ...base, paymentSchedule: balanced.draws } as any;
     draws = balanced.draws;
@@ -1920,18 +1977,18 @@ export function QuoteToContractEditor({
   const autoBalanced = useRef<string | null>(null);
   useEffect(() => {
     const quoteId = workRequest.quote?.id;
-    if (editMode || !quoteId || !(contractTotal > 0) || !paymentSchedule.length) return;
-    const mark = `${quoteId}:${contractTotal}`;
+    if (editMode || !quoteId || !(scheduleBase > 0) || !paymentSchedule.length) return;
+    const mark = `${quoteId}:${scheduleBase}`;
     if (autoBalanced.current === mark) return;
 
-    const balanced = withBalancedFinal(paymentSchedule, contractTotal);
+    const balanced = withBalancedFinal(paymentSchedule, scheduleBase);
     if (balanced.moved === 0) { autoBalanced.current = mark; return; }
 
     autoBalanced.current = mark;
     void commitSchedule(balanced.draws);
     // `commitSchedule` raises the toast naming what moved.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workRequest.quote?.id, contractTotal, paymentSchedule.length, editMode]);
+  }, [workRequest.quote?.id, scheduleBase, paymentSchedule.length, editMode]);
 
   const addDraw = () => {
     const draws = [...paymentSchedule, {
@@ -1981,7 +2038,7 @@ export function QuoteToContractEditor({
        * what is kept is the money.
        */
       if (field === 'percent') {
-        return { ...d, amount: amountForPercent(contractTotal, Number(value)) };
+        return { ...d, amount: amountForPercent(scheduleBase, Number(value)) };
       }
       return { ...d, [field]: value };
     });
@@ -2006,7 +2063,7 @@ export function QuoteToContractEditor({
       toast.error('Every payment here has already been billed. Rebuild the schedule instead.');
       return;
     }
-    const balanced = balanceDraws(paymentSchedule, contractTotal);
+    const balanced = balanceDraws(paymentSchedule, scheduleBase);
     if (!balanced) {
       toast.error('That cannot be balanced onto the last payment — lower the other percentages first.');
       return;
@@ -2063,7 +2120,7 @@ export function QuoteToContractEditor({
      * row is there, and every figure is zero. Refusing, and saying which
      * thing is missing, is the whole fix — the arithmetic was never wrong.
      */
-    if (!(contractTotal > 0)) {
+    if (!(scheduleBase > 0)) {
       toast.error("This quote has no total yet, so there is nothing to split into payments. Price the quote first.");
       return;
     }
@@ -2074,7 +2131,7 @@ export function QuoteToContractEditor({
        exactly. Nothing about the arithmetic changes with the count. */
     const fresh = buildPaymentSchedule({
       phases: groupPhasesInto(phases, paymentCount),
-      total: contractTotal,
+      total: scheduleBase,
       depositRate: depositPct / 100,
     });
     const previous = new Map(paymentSchedule.map((d) => [d.id, d]));
@@ -4370,7 +4427,7 @@ export function QuoteToContractEditor({
                 title="See the quote as a document, print it, or save a PDF"
                 className={TOOLBAR_QUIET}
               >
-                <FileText className="h-4 w-4" />
+                <FileText className="h-3.5 w-3.5" />
                 View / PDF
               </button>
             )}
@@ -4387,7 +4444,7 @@ export function QuoteToContractEditor({
               title="Write instructions for the AI estimator and re-price the quote"
               className={TOOLBAR_QUIET}
             >
-              <Sparkles className="h-4 w-4" />
+              <Sparkles className="h-3.5 w-3.5" />
               Ask the estimator
             </button>
             {/*
@@ -4408,7 +4465,7 @@ export function QuoteToContractEditor({
                 title="Email this estimate to the customer as a PDF"
                 className={TOOLBAR_QUIET}
               >
-                <Mail className="h-4 w-4" />
+                <Mail className="h-3.5 w-3.5" />
                 Email customer
               </button>
             )}
@@ -4499,8 +4556,8 @@ export function QuoteToContractEditor({
                 className={TOOLBAR_PRIMARY}
               >
                 {sendingLink
-                  ? <Loader2 className="h-4 w-4 animate-spin" />
-                  : <Send className="h-4 w-4" />}
+                  ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  : <Send className="h-3.5 w-3.5" />}
                 {sendingLink ? 'Sending…' : 'Send quote & deposit request'}
               </button>
             )}
@@ -4512,8 +4569,8 @@ export function QuoteToContractEditor({
                 className={TOOLBAR_QUIET}
               >
                 {previewing
-                  ? <Loader2 className="h-4 w-4 animate-spin" />
-                  : <Eye className="h-4 w-4" />}
+                  ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  : <Eye className="h-3.5 w-3.5" />}
                 {previewing ? 'Opening…' : 'View as customer'}
               </button>
             )}
@@ -4533,15 +4590,17 @@ export function QuoteToContractEditor({
                       ? deleteBlockers.map((b) => b.detail).join(' ')
                       : 'Click again to continue — nothing is deleted until the last step'
                 }
-                className={`${TOOLBAR_BTN} ${
+                className={`${TOOLBAR_CARD} ${
                   deleteStep === 0
-                    ? 'border border-red-500/40 bg-red-600/10 text-red-300 hover:bg-red-600/20'
+                    ? 'border-red-500/30 from-red-600/15 to-red-700/5 text-red-300'
                     : deleteStep === 1
-                      ? 'border border-red-500/60 bg-red-600/30 text-red-200 hover:bg-red-600/40'
-                      : 'bg-red-600 text-white hover:bg-red-500'
+                      ? 'border-red-500/60 from-red-600/40 to-red-700/20 text-red-200'
+                      /* Armed. A tile that still looked like its neighbours
+                         at the last step would be the wrong kind of calm. */
+                      : 'border-red-500 from-red-600 to-red-600 text-white'
                 }`}
               >
-                <Trash2 className="w-4 h-4" />
+                <Trash2 className="h-3.5 w-3.5" />
                 {deleting ? 'Deleting…'
                   : deleteStep === 0 ? 'Delete'
                   : deleteStep === 1 ? 'Delete — are you sure?'
@@ -6339,6 +6398,35 @@ export function QuoteToContractEditor({
                       <CalendarDays className="h-5 w-5 text-emerald-400" />
                       Payment schedule
                     </h4>
+
+                  {/*
+                    THE DISCOUNT, ON THE SCHEDULE ITSELF.
+
+                    Eric, 2026-11-30: "when i have discounts added to the quote
+                    it needs to be listed and deducted from payment scheduler".
+
+                    Deducted above — the draws apportion `scheduleBase` — and
+                    listed here, because a schedule whose draws quietly add up
+                    to less than the quote's headline total looks like an
+                    arithmetic fault rather than a discount. The line says
+                    which number the draws are against and why.
+                  */}
+                  {discountAmount > 0 && (() => {
+                    const m = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                    return (
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-sm">
+                      <span className="text-gray-300">
+                        Quote total <span className="tabular-nums text-gray-400">${m(contractTotal)}</span>
+                        {' '}less discount{quoteDiscount?.percent ? ` (${quoteDiscount.percent}% of labour)` : ''}
+                        {' '}<span className="tabular-nums text-emerald-400">−${m(discountAmount)}</span>
+                      </span>
+                      <span className="font-bold text-white">
+                        Draws apportion <span className="tabular-nums">${m(scheduleBase)}</span>
+                      </span>
+                    </div>
+                    );
+                  })()}
+
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="text-xs font-semibold text-gray-400">Deposit</label>
                       <input
@@ -6483,6 +6571,35 @@ export function QuoteToContractEditor({
                                   </span>
                                 )}
                                 {/*
+                                  BACK TO THE INVOICE THIS DRAW RAISED.
+
+                                  Eric, 2026-11-30: "i can pull that ivoice
+                                  back in the quote editor yet?"
+
+                                  Not until now. Raising an invoice from a draw
+                                  marked it `invoiced` and stored the invoice
+                                  id on it — the trail existed in the data and
+                                  nothing surfaced it, so the only way back was
+                                  to open the invoices page and find it by
+                                  customer name.
+
+                                  It opens the invoices list filtered to THIS
+                                  job rather than claiming to open the one
+                                  document: `?project=` is a filter the
+                                  invoices page already honours, so this works
+                                  today instead of being a link to a deep route
+                                  nobody has built.
+                                */}
+                                {(draw as any).invoiceId && (
+                                  <a
+                                    href={`/invoices-new?project=${encodeURIComponent(String(workRequest.id || ''))}`}
+                                    title={`Open the invoices for this job — this draw raised ${(draw as any).invoiceId}`}
+                                    className="rounded border border-blue-500/30 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-blue-300 transition hover:bg-blue-500/10"
+                                  >
+                                    view invoice
+                                  </a>
+                                )}
+                                {/*
                                   WHEN IT WAS PAID, AND WHEN IT WAS ASKED FOR.
 
                                   Eric, 2026-11-30: "we need to know everywhere
@@ -6582,14 +6699,14 @@ export function QuoteToContractEditor({
                                     nobody wants to work out by hand each time
                                     they nudge an amount.
                                   */}
-                                  {contractTotal > 0 && (
+                                  {scheduleBase > 0 && (
                                     <div className="flex items-center gap-0.5">
                                       <input
                                         type="number"
                                         min={0}
                                         max={100}
                                         step="0.01"
-                                        value={percentOfTotal(draw.amount, contractTotal)}
+                                        value={percentOfTotal(draw.amount, scheduleBase)}
                                         readOnly={draw.id === balancingDrawId}
                                         tabIndex={draw.id === balancingDrawId ? -1 : undefined}
                                         onChange={(e) => updateDraw(draw.id, 'percent', e.target.value)}
@@ -6758,20 +6875,20 @@ export function QuoteToContractEditor({
                       */}
                       {(() => {
                         const drawn = scheduleTotal(paymentSchedule);
-                        const gap = Math.round((drawn - contractTotal) * 100) / 100;
+                        const gap = Math.round((drawn - scheduleBase) * 100) / 100;
                         const fmt = (n: number) =>
                           n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                         return gap === 0 ? (
                           <p className="mt-3 flex items-center gap-2 text-xs text-emerald-400">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            The draws add up to the contract total of ${fmt(contractTotal)}.
+                            The draws add up to the contract total of ${fmt(scheduleBase)}.
                           </p>
                         ) : (
                           <p className="mt-3 flex items-start gap-2 text-xs text-amber-400">
                             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                             <span>
                               This schedule bills ${fmt(drawn)} against a contract of
-                              {' '}${fmt(contractTotal)} — a difference of ${fmt(Math.abs(gap))}.
+                              {' '}${fmt(scheduleBase)} — a difference of ${fmt(Math.abs(gap))}.
                               {' '}
                               {/*
                                 Offered rather than done. A gap is sometimes a

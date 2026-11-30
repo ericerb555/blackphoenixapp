@@ -1,0 +1,123 @@
+/**
+ * A discount has to reach the payment schedule, not just the quote.
+ *
+ * Eric, 2026-11-30: "when i have discounts added to the quote it needs to be
+ * listed and deducted from payment scheduler".
+ *
+ * WHAT WAS WRONG. The editor apportioned `contractTotal`, which is the price
+ * BEFORE any discount. So a 10% labour discount on a $20,000 job produced
+ * draws adding up to $20,000 while the customer's own copy showed the
+ * discounted figure and they signed for THAT — and every invoice raised off
+ * those draws billed back the discount they had just been given. The
+ * arithmetic was never wrong; it was apportioning the wrong number.
+ *
+ * `contractTotalOf` already prefers `agreedTotal` once a quote is signed,
+ * which is why this never bit on a signed job. The gap was the window where
+ * it matters most: the quote is being built, the discount has just been
+ * added, and the schedule is written before anybody sees it.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { labourDiscountAmount } from '../supabase/functions/server/discounts.ts';
+import { contractTotalOf } from '../src/app/lib/quoteToSchedule.ts';
+
+const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8')
+  .split('\r\n').join('\n');
+
+test('THE SCHEDULE APPORTIONS THE DISCOUNTED FIGURE', () => {
+  // Every place the schedule divides up money now uses `scheduleBase`.
+  assert.match(editor, /const scheduleBase = Math\.max\(0, Math\.round\(\(contractTotal - discountAmount\) \* 100\) \/ 100\);/);
+
+  for (const call of [
+    'withBalancedFinal(draws, scheduleBase)',
+    'withBalancedFinal(paymentSchedule, scheduleBase)',
+    'balanceDraws(paymentSchedule, scheduleBase)',
+    'amountForPercent(scheduleBase, Number(value))',
+    'total: scheduleBase,',
+  ]) {
+    assert.ok(editor.includes(call), `the schedule should use: ${call}`);
+  }
+
+  // And nothing in the schedule still divides up the pre-discount figure.
+  for (const stale of [
+    'withBalancedFinal(draws, contractTotal)',
+    'balanceDraws(paymentSchedule, contractTotal)',
+    'amountForPercent(contractTotal,',
+  ]) {
+    assert.ok(!editor.includes(stale), `should no longer use: ${stale}`);
+  }
+});
+
+test('the discount panel still divides into the PRE-discount total', () => {
+  /*
+   * The percentage is OF the quote, so the panel that resolves it must keep
+   * the undiscounted figure. Feeding it `scheduleBase` would compound: each
+   * render would take a discount off an already-discounted number.
+   */
+  assert.match(editor, /total=\{contractTotal\}/);
+});
+
+test('AND IT IS LISTED, because a smaller set of draws looks like a fault', () => {
+  // A schedule whose draws quietly add up to less than the quote's headline
+  // total reads as an arithmetic error rather than a discount.
+  const banner = editor.slice(editor.indexOf('THE DISCOUNT, ON THE SCHEDULE ITSELF'));
+  const body = banner.slice(0, 2200);
+  assert.match(body, /discountAmount > 0/, 'shown only when one applies');
+  assert.match(body, /Quote total/);
+  assert.match(body, /less discount/);
+  assert.match(body, /Draws apportion/);
+  // It names the percentage and what it is of, so the figure can be checked.
+  assert.match(body, /% of labour/);
+});
+
+test('the arithmetic is the SHARED function, not a second copy', () => {
+  // Two screens computing a price two ways is how they come to disagree.
+  assert.match(editor, /import \{ labourDiscountAmount \}/);
+  assert.match(editor, /const discountAmount = labourDiscountAmount\(/);
+  assert.match(editor, /Number\(\(currentQuote as any\)\?\.laborSubtotal\) \|\| 0,/, 'labour at the customer price');
+  assert.match(editor, /quoteDiscount\?\.percent \|\| 0,/, 'and the resolved percentage');
+});
+
+/* ── the arithmetic itself, on the figures that caused this ──────────────── */
+
+test('a 10% labour discount comes off the draws, not the headline', () => {
+  const quote = { totalCost: 20000, laborSubtotal: 8000 };
+  const discount = labourDiscountAmount(quote.laborSubtotal, 10);
+  assert.equal(discount, 800);
+  const base = Math.max(0, Math.round((contractTotalOf(quote) - discount) * 100) / 100);
+  assert.equal(contractTotalOf(quote), 20000, 'the quote still says what it says');
+  assert.equal(base, 19200, 'and the draws add up to what is actually owed');
+});
+
+test('a discount bigger than the job cannot produce negative draws', () => {
+  // The cap lives where the percentage is resolved, but the floor belongs
+  // here: a schedule of negative draws would invoice money back out.
+  const quote = { totalCost: 500, laborSubtotal: 5000 };
+  const discount = labourDiscountAmount(quote.laborSubtotal, 100);
+  const base = Math.max(0, Math.round((contractTotalOf(quote) - discount) * 100) / 100);
+  assert.equal(base, 0);
+});
+
+test('no discount leaves the schedule exactly as it was', () => {
+  // The common case, and it must not move by a penny.
+  const quote = { totalCost: 13643.09, laborSubtotal: 8000 };
+  const discount = labourDiscountAmount(quote.laborSubtotal, 0);
+  assert.equal(discount, 0);
+  assert.equal(
+    Math.max(0, Math.round((contractTotalOf(quote) - discount) * 100) / 100),
+    13643.09,
+  );
+});
+
+test('a SIGNED quote keeps apportioning what the customer agreed to', () => {
+  /*
+   * `agreedTotal` is stamped at signature so a grant expiring next month
+   * cannot change the price of a job somebody already agreed. Subtracting
+   * today's discount from it again would discount it twice — which is why
+   * the stamp wins in `contractTotalOf` and the discount resolves to nothing
+   * on a signed quote.
+   */
+  const signed = { agreedTotal: 18000, totalCost: 20000, laborSubtotal: 8000 };
+  assert.equal(contractTotalOf(signed), 18000);
+});
