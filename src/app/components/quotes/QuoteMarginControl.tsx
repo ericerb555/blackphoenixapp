@@ -103,6 +103,35 @@ export default function QuoteMarginControl({ quote, onApply, companyBurden, acce
   });
   const [saving, setSaving] = useState(false);
 
+  /**
+   * HAS ANYBODY ACTUALLY TOUCHED THIS PANEL?
+   *
+   * Eric, 2026-11-30: "once i set a quotes profit and discounts it should
+   * save and stay unless i edit it. i should not be able to hit the blue
+   * botton on the side of the editor by accident and it change my quote."
+   *
+   * The button armed itself on OPEN. `changed` compared the figure these
+   * sliders produce against the quote's stored total, and the sliders start
+   * from the quote's percentage fields — which are frequently absent, or
+   * present and smaller than the margin actually inside the stored total.
+   *
+   * Michael Saverse's quote is the live example: it stores `overheadPercent`
+   * 0.01 and `contingencyPercent` 0.01 with no `profitPercent`, while its
+   * total carries 5.5% over direct cost. So opening this panel offered a lit
+   * button reading "Set the quote to …" with a figure thousands of dollars
+   * below the agreed price, and one stray click would have taken it.
+   *
+   * A save is now only possible after a deliberate edit. Reading a panel is
+   * not editing a quote.
+   */
+  const [touched, setTouched] = useState(false);
+
+  /** Wrap a setter so using the control is what arms the save. */
+  const edited = <T,>(set: (value: T) => void) => (value: T) => {
+    setTouched(true);
+    set(value);
+  };
+
   const tone = accent === 'orange' ? 'text-orange-400' : accent === 'teal' ? 'text-teal-400' : 'text-cyan-400';
   const button = accent === 'orange'
     ? 'bg-orange-600 hover:bg-orange-500'
@@ -163,7 +192,17 @@ export default function QuoteMarginControl({ quote, onApply, companyBurden, acce
   const storedOverride = quote?.laborBurdenPercent;
   const storedText = storedOverride === null || storedOverride === undefined || storedOverride === ''
     ? '' : String(asPercent(storedOverride) || 0);
-  const changed = Math.abs(result.totalCost - current) >= 0.01 || burdenText !== storedText;
+  /**
+   * Does the stored quote disagree with what these rates produce?
+   *
+   * Separate from whether it may be SAVED, because the two are different
+   * questions and conflating them is what armed the button. A quote whose
+   * margin lives in its total rather than in its percentage fields disagrees
+   * permanently, and that is worth SAYING and not worth offering to "fix" by
+   * stripping the margin.
+   */
+  const differs = Math.abs(result.totalCost - current) >= 0.01 || burdenText !== storedText;
+  const changed = touched && differs;
 
   const apply = async () => {
     setSaving(true);
@@ -246,6 +285,7 @@ export default function QuoteMarginControl({ quote, onApply, companyBurden, acce
                   placeholder={companyBurden ? 'company' : 'none'}
                   onChange={e => {
                     const v = e.target.value.trim();
+                    setTouched(true);
                     // Empty stays EMPTY — it is "inherit", not zero.
                     if (v === '') { setBurdenText(''); return; }
                     const n = Number(v.replace('%', ''));
@@ -264,7 +304,7 @@ export default function QuoteMarginControl({ quote, onApply, companyBurden, acce
             */}
             <p className="text-[11px] text-gray-600">
               {burden.overridden
-                ? <>This job&rsquo;s own rate. <button type="button" onClick={() => setBurdenText('')} className="underline hover:text-gray-400">use the company rate</button></>
+                ? <>This job&rsquo;s own rate. <button type="button" onClick={() => { setTouched(true); setBurdenText(''); }} className="underline hover:text-gray-400">use the company rate</button></>
                 : burden.configured
                   ? <>Inherited — {describeBurden(burden)}</>
                   : <>No burden set. Wages are being costed bare, which understates what labour costs.</>}
@@ -302,9 +342,9 @@ export default function QuoteMarginControl({ quote, onApply, companyBurden, acce
           <span className="text-gray-500">Direct cost{burdenAmount > 0 ? ' (burdened)' : ''}</span>
           <span className="tabular-nums text-gray-300">{money(result.directCost)}</span>
         </div>
-        <Row label="Overhead" pct={overhead} set={setOverhead} amount={result.overheadAmount} />
-        <Row label="Profit" pct={profit} set={setProfit} amount={result.profitAmount} />
-        <Row label="Contingency" pct={contingency} set={setContingency} amount={result.contingencyAmount} />
+        <Row label="Overhead" pct={overhead} set={edited(setOverhead)} amount={result.overheadAmount} />
+        <Row label="Profit" pct={profit} set={edited(setProfit)} amount={result.profitAmount} />
+        <Row label="Contingency" pct={contingency} set={edited(setContingency)} amount={result.contingencyAmount} />
         <div className="flex items-center justify-between border-t border-white/5 pt-2 text-xs">
           <span className="text-gray-500">Before tax</span>
           <span className="tabular-nums text-gray-300">{money(result.preTaxTotal)}</span>
@@ -331,7 +371,13 @@ export default function QuoteMarginControl({ quote, onApply, companyBurden, acce
           ? <><LoaderCircle className="h-3.5 w-3.5 animate-spin" /> Saving…</>
           : changed
             ? <>Set the quote to {money(result.totalCost)}</>
-            : <><Check className="h-3.5 w-3.5" /> Quote matches these rates</>}
+            /* NOT "matches" when it does not. The disabled state used to say
+               so regardless, which told somebody their quote agreed with
+               these rates while it was carrying margin none of them
+               account for. */
+            : differs
+              ? <>Change a rate to re-price this quote</>
+              : <><Check className="h-3.5 w-3.5" /> Quote matches these rates</>}
       </button>
       {changed && current > 0 && (
         <p className="mt-1.5 text-center text-[11px] text-gray-500">

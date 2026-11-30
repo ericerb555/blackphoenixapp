@@ -4067,6 +4067,39 @@ export function QuoteToContractEditor({
    */
   const [savingTax, setSavingTax] = useState(false);
 
+  /**
+   * The rate to put back when tax is switched on again.
+   *
+   * Eric, 2026-11-30: "can you give me an on off tab for the taxes".
+   *
+   * Off has to store an explicit 0, because that is what every total on the
+   * quote is then computed from — but a 0 cannot say what the rate WAS, so
+   * switching back on would silently leave the quote untaxed while the
+   * switch read on. That is the shape of mistake this file keeps being
+   * fixed for, so the figure is kept here for the length of the session.
+   *
+   * Not stored on the quote: a remembered rate is a convenience for the
+   * person editing, not a fact about the job, and a second tax field on the
+   * record is a second thing for the PDF to read by mistake.
+   */
+  const [taxRateBeforeOff, setTaxRateBeforeOff] = useState<number | null>(null);
+
+  /**
+   * Switched on, but no rate typed yet.
+   *
+   * The switch cannot be derived from the rate alone: a quote at 0% and a quote
+   * charging tax at a rate nobody has entered look identical in the record, and
+   * they are not the same thing to the person editing. This holds the gap
+   * between pressing the switch and typing the figure, so the box can be
+   * enabled and waiting rather than the press appearing to do nothing.
+   *
+   * Nothing is saved from it. The quote only ever learns about a real rate.
+   */
+  const [taxOnWithoutRate, setTaxOnWithoutRate] = useState(false);
+
+  /** Is this quote charging sales tax? A stored rate, or a switch just flipped. */
+  const taxOn = (Number((currentQuote as any)?.taxRate) || 0) > 0 || taxOnWithoutRate;
+
   const changeTaxRate = async (percent: number) => {
     const base: any = currentQuote || editedQuote;
     if (!base) { toast.error('The quote is still loading — try that again in a moment.'); return; }
@@ -5193,6 +5226,61 @@ export function QuoteToContractEditor({
                 <div className="mt-4 rounded-lg border border-gray-700 bg-black/20 px-4 py-3">
                   <div className="flex flex-wrap items-center gap-3">
                     <label className="text-sm font-semibold text-gray-300">Sales tax on materials</label>
+                    {/*
+                      THE ON/OFF SWITCH.
+                      
+                      Off writes a real 0 rather than clearing the field, because
+                      absent and zero mean different things here: absent is "nobody
+                      has said", and `customerPricingOf` treats a recorded rate as a
+                      decision. "No tax on this job" is a decision and has to be
+                      stored as one.
+                      
+                      It goes through `changeTaxRate`, so it is the same save path,
+                      the same recalculation and the same refusal when the labour
+                      burden has not loaded — a switch with its own save would be a
+                      second way to price a quote.
+                    */}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={taxOn}
+                      disabled={savingTax || !editMode}
+                      onClick={() => {
+                        if (taxOn) {
+                          const current = Number((currentQuote as any)?.taxRate) || 0;
+                          /* Only remember a real rate. Switching off a quote that
+                             was already at 0 must not record 0 as the thing to
+                             come back to. */
+                          if (current > 0) setTaxRateBeforeOff(current);
+                          setTaxOnWithoutRate(false);
+                          void changeTaxRate(0);
+                        } else {
+                          /* Nothing is invented. With no remembered rate the switch
+                             goes on and the box waits for a figure, rather than
+                             guessing a percentage and taxing a customer by it. */
+                          const back = taxRateBeforeOff;
+                          if (back && back > 0) {
+                            setTaxOnWithoutRate(false);
+                            /* Stored as a fraction, typed as a percent — the input
+                               does the same conversion, so this matches it. */
+                            void changeTaxRate(Math.round(back * 100 * 100) / 100);
+                          } else {
+                            setTaxOnWithoutRate(true);
+                          }
+                        }
+                      }}
+                      title={taxOn ? 'Switch sales tax off for this quote' : 'Charge sales tax on materials'}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition disabled:opacity-40 ${
+                        taxOn ? 'bg-emerald-600' : 'bg-[#2A2A2A] border border-[#3A3A3A]'
+                      }`}
+                    >
+                      <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
+                        taxOn ? 'translate-x-6' : 'translate-x-1'
+                      }`} />
+                    </button>
+                    <span className={`text-xs font-bold ${taxOn ? 'text-emerald-300' : 'text-gray-500'}`}>
+                      {taxOn ? 'Charged' : 'Not charged'}
+                    </span>
                     <input
                       type="number"
                       min="0"
@@ -5200,7 +5288,9 @@ export function QuoteToContractEditor({
                       step="0.01"
                       value={Number((((currentQuote as any).taxRate || 0) * 100).toFixed(4))}
                       onChange={(e) => changeTaxRate(Number(e.target.value))}
-                      disabled={savingTax}
+                      /* No typing a rate into a quote that is not charging tax —
+                         the figure would sit there looking applied. */
+                      disabled={savingTax || !taxOn}
                       className="w-24 rounded border border-gray-600 bg-black px-3 py-2 text-right text-sm text-white disabled:opacity-50"
                     />
                     <span className="text-sm text-gray-500">%</span>
@@ -5211,9 +5301,11 @@ export function QuoteToContractEditor({
                   </div>
                   <p className="mt-1.5 text-xs text-gray-500">
                     Materials only — labour is a service and is not taxed, which is what the
-                    estimator, the invoices and the payment schedule all assume. Set it to{' '}
-                    <strong className="text-gray-400">0</strong> where the work is not taxable;
-                    zero is honoured as a decision, not replaced by a default.
+                    estimator, the invoices and the payment schedule all assume.{' '}
+                    {taxOn
+                      ? <>Switch it off where the work is not taxable; off is stored as a
+                          decision, not as a blank, so nothing puts a default back.</>
+                      : <>This quote is not charging tax. Switch it on to enter a rate.</>}
                     {!editMode && ' Saved as soon as you change it.'}
                   </p>
                 </div>

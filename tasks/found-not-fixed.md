@@ -1442,3 +1442,33 @@ live test file to fix a failure that only shows on Windows is how two sessions
 end up with the same assertion written two ways. It wants doing by whoever is
 next in `cardFeeAgrees.test.ts`, or in a sweep of all the literal-newline
 source searches at once.
+
+---
+
+## Regenerate replaces the total but keeps the margin percentages (2026-11-30)
+
+Found while fixing the margin panel's self-arming save, after Eric: "once i set
+a quotes profit and discounts it should save and stay unless i edit it."
+
+`handleRegenerateFromBrief` persists:
+
+    materials, labor, processSteps, totalCost, aiSummary, aiAssumptions,
+    aiRegionalNote
+
+It does NOT touch `overheadPercent`, `profitPercent` or `contingencyPercent`,
+which is right as far as it goes — the rates Eric set survive. But `totalCost`
+is replaced with whatever the regeneration priced, and that figure was not
+necessarily built from those rates. So the quote can end up stating 15% profit
+while carrying a total that does not contain it, which is the same class of
+mismatch as the stale `total` field: two numbers on one record disagreeing
+about the price.
+
+**Why not fixed here.** Two reasonable answers and they are Eric's to pick:
+either the regeneration prices with the quote's stored rates (so the total and
+the percentages keep agreeing), or it reports that the rates no longer match
+and offers to re-apply them. The first is quieter; the second is honest about a
+quote that was deliberately priced by hand.
+
+It needs a deliberate click on a labelled button inside a collapsed panel
+("Replaces the priced lines"), so it is nothing like the accidental-click
+hazard that was fixed — nobody reaches it by brushing past.
