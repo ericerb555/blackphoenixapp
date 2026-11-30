@@ -148,7 +148,11 @@ test('a paid draw keeps the payment that paid it', () => {
 
 /* ── where it is wired ──────────────────────────────────────────────────── */
 
-const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+/* Normalised — see the note in cardFeeAgrees.test.ts. `routeBody` below
+   slices on a newline before `app.post(`, and would find nothing at all in a
+   CRLF file. */
+const server = readFileSync('supabase/functions/server/index.tsx', 'utf8')
+  .split('\r\n').join('\n');
 
 /**
  * One route, from its registration to the next one.

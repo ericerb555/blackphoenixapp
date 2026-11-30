@@ -70,7 +70,14 @@ test('cash, cheque and bank transfer carry no fee', () => {
 
 /* ── where it is applied ────────────────────────────────────────────────── */
 
-const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+/*
+ * Normalised at the read. These slices use newline boundaries, and the file
+ * is CRLF in this checkout but LF after some merges — so a slice that matches
+ * today silently stops matching tomorrow, which turns an absence assertion
+ * into a test of nothing. It has already happened twice in this file.
+ */
+const server = readFileSync('supabase/functions/server/index.tsx', 'utf8')
+  .split('\r\n').join('\n');
 
 test('THE SERVICES CHECKOUT NOW ADDS IT', () => {
   assert.match(server, /const cardFee = methodCarriesCardFee\(paymentMethod\) \? cardFeeOn\(amount \+ tip\) : 0/);

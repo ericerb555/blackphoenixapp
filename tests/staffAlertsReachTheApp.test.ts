@@ -21,7 +21,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const staff = readFileSync('supabase/functions/server/staff-notifications.tsx', 'utf8');
+/* Normalised — see the note in cardFeeAgrees.test.ts. */
+const staff = readFileSync('supabase/functions/server/staff-notifications.tsx', 'utf8')
+  .split('\r\n').join('\n');
 
 test('THE IN-APP RECORD IS WRITTEN BEFORE THE EMAIL IS ATTEMPTED', () => {
   const body = staff.slice(staff.indexOf('export async function notifyStaff('));
