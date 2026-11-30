@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  pipelineItemFrom, draftQuoteFrom, itemNumberFor,
+  pipelineItemFrom, quoteIsSomebodysWork, draftQuoteFrom, itemNumberFor,
 } from '../supabase/functions/server/pipelineHandoff.ts';
 
 const NOW = '2026-11-20T18:00:00.000Z';
@@ -216,4 +216,105 @@ test('the pipeline item and the quote inside it agree about the customer', () =>
   assert.equal(item.customerEmail, 'msaverse@yahoo.com');
   assert.equal(item.quote.clientEmail, item.customerEmail);
   assert.equal(item.quote.clientName, item.customerName);
+});
+
+/* ── a draft must never replace somebody's work ──────────────────────────── */
+
+/**
+ * ERIC'S MICHAEL QUOTE, 2026-11-30. "what happend to my micheal quote 52 k
+ * its not in the quote editor i just sent it to him why is it gone?"
+ *
+ * `pipelineItemFrom` preferred a draft over `existing` unconditionally, and the
+ * draft handed to it was the CACHED one from 2026-11-21 —
+ * `quote_draft:wr_1795195448482_1wag8`, $21,917.88, six materials, no schedule.
+ * It replaced Q-2026-0007: $53,545.47, twenty materials, seven labour lines,
+ * four draws, eight process steps, status `sent`, emailed to the customer
+ * minutes earlier.
+ *
+ * The `quote:` record was untouched so the work survived, and the pipeline copy
+ * was restored from it. But the editor reads the pipeline copy, so to Eric the
+ * quote had simply vanished — and a regeneration would have taken it again.
+ */
+const MICHAEL_SENT_QUOTE = {
+  id: 'qt-wr_1795195448482_1wag8',
+  number: 'Q-2026-0007',
+  status: 'sent',
+  totalCost: 53545.47,
+  materials: new Array(20).fill({ name: 'm', quantity: 1, unitCost: 1 }),
+  labor: new Array(7).fill({ role: 'l', hours: 1, hourlyRate: 1 }),
+  paymentSchedule: [
+    { id: 'd1', label: 'Deposit — 30%', amount: 17000, status: 'pending' },
+    { id: 'd2', label: 'Back Porch Rebuild', amount: 20000, status: 'pending' },
+  ],
+};
+
+const CACHED_DRAFT = {
+  generatedAt: '2026-11-21T21:21:57.676Z',
+  quote: { total: 21917.88, materials: [], labor: [], subtotals: {} },
+};
+
+test("A CACHED DRAFT DOES NOT REPLACE A SENT, NUMBERED QUOTE", () => {
+  const item = pipelineItemFrom(MICHAEL, CACHED_DRAFT, { quote: MICHAEL_SENT_QUOTE }, '2026-11-30T18:00:00Z');
+  assert.equal(item.quote.number, 'Q-2026-0007', 'the real quote must survive');
+  assert.equal(item.quote.totalCost, 53545.47, 'not 21917.88');
+  assert.equal(item.quote.materials.length, 20);
+  assert.equal(item.quote.paymentSchedule.length, 2);
+});
+
+test('and the item still reports the real value, not the draft figure', () => {
+  // `estimatedValue` feeds the board's cards; leaving the draft's number there
+  // would show the job at less than half its price.
+  const item = pipelineItemFrom(MICHAEL, CACHED_DRAFT, { quote: MICHAEL_SENT_QUOTE }, '2026-11-30T18:00:00Z');
+  assert.equal(item.estimatedValue, 53545.47);
+});
+
+test('each signal alone is enough to refuse the draft', () => {
+  const cases: Array<[string, any]> = [
+    ['a minted number', { number: 'Q-2026-0009' }],
+    ['status sent', { status: 'sent' }],
+    ['status approved', { status: 'approved' }],
+    ['status signed', { status: 'signed' }],
+    ['a payment schedule', { paymentSchedule: [{ id: 'd1', amount: 100, status: 'pending' }] }],
+    ['a paid draw', { paymentSchedule: [{ id: 'd1', amount: 100, status: 'paid' }] }],
+    ['an approval decision', { approvalStatus: 'approved' }],
+  ];
+  for (const [why, quote] of cases) {
+    const item = pipelineItemFrom(MICHAEL, CACHED_DRAFT, { quote }, 'now');
+    assert.equal(item.quote, quote, `${why} should have refused the draft`);
+    assert.ok(quoteIsSomebodysWork(quote), why);
+  }
+});
+
+test('AN UNTOUCHED AUTO-DRAFT IS STILL REPLACED, which is the point of the route', () => {
+  /*
+   * `draftQuoteFrom` stamps `status: 'draft'` and `approvalStatus: 'pending'`
+   * and mints no number. A quote in exactly that state is ours, not a person's,
+   * so regenerating must still work — otherwise the "generate a quote" button
+   * stops doing anything the first time it is pressed twice.
+   */
+  const ours = {
+    id: 'qt-x', status: 'draft', approvalStatus: 'pending',
+    totalCost: 1000, materials: [], labor: [],
+  };
+  assert.equal(quoteIsSomebodysWork(ours), false);
+  const item = pipelineItemFrom(MICHAEL, CACHED_DRAFT, { quote: ours }, 'now');
+  assert.equal(item.quote.totalCost, 21917.88, 'the fresh draft applies');
+});
+
+test('an empty slot is filled, as before', () => {
+  const item = pipelineItemFrom(MICHAEL, CACHED_DRAFT, null, 'now');
+  assert.equal(item.quote.totalCost, 21917.88);
+  assert.equal(quoteIsSomebodysWork(null), false);
+  assert.equal(quoteIsSomebodysWork(undefined), false);
+});
+
+test('with no draft at all, the existing quote is kept either way', () => {
+  const item = pipelineItemFrom(MICHAEL, null, { quote: MICHAEL_SENT_QUOTE }, 'now');
+  assert.equal(item.quote.number, 'Q-2026-0007');
+});
+
+test('a blank status or number does not count as work', () => {
+  // Empty strings are what an unsaved form posts; they are not a decision.
+  assert.equal(quoteIsSomebodysWork({ number: '', status: '', paymentSchedule: [] }), false);
+  assert.equal(quoteIsSomebodysWork({ number: '   ' }), false);
 });

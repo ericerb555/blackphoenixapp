@@ -140,11 +140,66 @@ export function draftQuoteFrom(
 }
 
 /**
+ * IS THIS QUOTE SOMEBODY'S WORK, rather than a draft we produced?
+ *
+ * Eric, 2026-11-30: "what happend to my micheal quote 52 k its not in the
+ * quote editor i just sent it to him why is it gone?"
+ *
+ * It was gone because `pipelineItemFrom` preferred a draft over `existing`
+ * unconditionally, and the draft it was handed was the CACHED one from
+ * 2026-11-21 — `quote_draft:wr_1795195448482_1wag8`, $21,917.88, six materials,
+ * no payment schedule. It replaced Q-2026-0007: $53,545.47, twenty materials,
+ * seven labour lines, four draws, eight process steps, status `sent`, emailed
+ * to the customer minutes earlier. The `quote:` record was untouched, so the
+ * work survived — but the editor reads the pipeline copy, so to Eric it had
+ * simply vanished.
+ *
+ * An auto-draft exists to FILL AN EMPTY SLOT. It has never had any business
+ * replacing a quote a person has built, and the difference is checkable:
+ *
+ *   a number       minted from the sequential series, only on a real quote
+ *   a status       anything past `draft` means it has been sent or agreed
+ *   a schedule     draws are negotiated, never auto-drafted
+ *   money in       a paid or invoiced draw means this quote is in flight
+ *
+ * Any one of those and the draft is refused. Deliberately generous: the cost
+ * of being wrong one way is a stale draft somebody regenerates, and the other
+ * way is the afternoon Eric just had.
+ */
+export function quoteIsSomebodysWork(quote: any): boolean {
+  if (!quote) return false;
+
+  if (String(quote.number || "").trim()) return true;
+
+  const status = String(quote.status || "").trim().toLowerCase();
+  if (status && status !== "draft") return true;
+
+  const schedule = Array.isArray(quote.paymentSchedule) ? quote.paymentSchedule : [];
+  if (schedule.length) return true;
+
+  /* Belt and braces: a draw that carries money is money in flight even if
+     the schedule were somehow empty of rows. */
+  if (schedule.some((d: any) => {
+    const s = String(d?.status || "").trim().toLowerCase();
+    return s === "paid" || s === "invoiced";
+  })) return true;
+
+  /* An approval decision is a person's, not a draft's. `pending` is what
+     `draftQuoteFrom` stamps on its own output, so it does not count. */
+  const approval = String(quote.approvalStatus || "").trim().toLowerCase();
+  if (approval && approval !== "pending") return true;
+
+  return false;
+}
+
+/**
  * The pipeline item, built from the request and whatever draft we have.
  *
  * `existing` is merged UNDER the new values for the fields this derives and
  * kept for everything else, so regenerating a quote on an item somebody has
  * already moved does not drag it back to `quote-draft` or lose their edits.
+ *
+ * AND A DRAFT NEVER REPLACES REAL WORK — see `quoteIsSomebodysWork`.
  */
 export function pipelineItemFrom(
   workRequest: any,
@@ -157,7 +212,12 @@ export function pipelineItemFrom(
   const title = pick(workRequest, "project_name", "projectName", "title")
     || `${serviceType} — ${customerName}`;
 
-  const quote = draft
+  /*
+   * The existing quote wins whenever it is somebody's work. A draft only
+   * fills an empty slot or replaces an untouched draft of its own kind.
+   */
+  const keepExisting = quoteIsSomebodysWork(existing?.quote);
+  const quote = draft && !keepExisting
     ? draftQuoteFrom(draft, String(workRequest?.id || ""), now, workRequest)
     : (existing?.quote ?? undefined);
 
