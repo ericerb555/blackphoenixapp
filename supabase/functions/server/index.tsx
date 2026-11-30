@@ -113,6 +113,7 @@ import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
 import {
   recallVerdict, voidedInvoice, withDrawRecalled, drawById,
 } from "./drawRecall.ts";
+import { paymentProgress } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
   expectationFrom,
@@ -12328,6 +12329,54 @@ async function retrieveStripeCheckoutSession(sessionId: string, account: StripeA
 
 // Read-only proof of account separation. Reports WHICH env var each business
 // resolves to and whether the two are distinct — never any key material.
+/**
+ * GET /payments/progress — where every job's money has got to.
+ *
+ * Eric, 2026-11-30: "why dont i see the payment in the pipline once the
+ * payment was accepted it should post in there".
+ *
+ * Because nothing on the board asked. The pipeline card carried the
+ * customer's budget and the stage and no notion of whether a penny had
+ * arrived — so a deposit could be paid, recorded and receipted, and the
+ * screen Eric works from looked exactly as it had the day before.
+ *
+ * ONE CALL FOR THE WHOLE BOARD. A request per card would be thirty requests
+ * on a busy pipeline, and the first thing to be quietly dropped from a
+ * render loop.
+ *
+ * Keyed by QUOTE ID, because that is what a pipeline card holds and what a
+ * payment names. `paymentProgress` does the reading and is tested; this route
+ * loads the two prefixes and hands them over.
+ *
+ * STAFF ONLY. It is every job's money in one answer.
+ */
+app.get('/make-server-3eae23a6/payments/progress', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email || !admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const [quotes, payments] = await Promise.all([
+      kv.getByPrefix('quote:') as Promise<any[]>,
+      kv.getByPrefix('payment:') as Promise<any[]>,
+    ]);
+
+    const byQuote: Record<string, any> = {};
+    for (const quote of (quotes || [])) {
+      if (!quote?.id) continue;
+      const progress = paymentProgress(quote, payments || []);
+      /* Only jobs with money in the picture. A quote nobody has paid and
+         which has no schedule has nothing to report, and filling the response
+         with those would make the useful rows hard to find. */
+      if (progress.paidTotal <= 0 && progress.draws.length === 0 && progress.pendingCount === 0) continue;
+      byQuote[String(quote.id)] = progress;
+    }
+
+    return c.json({ success: true, progress: byQuote, count: Object.keys(byQuote).length });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to load payment progress.' }, 500);
+  }
+});
+
 app.get('/make-server-3eae23a6/payments/stripe-separation', async (c) => {
   // Administrators only. It reports which Stripe accounts are configured and
   // under which environment variables — no key material, but a map of the
