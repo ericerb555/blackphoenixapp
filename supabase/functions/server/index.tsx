@@ -106,8 +106,9 @@ import { signMediaValues } from "./mediaSigning.ts";
 import { invoiceAfterRefund, planRefund, refundableOf } from "./refundMath.ts";
 import { quoteDepositPrice } from "./quoteDepositPrice.ts";
 import { buildQuoteLinkEmail, buildQuoteLinkSms } from "./quoteLinkEmail.ts";
+import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentReceiptEmail.ts";
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
-import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL } from "./cardFee.ts";
+import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
@@ -15281,7 +15282,18 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
       'metadata[payment_id]': paymentId, 'metadata[invoice_id]': String(invoice?.id || ''),
       'metadata[tip]': String(tip || 0),
     }), rail);
-    const payment = { id: paymentId, invoiceId: invoice?.id || null, quoteId: quoteId || null, depositBasis, drawId: quoteDrawId, drawLabel: quoteDrawLabel || null, amount, tip, cardFee, chargedTotal: Math.round((amount + tip + cardFee) * 100) / 100, tipWorkRequestId: String(body.workRequestId || invoice?.workRequestId || invoice?.work_request_id || '') || null, tipMessage: String(body.tipMessage || '').slice(0, 500) || null, status: 'pending_confirmation', paymentMethod, customerEmail: user.email, recipientPortal: portal, paymentRail: rail, stripeCheckoutSessionId: session.id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    /* An agreement, when the caller collected one. NOT yet required here:
+       five screens call this route, including invoice payments, and
+       refusing them all to close the gap on deposits would break paid work
+       to fix paperwork. The by-token link route DOES require it, which is
+       every deposit a customer pays without an account. Remaining work:
+       collect it on the portal and invoice screens, then require it here.
+       See tasks/found-not-fixed.md. */
+    const ccConsent = body?.cardFeeConsent;
+    const payment = { id: paymentId, invoiceId: invoice?.id || null, quoteId: quoteId || null, depositBasis, drawId: quoteDrawId, drawLabel: quoteDrawLabel || null, amount, tip, cardFee,
+      cardFeeConsent: cardFee > 0 && (ccConsent === true || ccConsent?.agreed === true)
+        ? { agreed: true, at: new Date().toISOString(), rate: CARD_FEE_RATE, amount: cardFee, via: 'portal' }
+        : null, chargedTotal: Math.round((amount + tip + cardFee) * 100) / 100, tipWorkRequestId: String(body.workRequestId || invoice?.workRequestId || invoice?.work_request_id || '') || null, tipMessage: String(body.tipMessage || '').slice(0, 500) || null, status: 'pending_confirmation', paymentMethod, customerEmail: user.email, recipientPortal: portal, paymentRail: rail, stripeCheckoutSessionId: session.id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     await kv.set(`payment:${paymentId}`, payment);
     if (invoice) await kv.set(`invoice:${invoice.id}`, { ...invoice, paymentId, checkoutSessionId: session.id, status: invoice.status === 'draft' ? 'sent' : invoice.status, updatedAt: new Date().toISOString() });
     return c.json({ success: true, paymentId, checkoutUrl: session.url });
@@ -15809,6 +15821,162 @@ async function settleQuotePayment(payment: any): Promise<{ accepted: boolean; dr
   return out;
 }
 
+/**
+ * THE RECEIPT, once the money is confirmed and not before.
+ *
+ * Eric, 2026-11-30: "upon payment our app should send a email recipt".
+ *
+ * Stripe emails its own receipt when that is switched on, but it is Stripe's
+ * receipt: it knows the charge and nothing about the job. It cannot say which
+ * scheduled draw this settled, what remains on the contract, or what the next
+ * payment is — and those are the three things a customer writes back to ask.
+ *
+ * ONE PLACE, THREE CALLERS, for the same reason the acceptance stamp is: this
+ * is called from `payments/confirm`, `payments/complete` and
+ * `payments/complete-quote`, and a receipt that only went out on one of those
+ * paths would be missing for whichever kind of customer used the others.
+ *
+ * SENT ONCE. `receiptSentAt` on the payment is the guard, so a retried
+ * confirmation — a customer refreshing the return page, which is exactly what
+ * people do — does not send a second receipt for one charge. A duplicate
+ * receipt reads as a duplicate CHARGE, and that is a phone call at best.
+ *
+ * FIGURES FROM THE PAYMENT, NOT RECOMPUTED. The payment recorded `amount`,
+ * `cardFee` and `chargedTotal` at the time it was taken. A receipt that
+ * recalculated from the quote would quietly change if anybody edited the
+ * quote afterwards, which is the one thing a receipt must never do.
+ *
+ * IT CANNOT FAIL THE PAYMENT. The money has moved. A receipt that throws here
+ * would roll back nothing and tell a customer who has paid that their payment
+ * failed, so the error is recorded on the payment and logged loudly instead.
+ */
+async function sendPaymentReceipt(payment: any): Promise<{ sent: boolean; error?: string }> {
+  if (!payment?.id) return { sent: false, error: 'No payment.' };
+  if (payment.receiptSentAt) return { sent: false, error: 'Already sent.' };
+
+  const to = String(payment.customerEmail || '').trim().toLowerCase();
+  if (!to.includes('@')) {
+    console.log(`[Receipt] payment ${payment.id} has no customer email; nothing sent`);
+    return { sent: false, error: 'No customer email on the payment.' };
+  }
+
+  try {
+    const rail: StripeAccount = payment.paymentRail === 'tbpco_ecommerce' ? 'tbpco_ecommerce' : 'services';
+    const quote = payment.quoteId ? await kv.get(`quote:${payment.quoteId}`) as any : null;
+    const invoice = payment.invoiceId ? await kv.get(`invoice:${payment.invoiceId}`) as any : null;
+
+    /* What is still owed, read off the schedule AFTER this payment was marked
+       — so the figure agrees with what the customer will see on their link
+       rather than with what was owed a moment ago. */
+    const schedule = Array.isArray(quote?.paymentSchedule) ? quote.paymentSchedule : [];
+    const unpaid = schedule.filter((d: any) => String(d?.status || 'pending') !== 'paid');
+    const balanceRemaining = Math.round(
+      unpaid.reduce((sum: number, d: any) => sum + (Number(d?.amount) || 0), 0) * 100,
+    ) / 100;
+    const next = unpaid[0];
+
+    const mail = buildPaymentReceiptEmail({
+      companyName: stripeAccountBrand(rail),
+      customerName: quote?.clientName || quote?.customerName || invoice?.customerName || '',
+      paymentLabel: payment.drawLabel || (payment.depositBasis ? 'Deposit' : ''),
+      quoteNumber: quote?.quoteNumber || quote?.number || '',
+      invoiceNumber: invoice?.invoice_number || invoice?.number || '',
+      projectTitle: quote?.projectTitle || quote?.title || invoice?.projectTitle || '',
+      amount: Number(payment.amount) || 0,
+      cardFee: Number(payment.cardFee) || 0,
+      chargedTotal: Number(payment.chargedTotal) || 0,
+      tip: Number(payment.tip) || 0,
+      paidAt: payment.paidAt || new Date().toISOString(),
+      method: payment.paymentMethod,
+      last4: payment.cardLast4 || '',
+      contractTotal: quote ? (quoteTotalOf(quote) || Number(quote.totalCost) || 0) : 0,
+      balanceRemaining,
+      nextPaymentLabel: next?.label || '',
+      nextPaymentAmount: Number(next?.amount) || 0,
+      /* Deliberately no link. The share token is the credential and it is not
+         on the payment record; a receipt is also the email most likely to be
+         forwarded to a spouse, an accountant or a lender. */
+      replyTo: Deno.env.get('REPLY_TO_EMAIL') || undefined,
+      reference: String(payment.id || '').slice(0, 8),
+    });
+
+    const result = await sendCompanyEmail({
+      to,
+      subject: mail.subject,
+      html: mail.html,
+      templateKey: 'payment-receipt',
+    });
+
+    /**
+     * AND A TEXT.
+     *
+     * Eric, 2026-11-30: "the customer should recieve a txt and a emial when a
+     * payment is made as well".
+     *
+     * A payment confirmation is the one message where late is nearly as bad
+     * as never: the money has left their account, and until something says so
+     * the customer does not know whether it worked. A text lands in seconds.
+     *
+     * Through `sendTextMessage`, so a customer who replied STOP is not texted
+     * — and still gets the email, which is the record. Its failure never
+     * touches the email's outcome below: two channels, reported separately,
+     * because "sent" when only one went is how somebody ends up waiting on a
+     * confirmation that was never delivered.
+     */
+    const smsTo = String(
+      quote?.clientPhone || quote?.customerPhone || invoice?.customerPhone || '',
+    ).trim();
+    let texted = false;
+    if (smsTo.replace(/\D/g, '').length >= 10) {
+      try {
+        const sms = buildPaymentReceiptSms({
+          companyName: stripeAccountBrand(rail),
+          paymentLabel: payment.drawLabel || (payment.depositBasis ? 'Deposit' : ''),
+          chargedTotal: Number(payment.chargedTotal) || Number(payment.amount) || 0,
+          quoteNumber: quote?.quoteNumber || quote?.number || '',
+          balanceRemaining,
+        });
+        const smsResult = await sendTextMessage(toE164(smsTo), sms, 'transactional');
+        texted = smsResult.ok === true;
+        if (!smsResult.ok) {
+          console.error(`[Receipt] payment ${payment.id} not texted: ${smsResult.error}`);
+        }
+      } catch (smsErr: any) {
+        console.error(`[Receipt] payment ${payment.id} text failed: ${String(smsErr?.message || smsErr).slice(0, 160)}`);
+      }
+    }
+
+    const now = new Date().toISOString();
+    if (result.ok || texted) {
+      await kv.set(`payment:${payment.id}`, {
+        ...payment,
+        receiptSentAt: now,
+        receiptTo: result.ok ? to : null,
+        receiptTextedTo: texted ? smsTo : null,
+        /* Which channels actually delivered. A stamp that said only "sent"
+           could not answer "did the text go?" a week later. */
+        receiptChannels: [result.ok ? 'email' : null, texted ? 'sms' : null].filter(Boolean),
+        ...(result.ok ? {} : { receiptError: result.error || 'The mail provider refused it.' }),
+        updatedAt: now,
+      });
+      console.log(`[Receipt] payment ${payment.id} confirmed to customer: ${result.ok ? `emailed ${to}` : `email failed`}${texted ? ', texted' : ''}`);
+      return { sent: true };
+    }
+
+    /* Recorded on the payment so it is findable later, and NOT stamped as
+       sent — so fixing the mail provider and re-confirming can still deliver
+       it rather than being told it already went. */
+    const error = result.error || 'The mail provider refused it.';
+    await kv.set(`payment:${payment.id}`, { ...payment, receiptError: error, updatedAt: now });
+    console.error(`[Receipt] payment ${payment.id} NOT receipted: ${error}`);
+    return { sent: false, error };
+  } catch (err: any) {
+    const error = String(err?.message || err).slice(0, 200);
+    console.error(`[Receipt] payment ${payment?.id} receipt failed: ${error}`);
+    return { sent: false, error };
+  }
+}
+
 app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
   try {
     const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET') || '';
@@ -15838,6 +16006,9 @@ app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
        stamp and schedule mark together, so this route and the two customer
        routes cannot drift apart. */
     if (payment.quoteId) await settleQuotePayment(payment);
+    /* The receipt goes after everything is recorded, so the balance it
+       quotes is the one the customer will see on their own link. */
+    await sendPaymentReceipt(payment);
     return c.json({ success: true, payment });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to confirm payment.' }, 500); }
 });
@@ -15913,7 +16084,13 @@ app.post('/make-server-3eae23a6/payments/complete-quote', async (c) => {
          the money and then failed to write the quote is exactly the case this
          route exists for, and `settleQuotePayment` is a no-op when there is
          nothing left to do. */
-      return reply(payment, await settleQuotePayment(payment), true);
+      const again = await settleQuotePayment(payment);
+      /* A refresh is the commonest way back here. `receiptSentAt` makes
+         this a no-op when a receipt already went; when the FIRST attempt
+         failed — the mail provider being down, say — this is the retry,
+         and it is the only one a customer can trigger themselves. */
+      await sendPaymentReceipt(payment);
+      return reply(payment, again, true);
     }
 
     const rail: StripeAccount = payment.paymentRail === 'tbpco_ecommerce' ? 'tbpco_ecommerce' : 'services';
@@ -15946,7 +16123,9 @@ app.post('/make-server-3eae23a6/payments/complete-quote', async (c) => {
     await kv.set(`payment:${payment.id}`, payment);
     console.log(`[payments] quote payment ${payment.id} confirmed from a link (${payment.drawLabel || payment.depositBasis})`);
 
-    return reply(payment, await settleQuotePayment(payment));
+    const settled = await settleQuotePayment(payment);
+    await sendPaymentReceipt(payment);
+    return reply(payment, settled);
   } catch (error: any) {
     return c.json({ success: false, error: error.message || 'Unable to confirm that payment.' }, 500);
   }
@@ -16037,6 +16216,7 @@ app.post('/make-server-3eae23a6/payments/complete', async (c) => {
        recorded it on the quote — only the secret-protected `confirm` route
        did. Same helper, so all three paths agree. */
     const quoteSettled = await settleQuotePayment(payment);
+    const receipt = await sendPaymentReceipt(payment);
 
     /**
      * Tell the office an invoice was actually paid.
@@ -16085,7 +16265,7 @@ app.post('/make-server-3eae23a6/payments/complete', async (c) => {
         subscription = planActivation.subscription;
       }
     }
-    return c.json({ success: true, payment, subscription, invoice, planActivation, quote: quoteSettled });
+    return c.json({ success: true, payment, subscription, invoice, planActivation, quote: quoteSettled, receipt });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to complete payment.' }, 500); }
 });
 
@@ -18910,6 +19090,69 @@ app.post('/make-server-3eae23a6/quotes/by-token/:token/pay', async (c) => {
     const paymentMethod = body?.paymentMethod === 'us_bank_account' ? 'us_bank_account' : 'card';
     /* 3%, disclosed as its own line, exactly as the documents promise. */
     const cardFee = methodCarriesCardFee(paymentMethod) ? cardFeeOn(amount) : 0;
+    const chargedTotal = Math.round((amount + cardFee) * 100) / 100;
+
+    /**
+     * THE FIGURES BEFORE THE CARD, with nothing created.
+     *
+     * Eric, 2026-11-30: "please make sure the customer is agreeing to pay cc
+     * fee if paying with the cards."
+     *
+     * Agreement means they were shown the surcharge and said yes to it, and
+     * both halves have to be true. The page cannot work the figure out for
+     * itself — the server prices the draw, and a browser that computed its
+     * own 3% could show one number and have another charged. So it asks for
+     * the figures first, shows them, takes the tick, and only then asks for
+     * a checkout. This branch is that first call: it reads the quote, prices
+     * the draw, and creates NO payment record and NO Stripe session.
+     */
+    if (body?.preview === true) {
+      return c.json({
+        success: true, preview: true,
+        amount, cardFee, chargedTotal,
+        /* The rate, the fixed part and the words — so the page displays the
+           fee rather than working it out. A browser that computed its own
+           surcharge could show one figure and have another charged, and the
+           agreement has to be to the one that will be taken. */
+        cardFeeRate: CARD_FEE_RATE,
+        cardFeeFixed: CARD_FEE_FIXED,
+        cardFeeLabel: CARD_FEE_LABEL_SHORT,
+        drawId, drawLabel: drawLabel || null,
+        feeApplies: cardFee > 0,
+      });
+    }
+
+    /**
+     * NO TICK, NO CARD CHARGE.
+     *
+     * A surcharge the customer did not agree to is a chargeback they win,
+     * and the card networks require it be disclosed and accepted before the
+     * charge rather than explained afterwards. The documents have carried
+     * `CARD_FEE_NOTICE` for a while — "a 3% processing fee is added to
+     * credit card payments; cash and check are accepted with no fee" — but a
+     * notice printed somewhere on a quote is not agreement to a figure.
+     *
+     * Enforced HERE, on the route a customer with no account uses, which is
+     * every deposit taken from a quote link. It is recorded on the payment
+     * either way, so the agreement can be produced later: what rate, what
+     * amount, what they were shown, and when.
+     *
+     * A payment with NO fee needs no agreement — there is nothing to agree
+     * to, and demanding a tick for a zero surcharge trains people to tick
+     * without reading.
+     */
+    const feeConsent = body?.cardFeeConsent;
+    const agreed = feeConsent === true || feeConsent?.agreed === true;
+    if (cardFee > 0 && !agreed) {
+      return c.json({
+        success: false,
+        code: 'CARD_FEE_NOT_AGREED',
+        /* The LABEL, not the rate arithmetic. `Math.round(0.029 * 100)` is 3,
+           which is the exact figure this stopped charging. */
+        error: `A card processing fee (${CARD_FEE_LABEL_SHORT}) of $${cardFee.toFixed(2)} applies to this payment. Please confirm you agree to it before continuing.`,
+        amount, cardFee, chargedTotal,
+      }, 400);
+    }
 
     const paymentId = crypto.randomUUID();
     const appUrl = APP_URL;
@@ -18957,8 +19200,19 @@ app.post('/make-server-3eae23a6/quotes/by-token/:token/pay', async (c) => {
     await kv.set(`payment:${paymentId}`, {
       id: paymentId, invoiceId: null, quoteId: quote.id,
       depositBasis, drawId, drawLabel: drawLabel || null,
-      amount, tip: 0, cardFee,
-      chargedTotal: Math.round((amount + cardFee) * 100) / 100,
+      amount, tip: 0, cardFee, chargedTotal,
+      /* The agreement itself, so it can be produced if the charge is ever
+         disputed: the rate, the figure, and when they accepted it. */
+      cardFeeConsent: cardFee > 0
+        ? {
+            agreed: true,
+            at: new Date().toISOString(),
+            rate: CARD_FEE_RATE,
+            amount: cardFee,
+            shownTotal: chargedTotal,
+            via: 'quote-link',
+          }
+        : null,
       status: 'pending_confirmation', paymentMethod,
       /* From the quote, not from the request — the body has no say in who
          this payment belongs to. */
@@ -18971,7 +19225,7 @@ app.post('/make-server-3eae23a6/quotes/by-token/:token/pay', async (c) => {
 
     return c.json({
       success: true, paymentId, checkoutUrl: session.url,
-      amount, cardFee, chargedTotal: Math.round((amount + cardFee) * 100) / 100,
+      amount, cardFee, chargedTotal,
       drawLabel: drawLabel || null,
     });
   } catch (error: any) {

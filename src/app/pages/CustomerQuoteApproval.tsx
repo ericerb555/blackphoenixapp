@@ -201,39 +201,113 @@ export default function CustomerQuoteApproval() {
    * both the amount and the business name come from the record rather than
    * from this page.
    */
-  const payDraw = async (drawId?: string | null) => {
+  /**
+   * WHAT IT COSTS, BEFORE THE CARD. Two steps, on purpose.
+   *
+   * Eric, 2026-11-30: "please make sure the customer is agreeing to pay cc
+   * fee if paying with the cards."
+   *
+   * Agreement means they were shown the surcharge and said yes to it, and
+   * both halves have to be true. So this asks the server to PRICE the
+   * payment first — `preview: true`, which creates no payment record and no
+   * Stripe session — shows the figure it comes back with, and only sends a
+   * checkout request once the box is ticked.
+   *
+   * The page never works the 3% out for itself. A browser that computed its
+   * own surcharge could display one number while another was charged, which
+   * is the whole reason pricing lives on the server; the agreement has to be
+   * to the figure that will actually be taken.
+   *
+   * The route refuses a card charge without the tick — `CARD_FEE_NOTAGREED` —
+   * so this is a real gate and not a decoration on one.
+   */
+  const [feeQuote, setFeeQuote] = useState<{
+    drawId: string | null; drawLabel: string | null;
+    amount: number; cardFee: number; chargedTotal: number; feeApplies: boolean;
+    /* The fee in words, from the server — never assembled here, so a rate
+       change cannot leave this page quoting the old one. */
+    cardFeeLabel: string;
+  } | null>(null);
+  const [feeAgreed, setFeeAgreed] = useState(false);
+
+  const tokenFromUrl = () => new URLSearchParams(window.location.search).get('token');
+
+  /** Step one: what will this cost? Nothing is created. */
+  const startPayment = async (drawId?: string | null) => {
     if (!quote) return;
-    const token = new URLSearchParams(window.location.search).get('token');
+    const token = tokenFromUrl();
     if (!token) {
       toast.error('This page needs the link from your quote email.');
       return;
     }
     setPayingDeposit(true);
     try {
-      /*
-       * THE BY-TOKEN ROUTE, not `payments/create-checkout`.
-       *
-       * That route opens with "Sign in before starting checkout", and the
-       * person holding a quote link has no account — that is the premise of
-       * the link. So the deposit button answered 401 to precisely the people
-       * it was built for. `quotes/by-token/:token/pay` takes the token as the
-       * credential, the same way the read and the signature on this page
-       * already do, and prices the draw from the stored quote.
-       */
       const res = await fetch(
         `${API_BASE_URL}/make-server-3eae23a6/quotes/by-token/${encodeURIComponent(token)}/pay`,
         {
           method: 'POST',
           headers: await authedHeadersOrAnon(publicAnonKey),
-          body: JSON.stringify(drawId ? { drawId } : {}),
+          body: JSON.stringify({ preview: true, ...(drawId ? { drawId } : {}) }),
+        },
+      );
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.success) {
+        toast.error(data?.error || 'We could not work out that payment just now.');
+        return;
+      }
+      setFeeAgreed(false);
+      setFeeQuote({
+        drawId: data.drawId ?? drawId ?? null,
+        drawLabel: data.drawLabel ?? null,
+        amount: Number(data.amount) || 0,
+        cardFee: Number(data.cardFee) || 0,
+        chargedTotal: Number(data.chargedTotal) || 0,
+        feeApplies: data.feeApplies === true,
+        cardFeeLabel: String(data.cardFeeLabel || ''),
+      });
+    } catch (error: any) {
+      toast.error(error?.message || 'We could not reach the payment service just now.');
+    } finally {
+      setPayingDeposit(false);
+    }
+  };
+
+  /** Step two: they have seen the total and agreed to the fee. */
+  const confirmPayment = async () => {
+    if (!feeQuote) return;
+    const token = tokenFromUrl();
+    if (!token) {
+      toast.error('This page needs the link from your quote email.');
+      return;
+    }
+    if (feeQuote.feeApplies && !feeAgreed) {
+      toast.error('Please confirm you agree to the card processing fee.');
+      return;
+    }
+    setPayingDeposit(true);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/quotes/by-token/${encodeURIComponent(token)}/pay`,
+        {
+          method: 'POST',
+          headers: await authedHeadersOrAnon(publicAnonKey),
+          body: JSON.stringify({
+            ...(feeQuote.drawId ? { drawId: feeQuote.drawId } : {}),
+            /* The agreement, recorded server-side on the payment with the
+               rate and the figure — a tick that lives only in this browser
+               proves nothing later. */
+            ...(feeQuote.feeApplies
+              ? { cardFeeConsent: { agreed: true, shownTotal: feeQuote.chargedTotal } }
+              : {}),
+          }),
         },
       );
       const data = await res.json().catch(() => ({} as any));
       /* `checkoutUrl` is what the route returns; `url` is kept because an
          older build answered under that name and a customer mid-payment is
          the worst moment to find out which. */
-      const next = data.checkoutUrl || data.url;
-      if (next) { window.location.href = next; return; }
+      const nextUrl = data.checkoutUrl || data.url;
+      if (nextUrl) { window.location.href = nextUrl; return; }
       toast.error(data.error || 'Payment setup in progress — we will send you a payment link shortly');
     } catch (error: any) {
       toast.error(error?.message || 'We could not open the secure checkout just now.');
@@ -241,6 +315,9 @@ export default function CustomerQuoteApproval() {
       setPayingDeposit(false);
     }
   };
+
+  /* The buttons below still call one thing. */
+  const payDraw = startPayment;
 
   const payDeposit = () => payDraw(null);
 
@@ -1376,7 +1453,7 @@ export default function CustomerQuoteApproval() {
               </>
             )}
             <p className="mt-4 text-xs text-gray-500">
-              A 3% card processing fee is added at checkout. You will see the exact total before you pay.
+              {CARD_FEE_NOTICE} You will see the exact total before you pay.
             </p>
           </div>
         ) : (
@@ -1507,6 +1584,93 @@ export default function CustomerQuoteApproval() {
           </div>
         )}
       </div>
+
+      {/*
+        THE SURCHARGE, SHOWN AND AGREED TO, before any card is touched.
+
+        Eric, 2026-11-30: "please make sure the customer is agreeing to pay
+        cc fee if paying with the cards."
+
+        Every figure here came from the server a moment ago — the page does
+        not compute the 3%, because a browser that worked out its own
+        surcharge could show one number while another was charged. The tick
+        travels with the checkout request and is recorded on the payment
+        with the rate and the amount, so the agreement can be produced
+        later if the charge is ever disputed.
+
+        The fee-free alternative is named, because the notice on the quote
+        promises it: cash and check carry no fee. A surcharge with no way
+        to avoid it is the thing the card networks object to.
+      */}
+      {feeQuote && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center">
+          <div className="w-full max-w-md rounded-2xl border border-[#2A2A2A] bg-[#121212] p-5 sm:p-6">
+            <h3 className="text-lg font-bold text-white">
+              {feeQuote.drawLabel || 'Payment'}
+            </h3>
+            <p className="mt-1 text-sm text-gray-400">Here is exactly what will be charged.</p>
+
+            <dl className="mt-4 space-y-2 text-sm">
+              <div className="flex items-center justify-between gap-4">
+                <dt className="text-gray-400">{feeQuote.drawLabel || 'Payment'}</dt>
+                <dd className="font-semibold tabular-nums text-white">${feeQuote.amount.toFixed(2)}</dd>
+              </div>
+              {feeQuote.cardFee > 0 && (
+                <div className="flex items-center justify-between gap-4">
+                  <dt className="text-gray-400">Card processing fee ({feeQuote.cardFeeLabel})</dt>
+                  <dd className="font-semibold tabular-nums text-white">${feeQuote.cardFee.toFixed(2)}</dd>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-4 border-t border-[#2A2A2A] pt-2">
+                <dt className="font-bold text-white">Total charged today</dt>
+                <dd className="text-lg font-bold tabular-nums text-[#ea580c]">${feeQuote.chargedTotal.toFixed(2)}</dd>
+              </div>
+            </dl>
+
+            {feeQuote.feeApplies && (
+              <>
+                <label className="mt-4 flex items-start gap-3 rounded-xl border border-[#2A2A2A] bg-[#0A0A0A] p-3">
+                  <input
+                    id="card-fee-consent"
+                    type="checkbox"
+                    checked={feeAgreed}
+                    onChange={(e) => setFeeAgreed(e.target.checked)}
+                    className="mt-0.5 h-5 w-5 flex-shrink-0 accent-[#ea580c]"
+                  />
+                  <span className="text-sm text-gray-300">
+                    I agree to pay the ${feeQuote.cardFee.toFixed(2)} card processing fee ({feeQuote.cardFeeLabel}),
+                    making ${feeQuote.chargedTotal.toFixed(2)} in total.
+                  </span>
+                </label>
+                <p className="mt-2 text-xs text-gray-500">
+                  Paying by cash or check instead carries no fee — just let us know.
+                </p>
+              </>
+            )}
+
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse">
+              <button
+                onClick={confirmPayment}
+                disabled={payingDeposit || (feeQuote.feeApplies && !feeAgreed)}
+                className="min-h-11 flex-1 rounded-xl bg-gradient-to-r from-orange-600 to-orange-700 px-6 py-3 font-bold text-white transition hover:from-orange-500 hover:to-orange-600 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {payingDeposit ? 'Opening secure checkout…' : `Pay $${feeQuote.chargedTotal.toFixed(2)}`}
+              </button>
+              <button
+                onClick={() => { setFeeQuote(null); setFeeAgreed(false); }}
+                disabled={payingDeposit}
+                className="min-h-11 rounded-xl border border-[#2A2A2A] px-5 py-3 font-semibold text-gray-300 transition hover:border-gray-500 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            </div>
+
+            <p className="mt-3 text-center text-xs text-gray-500">
+              Payment is taken by Stripe. We never see your card details.
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

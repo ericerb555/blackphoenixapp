@@ -150,9 +150,25 @@ test('a paid draw keeps the payment that paid it', () => {
 
 const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
 
+/**
+ * One route, from its registration to the next one.
+ *
+ * These assertions used a fixed 6,000-character window, and the consent
+ * gate added about ninety lines — which pushed the checkout URLs out of
+ * view and left a security assertion passing against an empty match list.
+ * An absence test that cannot see the code it is watching is worse than no
+ * test, so the bounds are now the route itself.
+ */
+function routeBody(marker: string): string {
+  const from = server.slice(server.indexOf(marker));
+  const end = from.indexOf('\napp.post(', 40);
+  const body = end > 0 ? from.slice(0, end) : from;
+  if (body.length < 200) throw new Error(`route not found: ${marker}`);
+  return body;
+}
+
 test('THE LINK ROUTE PRICES THE DRAW, and takes only its name from the body', () => {
-  const route = server.slice(server.indexOf("quotes/by-token/:token/pay'"));
-  const block = route.slice(0, 6000);
+  const block = routeBody("quotes/by-token/:token/pay'");
   assert.match(block, /quoteDrawPrice\(quote, wantedDraw\)/);
   assert.match(block, /quoteDepositPrice\(quote\)/, 'no drawId still means the deposit');
   assert.ok(!/body\.amount|body\?\.amount/.test(block), 'the body must never set the amount');
@@ -161,7 +177,7 @@ test('THE LINK ROUTE PRICES THE DRAW, and takes only its name from the body', ()
 
 test('A QUOTE SETTLES INTO BLACK PHOENIX BUILDS, by construction', () => {
   // Eric: "please make sure it the corret business black phoenix builds".
-  const block = server.slice(server.indexOf("quotes/by-token/:token/pay'")).slice(0, 6000);
+  const block = routeBody("quotes/by-token/:token/pay'");
   assert.match(block, /const rail: StripeAccount = 'services'/);
   assert.ok(!/tbpco/i.test(block), 'the store rail is not reachable from a quote');
   assert.match(block, /stripeAccountBrand\(rail\)/, 'the line the customer reads names that account');
@@ -170,7 +186,12 @@ test('A QUOTE SETTLES INTO BLACK PHOENIX BUILDS, by construction', () => {
 test('and the share token is kept out of the URLs Stripe stores', () => {
   // A credential good for thirty days does not belong in a third party's
   // dashboard; the return leg is identified by the payment and session ids.
-  const block = server.slice(server.indexOf("quotes/by-token/:token/pay'")).slice(0, 6000);
+  /* Sliced to the END OF THE ROUTE rather than a fixed window. The consent
+     gate added ~90 lines ahead of the session, which pushed both URLs past a
+     6,000-character cut-off — so the assertion started passing vacuously on
+     an empty match list, which is the way a security test fails worst. */
+  const from = server.slice(server.indexOf("quotes/by-token/:token/pay'"));
+  const block = from.slice(0, from.indexOf('\napp.post('));
   const urls = block.match(/(success_url|cancel_url):[^\n]*/g) || [];
   assert.ok(urls.length >= 2, 'both URLs are set');
   for (const u of urls) assert.ok(!/token/i.test(u), u);

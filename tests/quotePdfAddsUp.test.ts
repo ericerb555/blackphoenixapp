@@ -23,6 +23,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { quoteToPdfDocument } from '../src/app/lib/quoteToPdfDocument.ts';
 import { customerPricingOf } from '../supabase/functions/server/quoteCustomerPrice.ts';
+import { CARD_FEE_LABEL } from '../src/app/lib/cardFee.ts';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -362,7 +363,11 @@ test('Jason: the generated PDF foots as well', () => {
 test('the generated PDF carries the card fee notice', () => {
   const data = quoteToPdfDocument(sarah(), { forCustomer: true, company: LETTERHEAD as any });
   const printed = printedText(data).join(' ');
-  assert.match(printed, /3%/, 'the rate is on the page');
+  /* 2.9% + 30c since 2026-11-30, and asserted against the shared constant
+     rather than a typed figure — the notice is derived from the rate, so a
+     literal here would be a second place to remember. */
+  assert.ok(printed.includes(CARD_FEE_LABEL), `the rate is on the page: ${CARD_FEE_LABEL}`);
+  assert.ok(!/(^|[^.\d])3%/.test(printed), 'and it does not still say 3%');
   assert.match(printed, /credit card/i, 'and it says CREDIT card');
   assert.match(printed, /cash/i, 'and names cash');
   assert.match(printed, /check/i, 'and check');

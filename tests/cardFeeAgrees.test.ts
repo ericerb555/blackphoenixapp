@@ -19,15 +19,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  CARD_FEE_RATE as SERVER_RATE, cardFeeOn, methodCarriesCardFee,
+  CARD_FEE_RATE as SERVER_RATE, CARD_FEE_FIXED as SERVER_FIXED,
+  cardFeeOn, methodCarriesCardFee,
 } from '../supabase/functions/server/cardFee.ts';
-import { CARD_FEE_RATE as BROWSER_RATE, cardFeeFor } from '../src/app/lib/cardFee.ts';
+import {
+  CARD_FEE_RATE as BROWSER_RATE, CARD_FEE_FIXED as BROWSER_FIXED, cardFeeFor,
+} from '../src/app/lib/cardFee.ts';
 
 test('THE TWO COPIES OF THE RATE AGREE', () => {
   // The page says one number and the charge takes another is the one outcome
-  // worse than not charging at all.
+  // worse than not charging at all. Both halves now: the percentage AND the
+  // fixed 30 cents, because either one drifting breaks the total.
   assert.equal(SERVER_RATE, BROWSER_RATE);
-  assert.equal(SERVER_RATE, 0.03);
+  assert.equal(SERVER_RATE, 0.029);
+  assert.equal(SERVER_FIXED, BROWSER_FIXED);
+  assert.equal(SERVER_FIXED, 0.30);
 });
 
 test('and they produce the same figure on the same amount', () => {
@@ -38,11 +44,11 @@ test('and they produce the same figure on the same amount', () => {
 
 test('rounded to the cent, once', () => {
   // A fee computed to four decimals and rendered to two is a total that does
-  // not add up by a penny.
-  assert.equal(cardFeeOn(10), 0.30);
-  assert.equal(cardFeeOn(5), 0.15);
-  assert.equal(cardFeeOn(33.33), 1.00);
-  assert.equal(cardFeeOn(0.17), 0.01);
+  // not add up by a penny. 2.9% + 30c throughout.
+  assert.equal(cardFeeOn(10), 0.59);
+  assert.equal(cardFeeOn(5), 0.45);
+  assert.equal(cardFeeOn(33.33), 1.27);
+  assert.equal(cardFeeOn(0.17), 0.30);
 });
 
 test('nothing is charged on nothing', () => {
@@ -87,7 +93,13 @@ test('as its own line, not folded into the amount', () => {
 test('and the payment record keeps the job figure separate from the fee', () => {
   // `amount` stays the deposit or the invoice figure, so the contract total,
   // the schedule and any refund go on meaning what they meant before.
-  assert.match(server, /cardFee, chargedTotal: Math\.round\(\(amount \+ tip \+ cardFee\) \* 100\) \/ 100/);
+  /* `cardFeeConsent` now sits between the two, so they are no longer
+     adjacent. What matters is that the job figure and the fee stay distinct
+     fields, which is asserted directly. */
+  assert.match(server, /chargedTotal: Math\.round\(\(amount \+ tip \+ cardFee\) \* 100\) \/ 100/);
+  assert.match(server, /amount, tip, cardFee,/, 'the job figure and the fee are separate fields');
+  // And the agreement to it travels with the record — see the consent gate.
+  assert.match(server, /cardFeeConsent/);
 });
 
 test('the deposit acceptance records the job total, never the charged total', () => {
@@ -97,7 +109,11 @@ test('the deposit acceptance records the job total, never the charged total', ()
      all three payment routes. Sliced to its body rather than a fixed window
      from the heading, which a longer comment quietly outgrew. */
   const from = server.slice(server.indexOf('async function settleQuotePayment('));
-  const settle = from.slice(0, from.indexOf('\napp.post('));
+  /* To the end of THIS function, not the next route: `sendPaymentReceipt`
+     follows it and legitimately mentions chargedTotal — a receipt must show
+     what was actually charged. The CONTRACT total is the thing that must not
+     carry the fee. */
+  const settle = from.slice(0, from.indexOf('\n  return out;\n}'));
   assert.ok(settle.length > 200 && settle.length < 6000, 'the function body was located');
   assert.match(settle, /quoteTotalOf\(quote\) \|\| Number\(quote\.totalCost\)/);
   assert.ok(!/chargedTotal/.test(settle), 'the fee must not reach the contract total');

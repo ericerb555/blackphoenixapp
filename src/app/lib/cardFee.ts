@@ -26,14 +26,22 @@
  */
 
 /**
- * The surcharge rate.
+ * The surcharge: 2.9% of the transaction PLUS 30 cents.
+ *
+ * Eric, 2026-11-30: "the percentage is 2.9 percent plus 30cents per
+ * transaction can we adjust that in the card payments and in the
+ * notification before payment."
  *
  * Card network rules cap a surcharge at the merchant's actual cost of
- * acceptance — commonly around 3% and never more than 4% — so this is a
- * ceiling as well as a price. If the real processing cost ever falls below
- * it, this has to come down with it.
+ * acceptance, so this is a ceiling as well as a price — and that is why the
+ * flat 3% it replaces had to go. A flat rate over-recovers on large payments
+ * (on a $5,000 draw, by $4.70) and under-recovers on small ones, and only one
+ * of those two is a rule to worry about.
+ *
+ * The 30 cents is PER TRANSACTION, not per line item.
  */
-export const CARD_FEE_RATE = 0.03;
+export const CARD_FEE_RATE = 0.029;
+export const CARD_FEE_FIXED = 0.30;
 
 /** Payment methods that carry the fee. */
 export const SURCHARGED_METHODS = ['card'] as const;
@@ -62,11 +70,22 @@ export function cardFeeFor(
   if (!methodIsSurcharged(method)) return 0;
   const base = Number(amount);
   if (!Number.isFinite(base) || base <= 0) return 0;
-  return Math.round(base * CARD_FEE_RATE * 100) / 100;
+  /* Rounded ONCE, after both parts are added — rounding the percentage and
+     the fixed fee separately can land a cent away from what the processor
+     takes, and matching it is the point of a capped surcharge. The 30 cents
+     applies only where there is something to charge. */
+  return Math.round((base * CARD_FEE_RATE + CARD_FEE_FIXED) * 100) / 100;
 }
 
-/** `3%`, for putting in a sentence without hard-coding it twice. */
-export const CARD_FEE_LABEL = `${(CARD_FEE_RATE * 100).toFixed(0)}%`;
+/**
+ * `2.9% + $0.30`, for putting in a sentence without writing it twice.
+ *
+ * Derived, so the notices below cannot drift from the arithmetic above. The
+ * rate prints with one decimal because 2.9 rounded to none is 3 — which is
+ * the exact figure this change exists to stop printing.
+ */
+export const CARD_FEE_LABEL =
+  `${(CARD_FEE_RATE * 100).toFixed(1)}% + $${CARD_FEE_FIXED.toFixed(2)}`;
 
 /**
  * The line that appears in a price breakdown.

@@ -32,11 +32,36 @@
  * missing.
  */
 
-/** 3%. Card network rules cap a surcharge at the cost of acceptance. */
-export const CARD_FEE_RATE = 0.03;
+/**
+ * 2.9% PLUS 30 CENTS — what the processor actually charges.
+ *
+ * Eric, 2026-11-30: "the percentage is 2.9 percent plus 30cents per
+ * transaction can we adjust that in the card payments and in the
+ * notification before payment."
+ *
+ * It was a flat 3%, which is wrong in both directions and in a way that gets
+ * worse the smaller the payment. On a $5,000 draw a flat 3% over-recovers by
+ * $4.70; on a $20 payment it under-recovers by 24 cents. Card network rules
+ * cap a surcharge at the COST OF ACCEPTANCE, so over-recovering is the half
+ * that is not merely untidy.
+ *
+ * The 30 cents is PER TRANSACTION, not per line. One payment, one 30 cents,
+ * however many line items the checkout shows.
+ */
+export const CARD_FEE_RATE = 0.029;
+export const CARD_FEE_FIXED = 0.30;
+
+/**
+ * Just the figure — "2.9% + $0.30" — derived rather than written out, so a
+ * rate change cannot leave a sentence somewhere still quoting the old one.
+ * One decimal place, because 2.9 rounded to none is 3, which is the number
+ * this whole change exists to stop printing.
+ */
+export const CARD_FEE_LABEL_SHORT =
+  `${(CARD_FEE_RATE * 100).toFixed(1)}% + $${CARD_FEE_FIXED.toFixed(2)}`;
 
 /** The line a customer sees, on the checkout and on their statement. */
-export const CARD_FEE_LABEL = 'Card processing fee (3%)';
+export const CARD_FEE_LABEL = `Card processing fee (${CARD_FEE_LABEL_SHORT})`;
 
 /**
  * The surcharge on an amount, rounded to the cent once.
@@ -45,11 +70,20 @@ export const CARD_FEE_LABEL = 'Card processing fee (3%)';
  * being paid for — because that is what a processor takes its percentage of.
  * A fee computed to four decimals and rendered to two is a total that does
  * not add up by a penny.
+ *
+ * ROUNDED ONCE, AT THE END. The percentage and the fixed part are added
+ * before rounding, not rounded separately and then summed, because rounding
+ * twice can land a cent away from what the processor takes — and the whole
+ * point of a surcharge capped at the cost of acceptance is that it matches.
+ *
+ * The fixed 30 cents applies only where there is something to charge. A fee
+ * of 30 cents on a payment of nothing is not a rounding question, it is a
+ * charge for nothing.
  */
 export function cardFeeOn(amount: unknown): number {
   const base = Number(amount);
   if (!Number.isFinite(base) || base <= 0) return 0;
-  return Math.round(base * CARD_FEE_RATE * 100) / 100;
+  return Math.round((base * CARD_FEE_RATE + CARD_FEE_FIXED) * 100) / 100;
 }
 
 /**
