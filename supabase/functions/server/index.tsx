@@ -45,7 +45,7 @@ import { exchangeLogoRoutes } from "./exchangeLogoRoutes.tsx";
 import { queryPerfRoutes } from "./queryPerfRoutes.tsx";
 import { pricingOverviewRoutes } from "./pricingOverviewRoutes.tsx";
 import { companyLogoRoutes } from "./companyLogoRoutes.tsx";
-import { isStaffRequest, verifiedActor } from "./requireStaff.ts";
+import { isStaffRequest, isAdminRequest, verifiedActor } from "./requireStaff.ts";
 import { runStorageBackup, expectedBackupSecret } from "./storageBackupRoutes.ts";
 import { LATEST_MANIFEST_KEY } from "./storageBackup.ts";
 import { QR_CODES_KEY, sanitizeCodes, isSendableUrl, smsTextFor, emailSubjectFor,
@@ -11486,6 +11486,274 @@ async function stripeDelete(path: string, key: string): Promise<any> {
   if (!res.ok) throw new Error(payload?.error?.message || `Stripe refused: ${res.status}`);
   return payload;
 }
+/**
+ * Change something on Stripe's side.
+ *
+ * The third of these — `stripeGet` reads, `stripeDelete` removes a line, and
+ * this one updates. Form-encoded because that is the only body the Stripe API
+ * takes, and it throws with Stripe's own wording so the caller can decide
+ * whether a refusal is fatal.
+ */
+async function stripePost(path: string, key: string, params: URLSearchParams): Promise<any> {
+  const res = await fetch(`https://api.stripe.com/v1/${path}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${btoa(`${key}:`)}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: params.toString(),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(payload?.error?.message || `Stripe refused: ${res.status}`);
+  return payload;
+}
+
+/**
+ * The key a subscription actually lives under, and a note of which it was.
+ *
+ * WHY THIS GUESSES, AND WHY THAT IS THE RIGHT ANSWER HERE
+ *
+ * The grant records `stripeSubscriptionId` and does not record whether it was
+ * opened in live or test mode. The only subscription on this project was opened
+ * in September, before any of this was written, and nothing stored says which
+ * mode it belongs to — so a cancel route that assumed one would answer "no
+ * such subscription" to the one person who has ever subscribed.
+ *
+ * So it tries the mode the email implies, falls back to the other, and WRITES
+ * DOWN which one worked. The guessing happens once per subscription; after that
+ * `stripeMode` on the grant answers it.
+ */
+async function subscriptionWithKey(
+  subscriptionId: string,
+  email: string,
+  known?: string,
+): Promise<{ subscription: any; key: string; mode: 'live' | 'test' } | null> {
+  const preferred: Array<'live' | 'test'> = known === 'test'
+    ? ['test']
+    : known === 'live'
+      ? ['live']
+      : (isStripeTestAccount(email) && Boolean(stripeTestKey()))
+        ? ['test', 'live']
+        : [activeStripeMode() === 'test' ? 'test' : 'live', activeStripeMode() === 'test' ? 'live' : 'test'];
+
+  for (const mode of preferred) {
+    const key = mode === 'test' ? stripeTestKey() : stripeKeyFor('services');
+    if (!key) continue;
+    try {
+      const subscription = await stripeGet(`subscriptions/${encodeURIComponent(subscriptionId)}`, key);
+      if (subscription?.id) return { subscription, key, mode };
+    } catch (err: any) {
+      /* "No such subscription" means the other mode; anything else is real. */
+      if (!/no such subscription/i.test(String(err?.message || ''))) throw err;
+    }
+  }
+  return null;
+}
+
+/**
+ * POST /plan/cancel — and /plan/resume, which is the half people forget.
+ *
+ * Eric, 2026-11-30: *"fix the cancellation issue"*.
+ *
+ * WHAT THE ISSUE WAS
+ *
+ * Nothing in this codebase could cancel a subscription. There was no
+ * `cancel_at_period_end` anywhere on the server, no route, and the only control
+ * a subscriber had was `autoRenew` on a `subscription:` record — a field
+ * nothing acts on, on a record nothing bills. Cancelling meant Eric opening the
+ * Stripe dashboard, and a customer who cannot stop a charge is a customer who
+ * raises a chargeback instead, which on a subscription is the one Stripe is
+ * least forgiving about. Recorded as D3 in tasks/subscriptions-audit-2026-11-30.md.
+ *
+ * AT THE PERIOD END, NOT NOW
+ *
+ * They have paid for the month they are in. Ending it immediately would mean
+ * taking the money and withdrawing the service, which is the complaint this
+ * route exists to prevent — so Stripe is told `cancel_at_period_end`, the
+ * customer keeps what they bought until it runs out, and no refund arithmetic
+ * is invented here.
+ *
+ * STRIPE IS THE TRUTH, THIS ONLY ASKS
+ *
+ * The route records the request and what Stripe said the end date is, and the
+ * existing `customer.subscription.updated` and `.deleted` handlers in
+ * `stripe-webhooks` write the status when it actually lapses. Writing
+ * "cancelled" here would be this server's opinion of somebody else's billing
+ * system; a webhook that never arrives would leave the two disagreeing with
+ * nothing to reconcile them.
+ *
+ * WHOSE SUBSCRIPTION, FROM THE TOKEN
+ *
+ * The subscription id comes off the caller's OWN grant, never from the body —
+ * the rule `plan-add-on` beside this states: otherwise anybody could cancel
+ * somebody else's plan by naming it. Staff may cancel on behalf of a named
+ * email, because a customer ringing the office to cancel is the ordinary case
+ * and refusing it would send them to their bank instead.
+ */
+app.post('/make-server-3eae23a6/plan/cancel', async (c) => {
+  try {
+    const token = String(c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '');
+    if (!token) return c.json({ success: false, error: 'Sign in first.' }, 401);
+    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !user?.email) return c.json({ success: false, error: 'Sign in first.' }, 401);
+
+    const self = String(user.email).toLowerCase();
+    const body = await c.req.json().catch(() => ({}));
+    const asked = String(body?.email || '').trim().toLowerCase();
+
+    /*
+     * Their own by default. A different email is a staff action, and it is
+     * checked rather than taken on trust — `isAdminRequest` reads the role out
+     * of `app_metadata`, which a browser cannot write.
+     */
+    let email = self;
+    if (asked && asked !== self) {
+      if (!(await isAdminRequest(c))) {
+        return c.json({ success: false, error: 'You can only cancel your own plan.' }, 403);
+      }
+      email = asked;
+    }
+
+    const grant = await kv.get(`feature_grant:${email}`) as any;
+    const subscriptionId = String(grant?.stripeSubscriptionId || '').trim();
+    if (!subscriptionId) {
+      /*
+       * One answer for "no plan" and "a plan with no Stripe behind it", because
+       * the second is the trial and the hand-placed grant, and neither has
+       * anything to cancel. The message says what to do rather than what is
+       * missing.
+       */
+      return c.json({
+        success: false,
+        error: 'There is no billed plan on this account to cancel. If you are on a trial or a granted plan, there is nothing to stop.',
+      }, 409);
+    }
+
+    const found = await subscriptionWithKey(subscriptionId, email, grant?.stripeMode);
+    if (!found) {
+      return c.json({
+        success: false,
+        error: 'Stripe does not recognise that subscription any more. It may already have ended.',
+      }, 409);
+    }
+
+    /* Already asked for, and asking twice is not an error. */
+    if (found.subscription?.cancel_at_period_end === true) {
+      const endsAt = found.subscription?.current_period_end
+        ? new Date(found.subscription.current_period_end * 1000).toISOString()
+        : null;
+      return c.json({ success: true, alreadyScheduled: true, endsAt, mode: found.mode });
+    }
+
+    const updated = await stripePost(
+      `subscriptions/${encodeURIComponent(subscriptionId)}`,
+      found.key,
+      new URLSearchParams({ cancel_at_period_end: 'true' }),
+    );
+
+    const endsAt = updated?.current_period_end
+      ? new Date(updated.current_period_end * 1000).toISOString()
+      : null;
+    const now = new Date().toISOString();
+
+    await kv.set(`feature_grant:${email}`, {
+      ...(grant || {}),
+      cancelAtPeriodEnd: true,
+      cancelRequestedAt: now,
+      cancelRequestedBy: self,
+      accessEndsAt: endsAt,
+      /* Written down so nothing has to guess the mode again. */
+      stripeMode: found.mode,
+      updatedAt: now,
+    });
+
+    console.log(`[Subscriptions] ${email} cancels at period end (${found.mode}), access to ${endsAt || 'unknown'}`);
+    return c.json({ success: true, endsAt, mode: found.mode });
+  } catch (error: any) {
+    console.log('[Subscriptions] cancel failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not cancel that plan.' }, 500);
+  }
+});
+
+/**
+ * POST /plan/resume — they changed their mind before it ran out.
+ *
+ * The same shape and the same authority as the cancel above. Worth having for
+ * its own sake: somebody who cancels in October and wants to stay in November
+ * currently has to be re-sold, re-checked-out and re-granted, which loses the
+ * subscription Stripe was still holding open. Clearing the flag keeps it.
+ *
+ * It can only clear a pending cancellation. A subscription that has actually
+ * ended is gone, and this says so rather than pretending to revive it — that
+ * is a new checkout, at whatever the price is now.
+ */
+app.post('/make-server-3eae23a6/plan/resume', async (c) => {
+  try {
+    const token = String(c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '');
+    if (!token) return c.json({ success: false, error: 'Sign in first.' }, 401);
+    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !user?.email) return c.json({ success: false, error: 'Sign in first.' }, 401);
+
+    const self = String(user.email).toLowerCase();
+    const body = await c.req.json().catch(() => ({}));
+    const asked = String(body?.email || '').trim().toLowerCase();
+    let email = self;
+    if (asked && asked !== self) {
+      if (!(await isAdminRequest(c))) {
+        return c.json({ success: false, error: 'You can only change your own plan.' }, 403);
+      }
+      email = asked;
+    }
+
+    const grant = await kv.get(`feature_grant:${email}`) as any;
+    const subscriptionId = String(grant?.stripeSubscriptionId || '').trim();
+    if (!subscriptionId) {
+      return c.json({ success: false, error: 'There is no billed plan on this account.' }, 409);
+    }
+
+    const found = await subscriptionWithKey(subscriptionId, email, grant?.stripeMode);
+    if (!found) {
+      return c.json({
+        success: false,
+        error: 'That subscription has ended. Starting again is a new checkout.',
+      }, 409);
+    }
+    if (found.subscription?.cancel_at_period_end !== true) {
+      return c.json({ success: true, alreadyActive: true, mode: found.mode });
+    }
+
+    const updated = await stripePost(
+      `subscriptions/${encodeURIComponent(subscriptionId)}`,
+      found.key,
+      new URLSearchParams({ cancel_at_period_end: 'false' }),
+    );
+
+    const now = new Date().toISOString();
+    await kv.set(`feature_grant:${email}`, {
+      ...(grant || {}),
+      cancelAtPeriodEnd: false,
+      cancelRequestedAt: null,
+      accessEndsAt: null,
+      resumedAt: now,
+      resumedBy: self,
+      stripeMode: found.mode,
+      updatedAt: now,
+    });
+
+    console.log(`[Subscriptions] ${email} resumed before the period ended (${found.mode})`);
+    return c.json({
+      success: true,
+      renewsAt: updated?.current_period_end
+        ? new Date(updated.current_period_end * 1000).toISOString()
+        : null,
+      mode: found.mode,
+    });
+  } catch (error: any) {
+    console.log('[Subscriptions] resume failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not resume that plan.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/plan-add-on', async (c) => {
   try {
     const token = String(c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '');
@@ -11962,6 +12230,25 @@ app.get('/make-server-3eae23a6/my-plan', async (c) => {
         }
         : null,
       portalType: grant?.portalType || null,
+      /**
+       * Whether this plan is on its way out, and when the access stops.
+       *
+       * Eric, 2026-11-30: *"fix the cancellation issue"*. A cancel route is
+       * half of it — the other half is the screen being able to say "you
+       * cancelled, you have it until the 14th", because somebody who cancels
+       * and then sees no change assumes it failed and cancels again through
+       * their bank.
+       *
+       * `canCancel` is the server's answer rather than the page's guess: a
+       * trial or a hand-placed grant has no Stripe subscription behind it and
+       * nothing to stop, and a button offered there would fail on press.
+       */
+      cancellation: {
+        canCancel: Boolean(grant?.stripeSubscriptionId),
+        scheduled: grant?.cancelAtPeriodEnd === true,
+        requestedAt: grant?.cancelRequestedAt ?? null,
+        endsAt: grant?.accessEndsAt ?? null,
+      },
       rehearsal,
       stripeMode: rehearsal ? 'test' : activeStripeMode(),
       keys,

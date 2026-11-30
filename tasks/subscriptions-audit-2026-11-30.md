@@ -159,7 +159,7 @@ one-off sales under a different name. Either way `GET /subscriptions` has to rea
 whichever one is truth, and the hours fields need to live wherever renewal can
 reach them.
 
-### D3 — nothing can be cancelled, by anyone, from anywhere
+### D3 — nothing can be cancelled, by anyone, from anywhere — **FIXED 2026-11-30**
 
 **Severity: the thing a subscriber is most likely to ask for.**
 
@@ -173,21 +173,41 @@ So today cancelling means Eric opening the Stripe dashboard. The customer has no
 way to stop a charge, which is the complaint that becomes a chargeback, and a
 chargeback on a subscription is the one Stripe is least forgiving about.
 
-And there is a settings screen for the feature that does not exist.
-`SubscriptionHubSettings` carries `allow_cancellations`,
-`require_cancellation_reason`, `auto_cancel_after_days` and
-`send_cancellation_email`. Each of those four strings appears in exactly one file
-— that screen — and **zero times on the server**. The screen has no `fetch` in it
-at all, so the toggles do not even persist: they are local React state that reads
-as a configured cancellation policy and configures nothing. Somebody turning
-"allow cancellations" off would believe they had done something.
+And there was a settings screen for the feature that did not exist — see D7,
+which is the part of this that is still open.
 
-**The fix.** `POST /plan/cancel` for the signed-in subscriber: look up
-`stripeSubscriptionId` on their own grant, set `cancel_at_period_end` on it, and
-let the existing `customer.subscription.updated` / `.deleted` handlers write the
-state back. The handlers are already there — this is the half that is missing.
-Then either wire those four settings to it or take them off the screen; a policy
-control that controls nothing is worse than no control, because it is believed.
+**WHAT SHIPPED, 2026-11-30.**
+
+`POST /plan/cancel` and `POST /plan/resume`, with the state on `/my-plan` and the
+control in `SubscriptionAddOnsPanel`, which is the panel a subscriber already
+sees their plan and add-ons on.
+
+- **At the period end**, never on the spot. Taking the month's money and
+  withdrawing the service the same day is the complaint the route exists to
+  prevent, so Stripe is told `cancel_at_period_end` and no refund arithmetic is
+  invented here. `stripeDelete` is deliberately not used.
+- **The subscription comes off the caller's own grant**, never the body — the
+  rule `plan-add-on` beside it states. A posted email is honoured only behind
+  `isAdminRequest`, so the office can cancel for somebody who rings up, which is
+  the ordinary case and refusing it would send them to their bank instead.
+- **Stripe stays the truth.** The route records the request and the end date
+  Stripe gave; the existing `customer.subscription.updated` and `.deleted`
+  handlers write the status when it actually lapses. Writing "cancelled" locally
+  would be this server's opinion of somebody else's billing system.
+- **Resume**, because somebody who cancels in October and stays in November
+  would otherwise have to be re-sold and re-checked-out, losing the subscription
+  Stripe was still holding open. It can only clear a pending cancellation; a
+  subscription that has ended is a new checkout at whatever the price is now.
+- **It finds the subscription in either mode.** The grant never recorded whether
+  it was opened live or in test, and the one subscription on this project is from
+  September — so `subscriptionWithKey` tries, falls back on "no such
+  subscription", and writes `stripeMode` down so nothing guesses twice. Running
+  the cancel on Eric's own plan is now also how section 1a gets its answer.
+- **Idempotent.** A second cancel answers what is already true rather than
+  posting again. The button is offered only where `canCancel` is true, so a
+  trial or a hand-placed grant never shows one that would fail on press.
+
+11 tests in `tests/planCancellation.test.ts` hold each of those.
 
 ### D4 — half the catalogue cannot be bought, and the UI advertises all of it
 
@@ -238,6 +258,33 @@ believe maintenance events arrive there. Two separate bugs on 2026-11-29/30 were
 exactly this shape — an endpoint that looked like the receiver and was not.
 Delete it, or make it the receiver and delete the branch in `handlePlanEvent`.
 
+### D7 — the subscription settings screen saves to one browser and nothing reads it
+
+**Severity: it reports success for work it did not do.**
+
+Found while fixing D3, and bigger than the cancellation corner of it.
+`SubscriptionHubSettings` is a ~900-line settings screen whose `handleSave` does
+`localStorage.setItem('subscription_hub_settings', ...)` and then shows
+**"Settings saved successfully!"**. Nothing on the server reads that key. So
+every toggle on it — dunning, proration, trial length, grace periods, the four
+cancellation-policy ones — is saved to the browser of whoever pressed the
+button, invisible to the server, and gone on another device.
+
+The first draft of this audit said those four "do not even persist". That was
+wrong in a way worth correcting: they persist to `localStorage`, which is worse,
+because it survives a reload and therefore looks like it worked.
+
+**The fix is a decision before it is code.** Either the screen governs something
+— which means a server-side settings record, and each toggle wired to the code
+that would honour it — or it comes off the hub until it does. What it must not
+keep doing is answering "saved successfully" to an administrator setting billing
+policy.
+
+**One of those four should not be wired at all:** `allow_cancellations` set to
+false would mean a subscriber who cannot stop paying us, which is the chargeback
+generator D3 was fixed to avoid. If that toggle stays, it should govern whether
+the office is prompted for a reason — not whether the button exists.
+
 ---
 
 ## 3. What is actually fine, so nobody "fixes" it
@@ -262,8 +309,9 @@ Delete it, or make it the receiver and delete the branch in `handlePlanEvent`.
 
 1. **Check `sub_1UIHfnEufRAAXCAlF3nKpnSt` in Stripe** — live or test, and decide
    whether to cancel it. Five minutes, and it is real money.
-2. **D3, cancellation.** Smallest fix with the largest exposure: the handlers
-   already exist, so this is one route and one button.
+2. ~~**D3, cancellation.**~~ **Done 2026-11-30** — and running it once on Eric's
+   own subscription answers step 1 as a side effect, because the route records
+   which Stripe mode the subscription was in.
 3. **D6, the orphan route.** Ten minutes, and it stops the next bug.
 4. **D4 for the customer audience only** — one tier, one Stripe price — because
    D1 cannot be closed without it. The rest of U3+ can follow at its own pace.
