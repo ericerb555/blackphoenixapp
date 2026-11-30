@@ -2321,6 +2321,94 @@ export function QuoteToContractEditor({
   const [unsentLink, setUnsentLink] = useState<string | null>(null);
 
   /**
+   * ASK THE CUSTOMER FOR ONE SCHEDULED PAYMENT.
+   *
+   * Eric, 2026-11-30: "how can i request the final payment there must be step
+   * to trigger the next payments".
+   *
+   * `POST /quotes/:id/request-payment` prices the draw from the stored
+   * schedule, refuses one already paid, sends a link for exactly that
+   * payment by email and text, and records the ask on the draw in both
+   * copies of the quote.
+   *
+   * Both channels are reported, and separately. A failure hands the link back
+   * so it can be sent by hand — the same rule as the quote itself: the
+   * payment still works, only the delivery failed.
+   */
+  const [requestingDraw, setRequestingDraw] = useState<string | null>(null);
+
+  const requestPayment = async (drawId: string, label?: string) => {
+    const quoteId = (currentQuote as any)?.id || workRequest.quote?.id;
+    if (!quoteId) { toast.error('Save the quote before requesting a payment.'); return; }
+    setRequestingDraw(drawId);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/quotes/${encodeURIComponent(quoteId)}/request-payment`,
+        {
+          method: 'POST',
+          headers: await quoteAuthHeaders(true),
+          body: JSON.stringify({ drawId }),
+        },
+      );
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.success) {
+        toast.error(data?.error || `Could not request that payment (HTTP ${res.status}).`);
+        return;
+      }
+
+      const went = [
+        data.emailed?.sent ? `emailed ${data.emailed.to}` : null,
+        data.texted?.sent ? `texted ${data.texted.to}` : null,
+      ].filter(Boolean).join(' and ');
+      const missed = [
+        !data.emailed?.sent && data.emailed?.error ? `Email: ${data.emailed.error}` : null,
+        !data.texted?.sent && data.texted?.error ? `Text: ${data.texted.error}` : null,
+      ].filter(Boolean).join(' ');
+
+      if (went) {
+        toast.success(`${label || 'Payment'} requested — ${went}.`, {
+          description: missed || `They can pay $${Number(data.chargedTotal || data.amount || 0).toFixed(2)} from the link.`,
+        });
+      } else {
+        /* Nothing was delivered. The link is real and the payment works, so
+           it goes on screen rather than being lost with the failure. */
+        if (data.link) setUnsentLink(String(data.link));
+        toast.error(missed || 'The link was created but nothing was sent.', {
+          description: 'The link is below — send it yourself and the payment still works.',
+        });
+      }
+
+      /*
+       * Mark it locally from what the server just returned, so the
+       * "requested" badge appears without a refetch.
+       *
+       * The server has already written `requestedAt` to both copies of the
+       * quote; this mirrors that write rather than guessing at it, using the
+       * timestamp the response carries. A refetch would be a second request
+       * for data we were just handed.
+       */
+      if (data.requestedAt) {
+        const base: any = editedQuote || currentQuote;
+        const schedule = Array.isArray(base?.paymentSchedule) ? base.paymentSchedule : [];
+        const patched = {
+          ...base,
+          paymentSchedule: schedule.map((d: any) => (
+            String(d?.id || '') === String(data.drawId)
+              ? { ...d, requestedAt: data.requestedAt }
+              : d
+          )),
+        };
+        setEditedQuote(patched);
+        syncQuote({ ...workRequest, quote: patched } as any);
+      }
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not request that payment just now.');
+    } finally {
+      setRequestingDraw(null);
+    }
+  };
+
+  /**
    * CAN THIS PLATFORM SEND EMAIL AT ALL?
    *
    * Eric, 2026-11-29: "yes add the check".
@@ -6366,6 +6454,30 @@ export function QuoteToContractEditor({
                                     {draw.status}
                                   </span>
                                 )}
+                                {/*
+                                  WHEN IT WAS PAID, AND WHEN IT WAS ASKED FOR.
+
+                                  Eric, 2026-11-30: "we need to know everywhere
+                                  that a payment was made". A badge reading
+                                  "paid" with no date is the start of the
+                                  question rather than the end of it, and
+                                  "requested" is what stops somebody asking the
+                                  same customer twice in a week.
+                                */}
+                                {draw.status === 'paid' && (draw as any).paidAt && (
+                                  <span className="text-[10px] text-emerald-500/80">
+                                    {new Date((draw as any).paidAt).toLocaleDateString()}
+                                  </span>
+                                )}
+                                {draw.status !== 'paid' && (draw as any).requestedAt && (
+                                  <span
+                                    title={`Asked for on ${new Date((draw as any).requestedAt).toLocaleString()}`
+                                      + ((draw as any).requestedBy ? ` by ${(draw as any).requestedBy}` : '')}
+                                    className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300"
+                                  >
+                                    requested {new Date((draw as any).requestedAt).toLocaleDateString()}
+                                  </span>
+                                )}
                               </div>
                               {draw.status === 'pending' ? (
                                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -6502,6 +6614,38 @@ export function QuoteToContractEditor({
                                     className="rounded border border-[#2A2A2A] px-1.5 py-0.5 text-[11px] text-gray-400 transition hover:border-gray-500 hover:text-white disabled:opacity-30"
                                   >
                                     &darr;
+                                  </button>
+                                  {/*
+                                    ASK THE CUSTOMER FOR THIS ONE.
+
+                                    Eric, 2026-11-30: "how can i request the
+                                    final payment there must be step to trigger
+                                    the next payments".
+
+                                    There was no such step. The quote link was
+                                    issued once and carried the deposit; every
+                                    later draw sat here with nothing able to ask
+                                    for it, so a progress payment or a final
+                                    payment had to be chased by phone or turned
+                                    into an invoice — a different document with
+                                    a different number for money the contract
+                                    already describes.
+
+                                    The server prices and validates the draw,
+                                    refuses one already paid, and sends the
+                                    customer a link for exactly that payment by
+                                    email and text. It records the ask on the
+                                    draw, which is what the "requested" badge
+                                    above reads.
+                                  */}
+                                  <button
+                                    type="button"
+                                    onClick={() => void requestPayment(draw.id, draw.label)}
+                                    disabled={requestingDraw !== null || savingSchedule}
+                                    title={`Email and text the customer a link to pay ${draw.label || 'this payment'}`}
+                                    className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 transition hover:bg-emerald-500/10 disabled:opacity-50"
+                                  >
+                                    {requestingDraw === draw.id ? 'Asking…' : 'Request'}
                                   </button>
                                   <button
                                     type="button"

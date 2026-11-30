@@ -184,3 +184,162 @@ export function buildQuoteLinkSms(input: {
   }
   return msg;
 }
+
+/**
+ * ASKING FOR ONE SCHEDULED PAYMENT, by name.
+ *
+ * Eric, 2026-11-30: "how can i request the final payment there must be step
+ * to trigger the next payments".
+ *
+ * There was no such step. The quote link was issued once, when the quote went
+ * out, and it carried the deposit. Every later draw existed on the schedule
+ * and nothing could ask for it — so the progress payment on a job halfway
+ * through, and the final payment on a finished one, had to be chased by
+ * phone or turned into an invoice.
+ *
+ * NOT THE QUOTE EMAIL AGAIN. That one introduces a quote and offers a deposit
+ * to get started. This one is addressed to somebody who has already agreed,
+ * already paid something, and is being asked for a specific named amount.
+ * Sending the quote email a second time to ask for a final payment reads as a
+ * company that has lost track of its own job.
+ *
+ * IT NAMES THE DRAW AND WHAT IS LEFT. "Final payment, $5,000, and that
+ * settles the contract" is a sentence somebody can act on; "a payment is due"
+ * is one they have to ring up about.
+ *
+ * THE FEE IS DISCLOSED HERE TOO, because this is where they decide. The card
+ * surcharge is named with the figure it comes to, and the fee-free
+ * alternative is named with it — the same promise the quote made.
+ */
+export function buildPaymentRequestEmail(input: {
+  companyName: string;
+  customerName?: string;
+  quoteNumber?: string;
+  projectTitle?: string;
+  /** The draw being asked for. */
+  drawLabel: string;
+  drawAmount: number;
+  /** The surcharge if they pay by card, and the resulting total. */
+  cardFee?: number;
+  cardFeeLabel?: string;
+  /** What remains after this one, so "final" can be said truthfully. */
+  remainingAfter?: number;
+  link: string;
+  expiresInDays: number;
+  replyTo?: string;
+}): { subject: string; html: string; text: string } {
+  const e = escapeHtml;
+  const company = String(input.companyName || 'Black Phoenix Builds').trim();
+  const name = String(input.customerName || '').trim();
+  const number = String(input.quoteNumber || '').trim();
+  const title = String(input.projectTitle || '').trim();
+  const label = String(input.drawLabel || 'Payment').trim();
+  const amount = Number(input.drawAmount) || 0;
+  const fee = Number(input.cardFee) || 0;
+  const feeLabel = String(input.cardFeeLabel || '').trim();
+  const withFee = Math.round((amount + fee) * 100) / 100;
+  const after = Number(input.remainingAfter) || 0;
+  const days = Number(input.expiresInDays) > 0 ? Math.round(Number(input.expiresInDays)) : 30;
+
+  const subject = [
+    `${label} due — ${money(amount)}`,
+    number ? `· ${number}` : '',
+    `· ${company}`,
+  ].filter(Boolean).join(' ');
+
+  const settles = after <= 0;
+
+  const html = `
+<div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#222;line-height:1.5">
+  <p style="margin:0 0 4px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#ea580c;font-weight:700">Payment request</p>
+  <h1 style="margin:0 0 18px;font-size:24px;color:#111">${e(company)}</h1>
+
+  <p style="margin:0 0 18px">Hi${name ? ` ${e(name)}` : ''},</p>
+  <p style="margin:0 0 22px">
+    The <strong>${e(label.toLowerCase())}</strong> on${title ? ` ${e(title)}` : ' your project'} is now due.
+    ${settles ? 'This is the last one — it settles the contract in full.' : ''}
+  </p>
+
+  <table style="width:100%;border-collapse:collapse;margin:0 0 8px">
+    <tr>
+      <td style="padding:8px 0;color:#555;font-size:14px">${e(label)}</td>
+      <td style="padding:8px 0;text-align:right;font-size:18px;font-weight:700;color:#111">${e(money(amount))}</td>
+    </tr>
+    ${fee > 0 ? `<tr>
+      <td style="padding:8px 0;color:#555;font-size:14px">Card processing fee${feeLabel ? ` (${e(feeLabel)})` : ''}</td>
+      <td style="padding:8px 0;text-align:right;font-size:14px;color:#111">${e(money(fee))}</td>
+    </tr>
+    <tr>
+      <td style="border-top:1px solid #e6e6e6;padding:8px 0;font-size:14px;font-weight:700;color:#111">Total if paying by card</td>
+      <td style="border-top:1px solid #e6e6e6;padding:8px 0;text-align:right;font-size:14px;font-weight:700;color:#111">${e(money(withFee))}</td>
+    </tr>` : ''}
+  </table>
+
+  ${fee > 0 ? `<p style="margin:0 0 22px;font-size:13px;color:#777">
+    Cash or check carries no fee — just let us know if you would rather pay that way.
+  </p>` : ''}
+
+  <p style="margin:0 0 22px">
+    <a href="${e(input.link)}" style="display:inline-block;background:#ea580c;color:#fff;text-decoration:none;font-weight:700;padding:14px 22px;border-radius:10px">
+      Pay ${e(label.toLowerCase())} →
+    </a>
+  </p>
+
+  ${!settles && after > 0 ? `<p style="margin:0 0 22px;font-size:14px;color:#555">
+    After this one, ${e(money(after))} remains on the project.
+  </p>` : ''}
+
+  <p style="margin:0;font-size:12px;color:#888">
+    This link works for ${days} days and shows the exact total before you pay.${input.replyTo ? ` Questions? Reply to this message or write to ${e(input.replyTo)}.` : ' Questions? Just reply to this message.'}
+  </p>
+</div>`.trim();
+
+  const text = [
+    `${company} — PAYMENT REQUEST`,
+    '',
+    `Hi${name ? ` ${name}` : ''},`,
+    '',
+    `The ${label.toLowerCase()} on${title ? ` ${title}` : ' your project'} is now due.`,
+    ...(settles ? ['This is the last one — it settles the contract in full.'] : []),
+    '',
+    `${label}: ${money(amount)}`,
+    ...(fee > 0 ? [
+      `Card processing fee${feeLabel ? ` (${feeLabel})` : ''}: ${money(fee)}`,
+      `Total if paying by card: ${money(withFee)}`,
+      'Cash or check carries no fee — just let us know if you would rather pay that way.',
+    ] : []),
+    '',
+    `Pay here: ${input.link}`,
+    ...(!settles && after > 0 ? ['', `After this one, ${money(after)} remains on the project.`] : []),
+    '',
+    `This link works for ${days} days and shows the exact total before you pay.`,
+  ].join('\n');
+
+  return { subject, html, text };
+}
+
+/** The same request, as a text. Short, with the figure and the link. */
+export function buildPaymentRequestSms(input: {
+  companyName: string;
+  drawLabel: string;
+  drawAmount: number;
+  quoteNumber?: string;
+  link: string;
+}): string {
+  const company = String(input.companyName || 'Black Phoenix Builds').trim();
+  const label = String(input.drawLabel || 'Payment').trim();
+  const number = String(input.quoteNumber || '').trim();
+  const amount = Number(input.drawAmount) || 0;
+
+  const parts = [`${company}:`];
+  parts.push(`your ${label.toLowerCase()} of ${money(amount)}${number ? ` on ${number}` : ''} is due.`);
+  parts.push(`Pay here: ${input.link}`);
+  parts.push('Reply STOP to opt out.');
+
+  let msg = parts.join(' ').replace(/\s+/g, ' ').trim();
+  const MAX = 320;
+  if (msg.length > MAX) {
+    msg = `${company}: ${money(amount)} due. Pay here: ${input.link} Reply STOP to opt out.`;
+  }
+  return msg;
+}
