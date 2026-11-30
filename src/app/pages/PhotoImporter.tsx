@@ -70,9 +70,27 @@ export default function PhotoImporter() {
       } catch {}
     })();
 
-    const saved = localStorage.getItem('fb_import_token') || '';
+    /*
+     * THE TOKEN IS NOT REMEMBERED, and an old one is cleared.
+     *
+     * Eric, 2026-11-30, asking for the app's own JWT to move out of
+     * localStorage: "refactor the authentication flow so it stores the jwt in
+     * a secure http-only samesite cookies instead of local storeage".
+     *
+     * Found while auditing browser storage for that: this page kept a
+     * FACEBOOK PAGE ACCESS TOKEN in localStorage indefinitely. That is a
+     * worse thing to leave lying there than the Supabase JWT it was asked
+     * about — a Page token is long-lived, it is not scoped to one browser
+     * session, and it can post as the business.
+     *
+     * It is typed once per import and lives in component state for as long as
+     * the page is open. Convenience is not worth a standing credential in a
+     * store every script on the page can read.
+     *
+     * The page id is kept: it is an identifier, not a secret.
+     */
+    try { localStorage.removeItem('fb_import_token'); } catch { /* private mode */ }
     const savedPage = localStorage.getItem('fb_import_page_id') || '';
-    if (saved) setFbToken(saved);
     if (savedPage) setFbPageId(savedPage);
   }, []);
 
@@ -134,11 +152,20 @@ export default function PhotoImporter() {
     const pageId = fbPageId.trim() || 'me';
 
     try {
-      localStorage.setItem('fb_import_token', fbToken.trim());
+      /* The page id only. The token is never persisted — see the note above. */
       if (fbPageId.trim()) localStorage.setItem('fb_import_page_id', fbPageId.trim());
 
+      /*
+       * THE TOKEN GOES IN A HEADER, NOT THE QUERY STRING.
+       *
+       * It was `?...&access_token=EAAB...`, which puts a live credential into
+       * the browser's history, the `Referer` of anything the response loads,
+       * and the access log of every proxy in between. Graph accepts
+       * `Authorization: Bearer`, so none of that is necessary.
+       */
       const res = await fetch(
-        `https://graph.facebook.com/v18.0/${pageId}/photos?fields=images,created_time&limit=100&access_token=${fbToken.trim()}`
+        `https://graph.facebook.com/v18.0/${pageId}/photos?fields=images,created_time&limit=100`,
+        { headers: { Authorization: `Bearer ${fbToken.trim()}` } },
       );
       const data = await res.json();
 
