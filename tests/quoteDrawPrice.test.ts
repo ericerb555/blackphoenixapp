@@ -331,7 +331,15 @@ test('A CLOSE MAY NEVER OVERWRITE MONEY THAT ARRIVED', () => {
   const from = hook.slice(hook.indexOf('async function closePlatformPayment('));
   const body = from.slice(0, from.indexOf('\n}'));
   assert.ok(body.length > 200 && body.length < 4000, 'the function body was located');
-  assert.match(body, /\["paid", "completed", "succeeded", "refunded"\]\.includes\(status\)/);
+  assert.match(body, /\["paid", "completed", "succeeded", "refunded", "demo"\]\.includes\(status\)/);
+  /*
+   * `demo` is in that list because it is a DELIBERATE classification, set by
+   * the owner on a payment he has decided is a demonstration rather than a job
+   * — four of them on 2026-11-30, two of which were real Stripe charges on his
+   * own card, each carrying a `demoNote` saying so. A late `expired` event for
+   * one of those sessions would otherwise overwrite that judgement with a
+   * guess, and the note with nothing.
+   */
   // And it must not touch the schedule: a draw is settled by payment and freed
   // by a recall, never by an abandoned checkout.
   assert.ok(!/paymentSchedule/.test(body), 'closing a checkout must not edit the schedule');

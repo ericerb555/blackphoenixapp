@@ -494,8 +494,17 @@ async function closePlatformPayment(
   if (!payment?.id) return { closedPayment: paymentId, skipped: "no such payment" };
 
   const status = String(payment.status || "").trim().toLowerCase();
-  /* Money that arrived outranks any later word about the session. */
-  if (["paid", "completed", "succeeded", "refunded"].includes(status)) {
+  /*
+   * Money that arrived outranks any later word about the session, and so does
+   * a DELIBERATE classification.
+   *
+   * `demo` is set by hand, by the owner, on a payment he has decided is a
+   * demonstration rather than a job — four of them on 2026-11-30, two of which
+   * were real Stripe charges on his own card. It carries a `demoNote` saying
+   * so. A late `expired` event for one of those sessions would otherwise
+   * overwrite that judgement with a guess, and the note with nothing.
+   */
+  if (["paid", "completed", "succeeded", "refunded", "demo"].includes(status)) {
     return { closedPayment: paymentId, skipped: `already ${status}` };
   }
   if (status === outcome) return { closedPayment: paymentId, duplicate: true };
