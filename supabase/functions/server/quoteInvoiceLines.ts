@@ -86,10 +86,23 @@ export interface InvoiceLine {
   quantity: number;
   /** Negative for a credit — this invoice model has no credit kind of its own. */
   unit_price: number;
+  /**
+   * The line's own money, carried explicitly.
+   *
+   * `invoiceDraft` takes `amount` when it is given and falls back to quantity
+   * times unit price. It has to be given here: the lines are apportioned to the
+   * quote's pre-tax total, and a share divided by a quantity of 60 and rounded
+   * back to the cent does not multiply out to the share again. Carrying the
+   * amount is what makes the column foot to the figure the customer agreed
+   * instead of landing a few cents under it.
+   */
+  amount: number;
   is_taxable: boolean;
 }
 
-import { customerPricingOf } from "./quoteCustomerPrice.ts";
+import {
+  customerPricingOf, preTaxTotalOf, allocate,
+} from "./quoteCustomerPrice.ts";
 
 const num = (v: unknown, fallback = 0) => {
   const n = Number(v);
@@ -117,20 +130,49 @@ export function invoiceLinesFromQuote(quote: QuoteLike | null | undefined): Invo
    * invoice bills what the customer agreed to rather than a fourth opinion.
    */
   const pricing = customerPricingOf(quote as any);
-  const priced = (n: number) => Math.round(n * pricing.factor * 100) / 100;
 
-  const materials = (quote?.materials || []).map((m) => ({
+  /*
+   * APPORTIONED TO THE AGREED TOTAL, NOT SCALED BY THE MARKUP FACTOR.
+   *
+   * This multiplied each cost by `pricing.factor`, and that factor does not
+   * carry everything standing between cost and the price. Measured on Michael
+   * Saverse's quote, 2026-11-29:
+   *
+   *   lines at cost         35,614.00   materials 20,474 + labour 15,140
+   *   factor                     1.02   overhead 1% + contingency 1%
+   *   invoice came to        36,326.28
+   *   the customer agreed    53,545.47
+   *   SHORT BY              17,219.19
+   *
+   * The missing money is mostly the LABOUR BURDEN — 15,140 on this job, as
+   * much again as the wages. `directCostOf` does not include it, so the
+   * derived markup never sees it, and a burden has no row of its own to
+   * carry it. The rest is margin that lives in the stored total and in no
+   * percentage field.
+   *
+   * So the lines are allocated to `preTaxTotalOf` — the same figure, by the
+   * same helper, that the quote PDF foots its column to. That is the whole
+   * point of `allocate`: "lines are allocated to their section's priced
+   * subtotal, the sections are allocated to the quote's own preTaxTotal".
+   * An invoice is a column a customer adds up, so it belongs on that chain
+   * rather than beside it with arithmetic of its own.
+   *
+   * CREDITS STAY AT FACE VALUE and outside the apportionment, because
+   * `preTaxTotal` is the total BEFORE credits — folding them in would both
+   * deduct them and shrink every other line to make room.
+   */
+  const materialRows = (quote?.materials || []).map((m) => ({
     description: `${m.name || m.description || 'Material'}${m.unit ? ` (${m.unit})` : ''}`,
     quantity: num(m.quantity, 1) || 1,
-    unit_price: priced(num(m.unitCost ?? m.unitPrice)),
+    cost: num(m.quantity, 1) * num(m.unitCost ?? m.unitPrice),
     // Materials carry sales tax.
     is_taxable: true,
   }));
 
-  const labour = (quote?.labor || quote?.laborItems || []).map((l) => ({
+  const labourRows = (quote?.labor || quote?.laborItems || []).map((l) => ({
     description: `Labor — ${l.role || l.description || 'work'}`,
     quantity: num(l.hours, 1) || 1,
-    unit_price: priced(num(l.hourlyRate ?? l.unitPrice)),
+    cost: num(l.hours, 1) * num(l.hourlyRate ?? l.unitPrice),
     /**
      * Labour is a service and is not taxed here.
      *
@@ -141,10 +183,34 @@ export function invoiceLinesFromQuote(quote: QuoteLike | null | undefined): Invo
     is_taxable: false,
   }));
 
+  const rows = [...materialRows, ...labourRows];
+  const target = preTaxTotalOf(quote as any, pricing);
+  /*
+   * Only when there is a total to hit. A quote with no stored total falls back
+   * to `directCostOf × factor` inside `preTaxTotalOf`, which is the old
+   * behaviour — so an unpriced quote is not suddenly apportioned to zero.
+   */
+  const amounts = rows.length && target > 0
+    ? allocate(rows.map((r) => r.cost), target)
+    : rows.map((r) => Math.round(r.cost * pricing.factor * 100) / 100);
+
+  const priced = rows.map((r, i) => {
+    const amount = amounts[i] ?? 0;
+    return {
+      description: r.description,
+      quantity: r.quantity,
+      /* For display. `amount` is the money — see the note on the interface. */
+      unit_price: r.quantity ? Math.round((amount / r.quantity) * 100) / 100 : amount,
+      amount,
+      is_taxable: r.is_taxable,
+    };
+  });
+
   const credits = (quote?.credits || []).map((c) => ({
     description: c.description || 'Customer-supplied material',
     quantity: 1,
     unit_price: -Math.abs(num(c.amount)),
+    amount: -Math.abs(num(c.amount)),
     /**
      * A credit against material is material leaving the bill, so it takes its
      * tax with it. Leaving it non-taxable would drop the charge and keep the
@@ -153,7 +219,7 @@ export function invoiceLinesFromQuote(quote: QuoteLike | null | undefined): Invo
     is_taxable: true,
   }));
 
-  return [...materials, ...labour, ...credits]
+  return [...priced, ...credits]
     .map((line, i) => ({ ...line, line_number: i + 1 }));
 }
 
