@@ -123,8 +123,16 @@ test('the customer is not told who is coming, or for how long', () => {
 
   const wire = JSON.stringify(shown);
   assert.ok(!wire.includes('Dave'), 'a crew name turns a reassignment into a broken promise');
-  assert.ok(!wire.includes('e1'), 'the employee id travelled');
+  assert.ok(!wire.includes('employeeId'), 'the employee id travelled');
   assert.ok(!wire.includes('"hours"'), 'the hours are the divisor for the labour rate');
+  /*
+   * NOT `!wire.includes('e1')`, which is what this said first and what made it
+   * fail roughly one run in twenty — in the full suite, not alone, which is the
+   * worst way to find out. Slot ids are ten random hex characters, so "e1"
+   * turns up inside one by chance. The key-set assertion above is stronger than
+   * any substring check anyway: it says what IS sent rather than guessing at
+   * what is not.
+   */
 });
 
 test('no offer is an empty list, never a crash', () => {
