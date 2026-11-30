@@ -98,8 +98,18 @@ test('ON THE WHOLE TRANSACTION, tip included', () => {
 test('as its own line, not folded into the amount', () => {
   // The customer sees it on the Stripe page before paying and again on the
   // statement, which is what makes it disclosed rather than a surprise.
-  const block = server.slice(server.indexOf('const cardFee = methodCarriesCardFee'));
-  assert.match(block.slice(0, 600), /line_items/);
+  /* The fee gets its own line_items entry with CARD_FEE_LABEL on it. Asserted
+     on the entry itself rather than on a 600-character window after the fee is
+     computed — the consent gate now sits between the two, and a window that
+     drifts turns this into a test of nothing. */
+  assert.ok(
+    server.includes('[price_data][product_data][name]`] = CARD_FEE_LABEL;'),
+    'the fee is its own Stripe line, labelled',
+  );
+  assert.ok(
+    server.includes('[price_data][unit_amount]`] = String(Math.round(cardFee * 100));'),
+    'and carries the fee as its amount, not folded into the payment',
+  );
 });
 
 test('and the payment record keeps the job figure separate from the fee', () => {

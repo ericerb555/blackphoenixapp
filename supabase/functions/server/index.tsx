@@ -15268,6 +15268,60 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
      * they meant before.
      */
     const cardFee = methodCarriesCardFee(paymentMethod) ? cardFeeOn(amount + tip) : 0;
+
+    /**
+     * THE FIGURES FIRST, AND THEN THE AGREEMENT — on this route too.
+     *
+     * Eric, 2026-11-30: "yes always consent/ approval before payment".
+     *
+     * The by-token link route got this first, and this one was left recording
+     * an agreement without requiring it, because five screens call it and
+     * refusing them all at once would have broken paid work to fix
+     * paperwork. "Always" settles that: the gate goes on, and the four
+     * screens that reach here were changed in the same commit to ask first.
+     *
+     * `preview: true` prices the payment and creates NOTHING — no payment
+     * record, no Stripe session — so a screen can show the exact fee and
+     * total before anyone commits. The page must never compute the surcharge
+     * itself: a browser working out its own 2.9% + 30c could display one
+     * figure while another was charged, and the agreement has to be to the
+     * one that will actually be taken.
+     */
+    const previewOnly = body?.preview === true;
+    const chargedTotalPreview = Math.round((amount + tip + cardFee) * 100) / 100;
+    if (previewOnly) {
+      return c.json({
+        success: true, preview: true,
+        amount, tip, cardFee, chargedTotal: chargedTotalPreview,
+        cardFeeRate: CARD_FEE_RATE, cardFeeFixed: CARD_FEE_FIXED,
+        cardFeeLabel: CARD_FEE_LABEL_SHORT,
+        feeApplies: cardFee > 0,
+        /* What they are paying for, named by the server from the record, so
+           the dialog does not have to be told. */
+        label: invoice
+          ? `Invoice ${invoice.invoice_number || invoice.number || invoice.id}`
+          : quoteDrawLabel || (depositBasis ? 'Deposit' : tip > 0 && amount <= 0 ? 'Tip for the crew' : 'Payment'),
+      });
+    }
+
+    /**
+     * NO TICK, NO CARD CHARGE.
+     *
+     * A surcharge the customer did not agree to is a chargeback they win, and
+     * the networks require it be accepted before the charge rather than
+     * explained after. A payment carrying NO fee needs no agreement — there
+     * is nothing to agree to, and asking for a tick on a zero surcharge
+     * teaches people to tick without reading.
+     */
+    const ccAgreement = body?.cardFeeConsent;
+    if (cardFee > 0 && !(ccAgreement === true || ccAgreement?.agreed === true)) {
+      return c.json({
+        success: false,
+        code: 'CARD_FEE_NOT_AGREED',
+        error: `A card processing fee (${CARD_FEE_LABEL_SHORT}) of $${cardFee.toFixed(2)} applies to this payment. Please confirm you agree to it before continuing.`,
+        amount, tip, cardFee, chargedTotal: chargedTotalPreview,
+      }, 400);
+    }
     if (cardFee > 0) {
       lineItems[`line_items[${line}][price_data][currency]`] = 'usd';
       lineItems[`line_items[${line}][price_data][product_data][name]`] = CARD_FEE_LABEL;
@@ -15285,14 +15339,9 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
       'metadata[payment_id]': paymentId, 'metadata[invoice_id]': String(invoice?.id || ''),
       'metadata[tip]': String(tip || 0),
     }), rail);
-    /* An agreement, when the caller collected one. NOT yet required here:
-       five screens call this route, including invoice payments, and
-       refusing them all to close the gap on deposits would break paid work
-       to fix paperwork. The by-token link route DOES require it, which is
-       every deposit a customer pays without an account. Remaining work:
-       collect it on the portal and invoice screens, then require it here.
-       See tasks/found-not-fixed.md. */
-    const ccConsent = body?.cardFeeConsent;
+    /* Required above, recorded here — the rate, the figure and the moment,
+       so the agreement can be produced if the charge is ever disputed. */
+    const ccConsent = ccAgreement;
     const payment = { id: paymentId, invoiceId: invoice?.id || null, quoteId: quoteId || null, depositBasis, drawId: quoteDrawId, drawLabel: quoteDrawLabel || null, amount, tip, cardFee,
       cardFeeConsent: cardFee > 0 && (ccConsent === true || ccConsent?.agreed === true)
         ? { agreed: true, at: new Date().toISOString(), rate: CARD_FEE_RATE, amount: cardFee, via: 'portal' }

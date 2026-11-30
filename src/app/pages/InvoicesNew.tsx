@@ -15,6 +15,7 @@ import { supabase } from '../lib/supabase';
 import { CompanyDatabaseService } from '../lib/services/companyDatabaseService';
 import { pickMainAppCompany, setActiveCompanyInfo } from '../lib/config/companyInfo';
 import { API_BASE_URL } from '../lib/apiConfig';
+import { useCardFeeConsent } from '../components/payments/useCardFeeConsent';
 
 type ViewMode = 'grid' | 'list';
 type TabType = 'all' | 'draft' | 'pending' | 'paid' | 'overdue';
@@ -185,18 +186,34 @@ export default function InvoicesNew() {
     setShowPreviewModal(true);
   };
 
+  /**
+   * THE FEE IS SHOWN AND AGREED TO BEFORE THE CARD — see `useCardFeeConsent`.
+   *
+   * Eric, 2026-11-30: "yes always consent/ approval before payment".
+   *
+   * `start` prices the payment first (creating nothing), shows the invoice
+   * figure, the surcharge and the total, and charges only once the box is
+   * ticked — the route refuses a card charge without it. A bank-transfer
+   * payment carries no fee, so it goes straight through rather than being
+   * interrupted by a dialog that would say the fee is zero.
+   */
+  const { start: startInvoicePayment, dialog: feeDialog } = useCardFeeConsent({
+    headers: async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Sign in to pay this invoice.');
+      return { Authorization: `Bearer ${session.access_token}` };
+    },
+  });
+
   const handlePayInvoice = async (invoice: Invoice, e: React.MouseEvent, paymentMethod: 'card' | 'us_bank_account' = 'card') => {
     e.stopPropagation();
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.access_token) throw new Error('Sign in to pay this invoice.');
-      const response = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`, {
-        method: 'POST', headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ invoiceId: invoice.id, amount: invoice.balance_due, paymentMethod, description: `Invoice #${invoice.invoice_number}` }),
+      await startInvoicePayment({
+        invoiceId: invoice.id,
+        amount: invoice.balance_due,
+        paymentMethod,
+        description: `Invoice #${invoice.invoice_number}`,
       });
-      const result = await response.json();
-      if (!response.ok || !result.checkoutUrl) throw new Error(result.error || 'Unable to start secure checkout.');
-      window.location.assign(result.checkoutUrl);
     } catch (error: any) { toast.error(error?.message || 'Unable to start payment.'); }
   };
 
@@ -1019,6 +1036,7 @@ export default function InvoicesNew() {
           }}
         />
       )}
+      {feeDialog}
     </div>
   );
 }
