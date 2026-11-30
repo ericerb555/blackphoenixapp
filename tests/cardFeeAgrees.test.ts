@@ -71,15 +71,10 @@ test('cash, cheque and bank transfer carry no fee', () => {
 /* ── where it is applied ────────────────────────────────────────────────── */
 
 /*
- * Line endings normalised on the way in.
- *
- * This file is checked out CRLF on Windows, and the slice below looks for
- * `\n  return out;\n}` to find the end of a function. With CRLF that
- * `indexOf` returns -1, `slice(0, -1)` keeps almost the whole file, and the
- * test fails on the length guard — on a machine where nothing is wrong.
- *
- * A source-text assertion must not also be a line-ending assertion, so every
- * read here is LF regardless of what git handed us.
+ * Normalised at the read. These slices use newline boundaries, and the file
+ * is CRLF in this checkout but LF after some merges — so a slice that matches
+ * today silently stops matching tomorrow, which turns an absence assertion
+ * into a test of nothing. It has already happened twice in this file.
  */
 const server = readFileSync('supabase/functions/server/index.tsx', 'utf8')
   .split('\r\n').join('\n');

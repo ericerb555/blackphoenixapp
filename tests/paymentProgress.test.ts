@@ -152,7 +152,9 @@ test('what counts as arrived', () => {
 /* ── the customer's own view of it ──────────────────────────────────────── */
 
 import { readFileSync } from 'node:fs';
-const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+/* Normalised — see the note in cardFeeAgrees.test.ts. */
+const server = readFileSync('supabase/functions/server/index.tsx', 'utf8')
+  .split('\r\n').join('\n');
 
 function routeBody(marker: string): string {
   const from = server.slice(server.indexOf(marker));

@@ -29,6 +29,11 @@ import {
   verifyRenewalPrices,
   verifySessionPayment,
 } from '../server/checkoutExpectation.ts';
+/* The one definition of what marks a checkout as a junk booking deposit.
+   Imported rather than retyped: this file and the route it forwards to have to
+   agree on the key, and two string literals in two functions is how they stop
+   agreeing. */
+import { JUNK_DEPOSIT_METADATA_KEY } from '../server/junkDeposit.ts';
 
 const KV_TABLE = 'kv_store_57095a78';
 
@@ -1496,6 +1501,36 @@ Deno.serve(async (req) => {
     if (object?.metadata?.screening_order_id) {
       const screening = await forwardTo('screening/webhook', raw);
       return new Response(JSON.stringify({ received: true, type: event?.type, ...screening }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    /*
+     * The $20 junk booking deposit, on the same contract as the three above:
+     * it claims an event only when the checkout carried the estimate id we
+     * stamped on it, and forwards the ORIGINAL BYTES so the downstream route
+     * can re-verify the session with Stripe itself rather than trusting this
+     * one's reading of it.
+     *
+     * CLAIMED BEFORE THE PLATFORM-PAYMENT BRANCH BELOW, and that order is
+     * load-bearing. A junk deposit stamps `payment_id` as well — every
+     * checkout this server opens does — so the more general claim would take
+     * it first and settle it through `payments/confirm`, which knows about
+     * quotes, invoices and tips. It would mark the payment paid and never
+     * stamp the estimate: the deposit taken, the job still unbookable, and a
+     * 200 saying everything was fine. Which is precisely the failure the note
+     * below this was written about, one flow along.
+     *
+     * And ahead of the plan handler at the end of the chain for the same kind
+     * of reason: `handlePlanEvent` would take a junk deposit for a maintenance
+     * plan with no plan_id and log it as ignored.
+     *
+     * The most specific stamp wins, which is what the comment at the top of
+     * this block already asks for.
+     */
+    if (object?.metadata?.[JUNK_DEPOSIT_METADATA_KEY]) {
+      const junk = await forwardTo('junk-deposit/webhook', raw);
+      return new Response(JSON.stringify({ received: true, type: event?.type, ...junk }), {
         headers: { 'Content-Type': 'application/json' },
       });
     }

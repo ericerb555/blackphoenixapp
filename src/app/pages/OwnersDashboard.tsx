@@ -158,6 +158,39 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
   const [giftTargetSub, setGiftTargetSub] = useState<SupabaseData.Subscription | null>(null);
   const [subscriptions, setSubscriptions] = useState<SupabaseData.Subscription[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
+
+  /**
+   * How many alerts are actually unread — see the note on the Admin Alerts tab.
+   *
+   * Polled rather than fetched once, because the point of this number is to
+   * change while somebody is looking at the screen: a deposit lands, the badge
+   * moves. A minute is often enough for that and rare enough not to matter.
+   *
+   * A failure leaves the count alone. A badge that drops to zero because one
+   * request failed would say "nothing needs you" at exactly the wrong moment.
+   */
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    const read = async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) return;
+        const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/notifications/admin-alerts`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        const data = await res.json().catch(() => null);
+        if (!live || !res.ok || !Array.isArray(data?.alerts)) return;
+        setUnreadAlerts(data.alerts.filter((a: any) => String(a?.status || 'unread') !== 'read').length);
+      } catch {
+        /* Leave the count as it was. */
+      }
+    };
+    void read();
+    const timer = setInterval(read, 60_000);
+    return () => { live = false; clearInterval(timer); };
+  }, []);
   const [pendingAccessRequests, setPendingAccessRequests] = useState(0);
   const [showFreePortalInvite, setShowFreePortalInvite] = useState(false);
   const [sendingFreePortalInvite, setSendingFreePortalInvite] = useState(false);
@@ -486,7 +519,22 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
     { id: 'overview' as MainTab, label: 'Overview', icon: LayoutDashboard },
     { id: 'companies' as MainTab, label: 'Companies', icon: Building2, badge: companies.length },
     { id: 'roles' as MainTab, label: 'Team & Access', icon: Key },
-    { id: 'alerts' as MainTab, label: 'Admin Alerts', icon: Bell, badge: '3' },
+    /**
+     * THE REAL UNREAD COUNT, not the number three.
+     *
+     * Eric, 2026-11-30: "in the command center we dont have enough
+     * notifications that we can see in the app once this happens".
+     *
+     * This badge was the literal string '3'. It said three whether there were
+     * none, one or ninety — so the one number on the command centre that
+     * exists to say "something needs you" was decoration, and a real alert
+     * arriving changed nothing on screen. Worse than absent: a badge that
+     * never moves is a badge you stop looking at.
+     *
+     * Undefined rather than 0 when there is nothing, so the chip disappears
+     * instead of reading "0".
+     */
+    { id: 'alerts' as MainTab, label: 'Admin Alerts', icon: Bell, badge: unreadAlerts || undefined },
     { id: 'review-queue' as MainTab, label: 'Waiting for Approval', icon: CheckCircle },
     { id: 'notifications' as MainTab, label: 'Notification Recipients', icon: Mail },
     { id: 'transfers' as MainTab, label: 'Transfer Approvals', icon: RefreshCw },

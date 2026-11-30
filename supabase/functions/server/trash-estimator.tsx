@@ -72,9 +72,14 @@ import { putIntoCrmSafely } from "./crmContacts.ts";
 import { mintShareToken, hashToken } from "./shareToken.ts";
 import {
   estimateTokenKey, estimatePortalRecord, estimatePortalUsable,
-  estimatePortalUrl, customerEstimateView,
+  estimatePortalUrl, customerEstimateView, withoutRateCard,
 } from "./estimatePortal.ts";
 import { notifyStaffInBackground } from "./staff-notifications.tsx";
+import { junkSchedulingGate, junkDepositPaid, JUNK_DEPOSIT_TERMS } from "./junkDeposit.ts";
+import {
+  readSlotProposals, slotOfferRecord, findOfferedSlot, readSlotRequest,
+  slotOfferMessage, prettyDay, prettyTime,
+} from "./junkSlots.ts";
 
 /** Whole dollars, for a subject line somebody reads on a phone. */
 const money = (n: unknown): string => "$" + Math.round(Number(n) || 0).toLocaleString();
@@ -177,6 +182,24 @@ trashEstimatorRouter.use("*", async (c: any, next: any) => {
    * else: `/portal/` has no siblings.
    */
   if (c.req.method === "GET" && path.includes("/trash-estimator/portal/")) {
+    return await next();
+  }
+
+  /*
+   * And the two things they can DO on their own page: pick one of the dates we
+   * offered, or ask for a different one.
+   *
+   * Eric, 2026-11-29: *"i would like to choose a few dates and times and send
+   * it to the customer to confirm or request back a date and time"*.
+   *
+   * The same exemption as the read above and on the same terms: the token is
+   * the credential, it is hashed in the store and expiring, and each handler
+   * resolves the estimate FROM the stored token rather than from the request.
+   * Neither one takes a figure, an address or a date that becomes a booking on
+   * its own — accepting may only name a slot id we offered, and requesting
+   * cannot book anything at all.
+   */
+  if (c.req.method === "POST" && path.includes("/trash-estimator/portal/")) {
     return await next();
   }
 
@@ -786,7 +809,16 @@ trashEstimatorRouter.post("/read", async (c: any) => {
      * The estimate is still recorded and still appears in the dashboard list,
      * so nothing is lost — it is just not worth a phone buzzing.
      */
-    return c.json({ success: true, estimate });
+    /*
+     * STAFF GET THE WORKING, EVERYBODY ELSE GETS THE PRICE.
+     *
+     * The record stored above keeps every figure; what goes on the wire to a
+     * customer or a stranger on a texted link has the rate card taken out of
+     * it — `withoutRateCard` in `estimatePortal.ts` says which figures and
+     * why. Staff price jobs in the field with this same panel and need the
+     * hours and the tonnage, so the gate is the actor, not the route.
+     */
+    return c.json({ success: true, estimate: isStaffActor(c) ? estimate : withoutRateCard(estimate) });
   } catch (err: any) {
     await refund(user, "trash", units);
     await call.failed(err, { summary: "refunded the reserved reads" });
@@ -1008,7 +1040,20 @@ trashEstimatorRouter.get("/estimates", async (c: any) => {
   const staff = isTrustedAdmin(c.get("actor"));
 
   const visible = (Array.isArray(rows) ? rows : [])
-    .filter((r) => r && (staff || String(r.customerEmail || "").toLowerCase() === email))
+    /*
+     * `email &&` is doing real work here.
+     *
+     * An anonymous estimate carries `customerEmail: ""`, so an account whose
+     * token has no email address on it would match EVERY one of them and read
+     * the whole anonymous lead queue off this route: names, phone numbers and
+     * prices for people who never signed up.
+     *
+     * Nothing can hold such a token today. Checked against the live project on
+     * 2026-11-29: anonymous sign-ins off, phone auth off, and no email-less row
+     * in `auth.users`. That is a dashboard toggle away from being false, which
+     * is why the guard belongs in the comparison and not in a setting.
+     */
+    .filter((r) => r && (staff || (email && String(r.customerEmail || "").toLowerCase() === email)))
     .sort((a, b) => String(b?.createdAt || "").localeCompare(String(a?.createdAt || "")));
 
   /*
@@ -1020,7 +1065,12 @@ trashEstimatorRouter.get("/estimates", async (c: any) => {
     ? visible.map((r) => withDiscount(r, resolved))
     : visible;
 
-  return c.json({ success: true, estimates: priced, staff });
+  /* The office sees the working; a customer sees their own price. */
+  return c.json({
+    success: true,
+    estimates: staff ? priced : priced.map((r: any) => withoutRateCard(r)),
+    staff,
+  });
 });
 
 /**
@@ -1039,11 +1089,13 @@ trashEstimatorRouter.post("/estimates/:id/ask-us-to-confirm", async (c: any) => 
   const record = (await kv.get(`estimate:${id}`).catch(() => null)) as any;
 
   // Their own, or nothing — and one answer for missing and not-yours.
-  if (!record || String(record.customerEmail || "").toLowerCase() !== email) {
+  // `!email` for the reason set out in GET /estimates: an email-less token
+  // must not match the "" on an anonymous estimate.
+  if (!record || !email || String(record.customerEmail || "").toLowerCase() !== email) {
     return c.json({ success: false, error: "No such estimate." }, 404);
   }
   if (record.confirmationRequestedAt) {
-    return c.json({ success: true, estimate: record, already: true });
+    return c.json({ success: true, estimate: withoutRateCard(record), already: true });
   }
 
   const body = await c.req.json().catch(() => ({}));
@@ -1103,7 +1155,7 @@ trashEstimatorRouter.post("/estimates/:id/ask-us-to-confirm", async (c: any) => 
     console.log(`[trash-estimator] could not notify staff: ${err}`);
   }
 
-  return c.json({ success: true, estimate: updated });
+  return c.json({ success: true, estimate: withoutRateCard(updated) });
 });
 
 /**
@@ -1163,7 +1215,7 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
     return c.json({ success: false, error: "No such estimate." }, 404);
   }
   if (record.confirmationRequestedAt) {
-    return c.json({ success: true, estimate: record, already: true });
+    return c.json({ success: true, estimate: withoutRateCard(record), already: true });
   }
 
   const nowIso = new Date().toISOString();
@@ -1322,7 +1374,7 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
     console.log(`[trash-estimator] could not notify staff: ${err}`);
   }
 
-  return c.json({ success: true, estimate: updated, portalUrl });
+  return c.json({ success: true, estimate: withoutRateCard(updated), portalUrl });
 });
 
 /**
@@ -1357,6 +1409,169 @@ trashEstimatorRouter.get("/portal/:token", async (c: any) => {
     return gone();
   }
 });
+
+/**
+ * Write the appointment, once, wherever the day was agreed.
+ *
+ * TWO CALLERS, AND THAT IS THE WHOLE REASON THIS EXISTS
+ *
+ * The office booking a day (POST /estimates/:id/schedule) and a customer
+ * picking one of the days they were offered (POST /portal/:token/accept-slot)
+ * are the same act: check the person can work it, write an ordinary
+ * appointment, point the estimate at it, tell the office. Written twice, the
+ * copy the customer reaches is the one that forgets to check availability —
+ * which is a van booked against a tech who is on holiday.
+ *
+ * Every rule it applies is one this platform already had. `availabilityOn` is
+ * what `MasterScheduling` displays and `blocksDay` enforces: a call-out counts
+ * immediately, approved time off counts, a PENDING request does not. The
+ * appointment goes into `appointment:`, the store every other screen reads, so
+ * a junk job appears on "who is working on Thursday" like anything else.
+ */
+async function bookJunkJob(
+  record: any,
+  opts: {
+    date: string;
+    time: string;
+    employeeId: string;
+    hours: number;
+    note: string;
+    by: string;
+    /** Who agreed the day. It changes what the office is told, not the rules. */
+    bookedVia: "office" | "customer";
+  },
+): Promise<
+  | { ok: true; appointment: any; record: any }
+  | { ok: false; status: number; error: string }
+> {
+  const { date, time, employeeId, hours } = opts;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return { ok: false, status: 400, error: "A date is required, as YYYY-MM-DD." };
+  }
+  if (!time) return { ok: false, status: 400, error: "A time is required." };
+  if (!employeeId) return { ok: false, status: 400, error: "Somebody has to be assigned." };
+
+  const [employees, unavailRows, appointments] = await Promise.all([
+    kv.getByPrefix("time_employee:").catch(() => []),
+    kv.getByPrefix("unavailability:").catch(() => []),
+    kv.getByPrefix("appointment:").catch(() => []),
+  ]);
+
+  const tech = ((employees as any[]) || []).filter(Boolean).find((e) => String(e.id) === employeeId);
+  /*
+   * An empty roster says so rather than booking a name nobody employs. The
+   * same rule `ServiceScheduling` follows for the customer-facing picker.
+   */
+  if (!tech) return { ok: false, status: 400, error: "That person is not on the roster." };
+
+  const bookings = ((appointments as any[]) || []).filter(Boolean).map((a) => ({
+    id: String(a.id),
+    employeeId: String(a.employeeId || ""),
+    date: String(a.date || ""),
+    hours: Number(a.estimatedHours) || 1,
+    status: String(a.status || "scheduled"),
+  }));
+
+  const verdict = availabilityOn(
+    {
+      id: String(tech.id),
+      name: String(tech.name || tech.email || "Technician"),
+      trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
+      workingDays: Array.isArray(tech.workingDays) ? tech.workingDays.map(Number) : undefined,
+      workingHours: tech.workingHours,
+      active: tech.active,
+    },
+    date,
+    ((unavailRows as any[]) || []).filter(Boolean) as any,
+    bookings,
+  );
+
+  if (!verdict.available) {
+    return {
+      ok: false,
+      status: 409,
+      error: `${tech.name || "That person"} cannot work that day — ${verdict.reason}.`,
+    };
+  }
+  if (verdict.hoursFree < hours) {
+    return {
+      ok: false,
+      status: 409,
+      error: `${tech.name || "That person"} has ${verdict.hoursFree}h free that day and this needs ${hours}h.`,
+    };
+  }
+
+  const now = new Date().toISOString();
+  const appointment = {
+    id: `apt_${crypto.randomUUID()}`,
+    type: "junk_removal",
+    status: "scheduled",
+    date,
+    time,
+    employeeId,
+    employeeName: String(tech.name || tech.email || ""),
+    estimatedHours: hours,
+    // Both ends of the link, so neither record is an orphan.
+    estimateId: record.id,
+    customerEmail: String(record.customerEmail || "").toLowerCase(),
+    address: record.address || record.serviceAddress || "",
+    notes: opts.note.slice(0, 1000),
+    amount: record.cost?.likely ?? null,
+    created_at: now,
+    updated_at: now,
+    requested_by: opts.by,
+    /* Who agreed it, kept because "the customer picked this" is the answer to
+       "why was nobody home" a fortnight later. */
+    bookedVia: opts.bookedVia,
+  };
+  await kv.set(`appointment:${appointment.id}`, appointment);
+
+  const updated = {
+    ...record,
+    status: "scheduled",
+    scheduledFor: { date, time, employeeId, employeeName: appointment.employeeName, hours },
+    appointmentId: appointment.id,
+    scheduledBy: opts.by,
+    scheduledAt: now,
+    bookedVia: opts.bookedVia,
+    updatedAt: now,
+  };
+  await kv.set(`estimate:${record.id}`, updated);
+
+  /*
+   * Telling the office is the point of booking it. Best effort, and after both
+   * records are written — a notification that fails must not lose the
+   * appointment, and an appointment nobody is told about is still an
+   * appointment the crew can see.
+   */
+  try {
+    notifyStaffInBackground("estimate", {
+      subject: opts.bookedVia === "customer"
+        ? "A customer picked one of our dates"
+        : "Junk & demo job booked",
+      heading: opts.bookedVia === "customer"
+        ? "They chose a day off the ones we offered, and it is booked"
+        : "A reviewed estimate now has a day, a time and a person",
+      rows: [
+        ["Customer", updated.anonContact?.name || updated.customerEmail || "—"],
+        ["Phone", updated.anonContact?.phone || "—"],
+        ["When", `${date} at ${time}`],
+        ["Who", appointment.employeeName || employeeId],
+        ["Likely", money(record.cost?.likely)],
+        ["Address", appointment.address || "—"],
+        ["Note", appointment.notes || "—"],
+      ],
+      smsRows: ["When", "Who", "Customer"],
+      ctaLabel: "Open the schedule",
+      ctaPath: "/master-scheduling",
+    });
+  } catch (err) {
+    console.log(`[trash-estimator] booked ${record.id} but could not notify: ${err}`);
+  }
+
+  return { ok: true, appointment, record: updated };
+}
 
 /**
  * POST /trash-estimator/estimates/:id/schedule
@@ -1406,12 +1621,24 @@ trashEstimatorRouter.post("/estimates/:id/schedule", async (c: any) => {
   const record = (await kv.get(`estimate:${id}`).catch(() => null)) as any;
   if (!record) return c.json({ success: false, error: "No such estimate." }, 404);
 
-  if (!record.confirmationRequestedAt) {
-    return c.json({
-      success: false,
-      error: "That estimate has not been submitted for review yet, so there is nothing to book against.",
-    }, 409);
-  }
+  /*
+   * THE DEPOSIT, AND THEN THE DAY.
+   *
+   * Eric, 2026-11-29: *"we will require a deposit to schedule 20bucks"* and
+   * *"the we should add it into our schedule after deposite"*.
+   *
+   * `junkSchedulingGate` answers both halves — the price has to have been
+   * submitted for review, which this route already required, and the $20
+   * deposit has to be in. The two checks live in one function because the
+   * customer accepting a date reaches the same decision from the other side,
+   * and a gate enforced in one of two places is not a gate.
+   *
+   * 409 rather than 402: the request is well formed and it is the state of the
+   * job that refuses it, which is the same reading the confirmation check here
+   * has always had.
+   */
+  const gate = junkSchedulingGate(record);
+  if (!gate.ok) return c.json({ success: false, error: gate.error }, 409);
 
   const body = await c.req.json().catch(() => ({}));
   const date = String(body?.date || "").trim();
@@ -1423,19 +1650,160 @@ trashEstimatorRouter.post("/estimates/:id/schedule", async (c: any) => {
   if (!time) return c.json({ success: false, error: "A time is required." }, 400);
   if (!employeeId) return c.json({ success: false, error: "Somebody has to be assigned." }, 400);
 
+  /*
+   * One helper, two callers — see `bookJunkJob` above. Every check that used
+   * to live inline is in there, so the customer accepting a date cannot reach a
+   * different set of rules than the office booking one.
+   */
+  const booked = await bookJunkJob(record, {
+    date, time, employeeId, hours,
+    note: String(body?.note || ""),
+    by: String(c.get("actorEmail") || "").toLowerCase(),
+    bookedVia: "office",
+  });
+  /*
+   * Narrowed by hand, for the reason stated where `junkLinkState` is read
+   * further up: this server config runs with strictNullChecks off, which
+   * switches off discriminated-union narrowing on a boolean, so the failure
+   * fields do not typecheck inside the branch that is exactly where they exist.
+   */
+  if (!booked.ok) {
+    const failed = booked as { status: number; error: string };
+    return c.json({ success: false, error: failed.error }, failed.status as any);
+  }
+
+  return c.json({ success: true, estimate: booked.record, appointment: booked.appointment });
+});
+
+
+/**
+ * POST /trash-estimator/estimates/:id/portal-link — another copy of their link.
+ *
+ * THE DEADLOCK THIS BREAKS
+ *
+ * The portal link is minted once, when they ask us to confirm a price, and only
+ * its HASH is kept — `shareToken.ts` is explicit that a link recoverable from
+ * the store is a link recoverable by anything that can read the store. So a
+ * customer who closes that page before paying has no way back to it.
+ *
+ * And the office had no way to help: the only other route that mints one is
+ * `offer-slots`, which refuses until the deposit is paid — and the deposit is
+ * paid ON the portal. No link, no deposit; no deposit, no link. The refusal
+ * from `junkSchedulingGate` even says "send the customer their link", which
+ * there was no way to do.
+ *
+ * DELIBERATELY NOT GATED ON THE DEPOSIT, for that exact reason. It grants
+ * nothing a fresh confirmation would not: a read-only window on one estimate
+ * and the ability to pay its deposit. The previous link keeps working — each
+ * token is its own row with its own expiry — because invalidating it would
+ * break the page the customer may be looking at while the office is on the
+ * phone to them.
+ */
+trashEstimatorRouter.post("/estimates/:id/portal-link", async (c: any) => {
+  if (!isStaffActor(c)) return c.json({ success: false, error: "Administrator access is required." }, 403);
+
+  const id = c.req.param("id");
+  const record = (await kv.get(`estimate:${id}`).catch(() => null)) as any;
+  if (!record) return c.json({ success: false, error: "No such estimate." }, 404);
+
+  /*
+   * A price nobody has asked us to confirm has no portal to open. The same
+   * condition the confirmation itself sets, so this cannot be used to make a
+   * link for an estimate the customer never submitted.
+   */
+  if (!record.confirmationRequestedAt) {
+    return c.json({
+      success: false,
+      error: "They have not asked us to confirm this price yet, so there is nothing for them to open.",
+    }, 409);
+  }
+
+  const nowIso = new Date().toISOString();
+  let portalUrl = "";
+  try {
+    const { token, hash } = await mintShareToken();
+    await kv.set(estimateTokenKey(hash), estimatePortalRecord(id, nowIso));
+    portalUrl = estimatePortalUrl(Deno.env.get("APP_URL") || "", token);
+  } catch (err) {
+    console.log(`[trash-estimator] could not mint a portal link for ${id}: ${err}`);
+    return c.json({ success: false, error: "Could not make a link. Try again." }, 500);
+  }
+
+  await kv.set(`estimate:${id}`, { ...record, portalLinkSentAt: nowIso, updatedAt: nowIso });
+
+  /*
+   * The message as well as the link, for the reason `offer-slots` returns one:
+   * the office sends these by hand while texting waits on carrier approval, and
+   * a sentence written on each screen that sends it is a sentence that differs
+   * between them.
+   */
+  const paid = junkDepositPaid(record);
+  return c.json({
+    success: true,
+    portalUrl,
+    message: paid
+      ? `Here is your junk removal estimate: ${portalUrl}`
+      : [
+          "Here is your junk removal estimate, and the deposit that books your slot:",
+          portalUrl,
+          "",
+          JUNK_DEPOSIT_TERMS,
+        ].join("\n"),
+  });
+});
+
+/**
+ * POST /trash-estimator/estimates/:id/offer-slots — the office proposes days.
+ *
+ * Eric, 2026-11-29: *"i would like to choose a few dates and times and send it
+ * to the customer to confirm or request back a date and time"*.
+ *
+ * AFTER THE DEPOSIT, through the same gate the booking route uses. Offering
+ * days to somebody who has not paid the deposit is the thing the deposit was
+ * added to stop: a van held for a morning nobody has committed to.
+ *
+ * EVERY DAY IS CHECKED BEFORE IT IS OFFERED, and that is the point of doing
+ * this here rather than on a screen. A date the customer taps has to be one
+ * somebody can actually work, or the acceptance fails at the last step and the
+ * person who paid is told to try again — which is the worst possible moment
+ * to find out.
+ *
+ * A FRESH LINK IS MINTED, because only the HASH of the last one was kept. That
+ * is deliberate in `shareToken.ts` and right: a link recoverable from the store
+ * is a link recoverable by anything that can read the store. So the office gets
+ * a new one here, once, in this reply, with the message to send beside it.
+ */
+trashEstimatorRouter.post("/estimates/:id/offer-slots", async (c: any) => {
+  if (!isStaffActor(c)) return c.json({ success: false, error: "Administrator access is required." }, 403);
+
+  const id = c.req.param("id");
+  const record = (await kv.get(`estimate:${id}`).catch(() => null)) as any;
+  if (!record) return c.json({ success: false, error: "No such estimate." }, 404);
+
+  const gate = junkSchedulingGate(record);
+  if (!gate.ok) return c.json({ success: false, error: gate.error }, 409);
+
+  const body = await c.req.json().catch(() => ({}));
+  const proposals = readSlotProposals(body);
+  if (!proposals.ok) {
+    const bad = proposals as { error: string };
+    return c.json({ success: false, error: bad.error }, 400);
+  }
+
+  /*
+   * The rosters, once, for every day being offered.
+   *
+   * `bookJunkJob` loads them too and will check again at the moment the
+   * customer accepts, which is not a duplicated rule but a second reading of
+   * it: a week can pass between the offer and the tap, and somebody can book
+   * time off in between.
+   */
   const [employees, unavailRows, appointments] = await Promise.all([
     kv.getByPrefix("time_employee:").catch(() => []),
     kv.getByPrefix("unavailability:").catch(() => []),
     kv.getByPrefix("appointment:").catch(() => []),
   ]);
-
-  const tech = ((employees as any[]) || []).filter(Boolean).find((e) => String(e.id) === employeeId);
-  /*
-   * An empty roster says so rather than booking a name nobody employs. The
-   * same rule `ServiceScheduling` follows for the customer-facing picker.
-   */
-  if (!tech) return c.json({ success: false, error: "That person is not on the roster." }, 400);
-
+  const roster = ((employees as any[]) || []).filter(Boolean);
   const bookings = ((appointments as any[]) || []).filter(Boolean).map((a) => ({
     id: String(a.id),
     employeeId: String(a.employeeId || ""),
@@ -1443,92 +1811,263 @@ trashEstimatorRouter.post("/estimates/:id/schedule", async (c: any) => {
     hours: Number(a.estimatedHours) || 1,
     status: String(a.status || "scheduled"),
   }));
+  const unavailable = ((unavailRows as any[]) || []).filter(Boolean) as any;
 
-  const verdict = availabilityOn(
-    {
-      id: String(tech.id),
-      name: String(tech.name || tech.email || "Technician"),
-      trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
-      workingDays: Array.isArray(tech.workingDays) ? tech.workingDays.map(Number) : undefined,
-      workingHours: tech.workingHours,
-      active: tech.active,
-    },
-    date,
-    ((unavailRows as any[]) || []).filter(Boolean) as any,
-    bookings,
-  );
-
-  if (!verdict.available) {
-    return c.json({ success: false, error: `${tech.name || "That person"} cannot work that day — ${verdict.reason}.` }, 409);
+  const named: any[] = [];
+  for (const slot of (proposals as { slots: any[] }).slots) {
+    const tech = roster.find((e) => String(e.id) === slot.employeeId);
+    if (!tech) {
+      return c.json({ success: false, error: `Nobody on the roster matches the person picked for ${slot.date}.` }, 400);
+    }
+    const verdict = availabilityOn(
+      {
+        id: String(tech.id),
+        name: String(tech.name || tech.email || "Technician"),
+        trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
+        workingDays: Array.isArray(tech.workingDays) ? tech.workingDays.map(Number) : undefined,
+        workingHours: tech.workingHours,
+        active: tech.active,
+      },
+      slot.date,
+      unavailable,
+      bookings,
+    );
+    if (!verdict.available) {
+      return c.json({
+        success: false,
+        error: `${tech.name || "That person"} cannot work ${slot.date} — ${verdict.reason}. Leave that one out.`,
+      }, 409);
+    }
+    if (verdict.hoursFree < slot.hours) {
+      return c.json({
+        success: false,
+        error: `${tech.name || "That person"} has ${verdict.hoursFree}h free on ${slot.date} and this needs ${slot.hours}h.`,
+      }, 409);
+    }
+    named.push({ ...slot, employeeName: String(tech.name || tech.email || "") });
   }
-  if (verdict.hoursFree < hours) {
-    return c.json({
-      success: false,
-      error: `${tech.name || "That person"} has ${verdict.hoursFree}h free that day and this needs ${hours}h.`,
-    }, 409);
-  }
 
-  const now = new Date().toISOString();
-  const appointment = {
-    id: `apt_${crypto.randomUUID()}`,
-    type: "junk_removal",
-    status: "scheduled",
-    date,
-    time,
-    employeeId,
-    employeeName: String(tech.name || tech.email || ""),
-    estimatedHours: hours,
-    // Both ends of the link, so neither record is an orphan.
-    estimateId: id,
-    customerEmail: String(record.customerEmail || "").toLowerCase(),
-    address: record.address || record.serviceAddress || "",
-    notes: String(body?.note || "").slice(0, 1000),
-    amount: record.cost?.likely ?? null,
-    created_at: now,
-    updated_at: now,
-    requested_by: String(c.get("actorEmail") || "").toLowerCase(),
-  };
-  await kv.set(`appointment:${appointment.id}`, appointment);
+  const nowIso = new Date().toISOString();
+  const offer = slotOfferRecord(named, {
+    offeredBy: String(c.get("actorEmail") || "").toLowerCase(),
+    offeredAt: nowIso,
+  });
+
+  /* A link they can open, minted once and returned once. */
+  let portalUrl = "";
+  try {
+    const { token, hash } = await mintShareToken();
+    await kv.set(estimateTokenKey(hash), estimatePortalRecord(id, nowIso));
+    portalUrl = estimatePortalUrl(Deno.env.get("APP_URL") || "", token);
+  } catch (err) {
+    /* Without a link the dates cannot be sent, so this one does fail the
+       request rather than half-succeeding into an offer nobody can answer. */
+    console.log(`[trash-estimator] could not mint a portal link for ${id}: ${err}`);
+    return c.json({ success: false, error: "Could not make a link for them to answer on. Try again." }, 500);
+  }
 
   const updated = {
     ...record,
-    status: "scheduled",
-    scheduledFor: { date, time, employeeId, employeeName: appointment.employeeName, hours },
-    appointmentId: appointment.id,
-    scheduledBy: appointment.requested_by,
-    scheduledAt: now,
-    updatedAt: now,
+    status: "dates-offered",
+    slotOffer: offer,
+    /* Their last counter-proposal is answered by this offer, so it stops being
+       the thing the office is looking at. Kept in history, not on the record:
+       `slotRequestedAt` says it happened. */
+    slotRequest: null,
+    slotRequestAnsweredAt: record.slotRequest ? nowIso : (record.slotRequestAnsweredAt ?? null),
+    updatedAt: nowIso,
   };
   await kv.set(`estimate:${id}`, updated);
 
+  console.log(`[trash-estimator] offered ${offer.slots.length} date(s) on ${id}`);
+
   /*
-   * Telling the customer is the point of booking it. Best effort, and after
-   * both records are written — a notification that fails must not lose the
-   * appointment, and an appointment nobody is told about is still an
-   * appointment the crew can see.
+   * THE MESSAGE COMES BACK WITH THE LINK, ALWAYS ON THE PAGE.
+   *
+   * Texting is still waiting on carrier approval and most of these callers
+   * leave a phone and no email, so the office sends this themselves. Returned
+   * as text rather than written to a clipboard by the browser for the reason
+   * `A failed send left the deposit link on the clipboard and nowhere else`
+   * records: a clipboard write can be refused, and then the one thing that
+   * would have got the job booked is gone.
    */
-  try {
-    notifyStaffInBackground("estimate", {
-      subject: "Junk & demo job booked",
-      heading: "A reviewed estimate now has a day, a time and a person",
-      rows: [
-        ["Customer", updated.customerEmail || "—"],
-        ["When", `${date} at ${time}`],
-        ["Who", appointment.employeeName || employeeId],
-        ["Likely", money(record.cost?.likely)],
-        ["Address", appointment.address || "—"],
-        ["Note", appointment.notes || "—"],
-      ],
-      smsRows: ["When", "Who", "Customer"],
-      ctaLabel: "Open the schedule",
-      ctaPath: "/master-scheduling",
-    });
-  } catch (err) {
-    console.log(`[trash-estimator] booked ${id} but could not notify: ${err}`);
+  return c.json({
+    success: true,
+    estimate: updated,
+    portalUrl,
+    message: slotOfferMessage(offer, portalUrl),
+  });
+});
+
+/**
+ * The portal token, resolved to the estimate behind it.
+ *
+ * Shared by the two routes below for the reason `bookJunkJob` is shared: the
+ * one that forgets to check whether the token is still usable is the one that
+ * lets a revoked link book a van. One answer for invalid, expired and revoked,
+ * as the read route beside them already does.
+ */
+async function estimateForPortalToken(token: string): Promise<any | null> {
+  const record = (await kv.get(estimateTokenKey(await hashToken(token))).catch(() => null)) as any;
+  if (!estimatePortalUsable(record, Date.now())) return null;
+  const estimate = (await kv.get(`estimate:${record.quoteId}`).catch(() => null)) as any;
+  return estimate?.id ? estimate : null;
+}
+
+/**
+ * POST /trash-estimator/portal/:token/accept-slot — the customer picks a day.
+ *
+ * Eric: *"to confirm or request back a date and time"*. This is the confirm,
+ * and it is the moment the appointment is written: the office said who could
+ * work when, the customer said which of those suits, and those two together
+ * are a booking.
+ *
+ * THE TOKEN IS THE CREDENTIAL and the slot id must be one WE offered. A body
+ * carrying a date instead would let somebody book any morning they liked, and
+ * `findOfferedSlot` is what makes that impossible: the day, the time, the
+ * length and the person all come off the stored offer, and the body contributes
+ * an id and nothing else.
+ */
+trashEstimatorRouter.post("/portal/:token/accept-slot", async (c: any) => {
+  const estimate = await estimateForPortalToken(String(c.req.param("token") || ""));
+  if (!estimate) return c.json({ success: false, error: "This link is not available." }, 404);
+
+  /*
+   * Already booked is not re-bookable from here.
+   *
+   * A second tap on a slow phone, or a forwarded link opened by somebody else
+   * in the house, must not move a day that is already agreed and on the crew's
+   * app. 409 with what it is booked for, so the page can simply show it.
+   */
+  if (estimate.appointmentId) {
+    return c.json({
+      success: false,
+      error: "This is already booked in.",
+      estimate: customerEstimateView(estimate),
+    }, 409);
   }
 
-  return c.json({ success: true, estimate: updated, appointment });
+  const gate = junkSchedulingGate(estimate);
+  if (!gate.ok) return c.json({ success: false, error: gate.error }, 409);
+
+  const body = await c.req.json().catch(() => ({}));
+  const slot = findOfferedSlot(estimate, body?.slotId);
+  if (!slot) {
+    return c.json({
+      success: false,
+      error: "Those dates have changed. We will send you some new ones.",
+    }, 409);
+  }
+
+  const booked = await bookJunkJob(estimate, {
+    date: slot.date,
+    time: slot.time,
+    employeeId: slot.employeeId,
+    hours: slot.hours,
+    note: "Picked by the customer from the dates we offered.",
+    by: "customer-portal",
+    bookedVia: "customer",
+  });
+
+  /* Narrowed by hand — strictNullChecks is off; see the note on the booking
+     route above. */
+  if (!booked.ok) {
+    const failed = booked as { status: number; error: string };
+    /*
+     * Somebody took time off between the offer and the tap. The customer is
+     * told plainly and the offer is left standing, so they can pick one of the
+     * others without waiting for us.
+     */
+    return c.json({ success: false, error: failed.error }, failed.status as any);
+  }
+
+  const done = booked as { record: any };
+  return c.json({ success: true, estimate: customerEstimateView(done.record) });
 });
+
+/**
+ * POST /trash-estimator/portal/:token/request-slot — none of those work.
+ *
+ * Eric: *"or request back a date and time"*.
+ *
+ * IT CANNOT BOOK ANYTHING, and that is the design. The customer knows when
+ * they are home and not who is working, so this records what they asked for and
+ * puts it on the office's desk. A route that booked whatever date was posted
+ * would be a van assigned by a stranger.
+ *
+ * NO DEPOSIT REQUIRED, unlike accepting. This is a message rather than a
+ * booking, and refusing to hear "Thursday would be better" from somebody who
+ * has not paid yet is how the deposit never gets paid at all.
+ */
+trashEstimatorRouter.post("/portal/:token/request-slot", async (c: any) => {
+  const estimate = await estimateForPortalToken(String(c.req.param("token") || ""));
+  if (!estimate) return c.json({ success: false, error: "This link is not available." }, 404);
+
+  if (estimate.appointmentId) {
+    return c.json({
+      success: false,
+      error: "This is already booked in. Ring us on 603-207-2248 if the day needs moving.",
+      estimate: customerEstimateView(estimate),
+    }, 409);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = readSlotRequest(body);
+  if (!parsed.ok) {
+    const bad = parsed as { error: string };
+    return c.json({ success: false, error: bad.error }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  const updated = {
+    ...estimate,
+    status: "dates-requested",
+    slotRequest: { ...(parsed as { request: any }).request, requestedAt: nowIso },
+    updatedAt: nowIso,
+  };
+  await kv.set(`estimate:${estimate.id}`, updated);
+
+  try {
+    const alerts = (await kv.get("admin_alerts") as any[]) || [];
+    alerts.unshift({
+      id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      type: "trash_estimate",
+      title: "A customer asked for a different day",
+      message:
+        `${updated.anonContact?.name || updated.customerEmail || "A customer"} asked for ` +
+        `${prettyDay(updated.slotRequest.date)}${updated.slotRequest.time ? ` at ${prettyTime(updated.slotRequest.time)}` : ""}` +
+        `${updated.slotRequest.note ? ` — "${updated.slotRequest.note}"` : ""}`,
+      estimateId: updated.id,
+      timestamp: nowIso,
+      status: "unread",
+    });
+    await kv.set("admin_alerts", alerts.slice(0, 200));
+  } catch (err) {
+    console.log(`[trash-estimator] recorded a date request on ${estimate.id} but could not alert: ${err}`);
+  }
+
+  try {
+    notifyStaffInBackground("estimate", {
+      subject: "A customer asked for a different day",
+      heading: "None of the dates we offered suited them",
+      rows: [
+        ["Customer", updated.anonContact?.name || updated.customerEmail || "—"],
+        ["Phone", updated.anonContact?.phone || "—"],
+        ["They asked for", `${prettyDay(updated.slotRequest.date)}${updated.slotRequest.time ? ` at ${prettyTime(updated.slotRequest.time)}` : " (any time)"}`],
+        ["They said", updated.slotRequest.note || "—"],
+        ["Likely", money(updated.cost?.likely)],
+      ],
+      smsRows: ["Customer", "They asked for"],
+      ctaLabel: "Open the queue",
+      ctaPath: "/owners-dashboard",
+    });
+  } catch (err) {
+    console.log(`[trash-estimator] could not notify staff of a date request: ${err}`);
+  }
+
+  return c.json({ success: true, estimate: customerEstimateView(updated) });
+});
+
 
 /**
  * WHAT THIS CUSTOMER ACTUALLY PAYS, DISCOUNTS INCLUDED.
@@ -1602,7 +2141,9 @@ async function discountForCustomer(email: string): Promise<any | null> {
 trashEstimatorRouter.get("/estimates/:id", async (c: any) => {
   const email = c.get("actorEmail");
   const record = (await kv.get(`estimate:${c.req.param("id")}`).catch(() => null)) as any;
-  if (!record || String(record.customerEmail || "").toLowerCase() !== email) {
+  // `!email` for the reason set out in GET /estimates: an email-less token
+  // must not match the "" on an anonymous estimate.
+  if (!record || !email || String(record.customerEmail || "").toLowerCase() !== email) {
     // One answer for missing and not-yours, so an id cannot be probed.
     return c.json({ success: false, error: "No such estimate." }, 404);
   }
@@ -1624,6 +2165,11 @@ trashEstimatorRouter.get("/estimates/:id", async (c: any) => {
     media = [];
   }
 
-  /* `priced`, not `record` — the discount is the point of reading this. */
-  return c.json({ success: true, estimate: { ...priced, media } });
+  /*
+   * `priced`, not `record` — the discount is the point of reading this. And
+   * through `withoutRateCard`, because this route is the customer's own
+   * estimate: the office reads the same record off GET /estimates, which keeps
+   * the working for them.
+   */
+  return c.json({ success: true, estimate: { ...withoutRateCard(priced), media } });
 });
