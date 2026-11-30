@@ -469,6 +469,37 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
     'reset-password',
 
     /**
+     * THE LEGAL PAGES, WHICH WERE BEHIND THE LOGIN WALL.
+     *
+     * Eric, 2026-11-30, setting up the Facebook app: "i need privacy policy url
+     * and terms of service and data deletion instruction url".
+     *
+     * `PrivacyPolicy` and `TermsOfService` had existed and been routed for
+     * months, and neither was public — so the URL handed to a reviewer, an app
+     * store, Stripe or a customer bounced to /login. The person who most needs
+     * to read a privacy policy is precisely the person who has not signed up,
+     * and a review that cannot open the page fails the app.
+     *
+     * It went unnoticed for the reason the note further down gives about
+     * prefix routes: signed-in staff short-circuit this branch entirely, so the
+     * only people who could open these pages were the ones who did not need to.
+     *
+     * Every spelling, because each of these gets pasted off a different review
+     * form and `routes.tsx` answers to all of them.
+     */
+    'privacy',
+    'privacy-policy',
+    'terms',
+    'terms-of-service',
+    'data-deletion',
+    'data-deletion-instructions',
+    'delete-my-data',
+    'refund-policy',
+    'refunds',
+    'return-policy',
+    'security',
+
+    /**
      * The other spellings of "sign up", which are real routes and were not public.
      *
      * `SignUpOptionsModal` sends Customer, Subcontractor and Advertiser to

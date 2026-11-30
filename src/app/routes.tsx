@@ -10,6 +10,7 @@ import { lazy } from "react";
 import Login from "./pages/Login";
 import SignUp from "./pages/SignUp";
 import PrivacyPolicy from "./pages/PrivacyPolicy";
+import DataDeletion from "./pages/DataDeletion";
 import DataProcessingAgreement from "./pages/DataProcessingAgreement";
 import MasterServiceAgreement from "./pages/MasterServiceAgreement";
 import TermsOfService from "./pages/TermsOfService";
@@ -815,6 +816,12 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
   // Legal
   "privacy":           PrivacyPolicy,
   "privacy-policy":    PrivacyPolicy,
+  // Required by Meta before an app leaves development mode, and by Google Play
+  // and the App Store. Several spellings because it is pasted off whichever
+  // review form is asking, and each of them names it differently.
+  "data-deletion":              DataDeletion,
+  "data-deletion-instructions": DataDeletion,
+  "delete-my-data":             DataDeletion,
   // The URL submitted to Stripe as the refund-policy disclosure. Several
   // spellings, because it gets typed by hand off a receipt.
   "refund-policy":     RefundPolicy,
