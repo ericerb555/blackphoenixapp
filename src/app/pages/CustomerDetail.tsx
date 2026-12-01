@@ -2,12 +2,14 @@ import { useState, useEffect } from 'react';
 import {
   ArrowLeft, Edit2, Mail, Phone, MapPin, Calendar,
   Building2, Tag, FileText, DollarSign, TrendingUp,
-  Activity, Star, User, Globe, MessageSquare, Briefcase
+  Activity, Star, User, Globe, MessageSquare, Briefcase, UserPlus
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { publicAnonKey } from '../utils/supabase/info';
 import { authedHeaders } from '../utils/authHeaders';
 import { API_BASE_URL } from '../lib/apiConfig';
+/* The same action button as the rest of the app — see lib/actionButtons.ts. */
+import { ACTION_QUIET } from '../lib/actionButtons';
 
 interface CustomerDetailProps {
   customerId: string;
@@ -43,6 +45,14 @@ interface Customer {
 export default function CustomerDetail({ customerId, onBack, onEdit }: CustomerDetailProps) {
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [loading, setLoading] = useState(true);
+  /*
+   * Inviting them to their own portal, and the link if the email does not
+   * arrive. Held on the page rather than written straight to the clipboard,
+   * because a clipboard write can be refused and that is how a deposit link
+   * was lost once already.
+   */
+  const [inviting, setInviting] = useState(false);
+  const [inviteLink, setInviteLink] = useState('');
 
   useEffect(() => {
     loadCustomer();
@@ -76,6 +86,48 @@ export default function CustomerDetail({ customerId, onBack, onEdit }: CustomerD
       case 'vip': return 'bg-purple-500/10 text-purple-500 border-purple-500/20';
       case 'inactive': return 'bg-gray-500/10 text-gray-500 border-gray-500/20';
       default: return 'bg-gray-500/10 text-gray-500 border-gray-500/20';
+    }
+  };
+
+  /**
+   * INVITE THEM TO THEIR PORTAL, BY HAND.
+   *
+   * Eric, 2026-12-01: *"next"*, on the staff invite button. A paid deposit
+   * already invites the customer by itself — this is for the cases that path
+   * cannot reach: a cash or cheque deposit with no Stripe event, an invite the
+   * email provider swallowed, and the customers already sitting unclaimed.
+   *
+   * The server decides everything. It refuses without an email, it forces past
+   * the once-only stamp because the office asking is usually a re-send, and it
+   * hands back the link so it can be texted or read down the phone.
+   */
+  const inviteToPortal = async () => {
+    if (!customer?.email || inviting) return;
+    setInviting(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/customers/invite-portal`, {
+        method: 'POST',
+        headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: customer.email,
+          name: [customer.first_name, customer.last_name].filter(Boolean).join(' ').trim(),
+          phone: customer.phone || '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      /* Shown as written: the server knows whether the address is missing, the
+         provider refused, or it simply worked. */
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'That invite did not send.');
+      setInviteLink(String(data.inviteLink || ''));
+      toast.success(
+        data.inviteLink
+          ? 'Invite sent. The link is below if they say it never arrived.'
+          : 'Invite sent.',
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'That invite did not send.', { duration: 8000 });
+    } finally {
+      setInviting(false);
     }
   };
 
@@ -180,15 +232,51 @@ export default function CustomerDetail({ customerId, onBack, onEdit }: CustomerD
           <div className="bg-[#1A1A1A] border border-[#2A2A2A] rounded-lg p-6">
             <h2 className="text-lg font-semibold text-white mb-4">Contact Information</h2>
             <div className="space-y-4">
-              <div className="flex items-center gap-3">
-                <Mail className="w-5 h-5 text-[#ea580c]" />
-                <div>
-                  <p className="text-sm text-gray-400">Email</p>
-                  <a href={`mailto:${customer.email}`} className="text-white hover:text-[#ea580c]">
-                    {customer.email}
-                  </a>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <Mail className="w-5 h-5 text-[#ea580c]" />
+                  <div>
+                    <p className="text-sm text-gray-400">Email</p>
+                    <a href={`mailto:${customer.email}`} className="text-white hover:text-[#ea580c]">
+                      {customer.email}
+                    </a>
+                  </div>
                 </div>
+
+                {/*
+                  Beside the address, because the address is what the invite
+                  goes to and what decides whether it can go at all. Disabled
+                  without one rather than hidden: "why is there no button" is a
+                  worse question than a button that says why.
+                */}
+                <button
+                  onClick={() => void inviteToPortal()}
+                  disabled={!customer.email || inviting}
+                  title={customer.email
+                    ? 'Send them a link to their own portal'
+                    : 'No email on file — a portal is reached by email'}
+                  className={ACTION_QUIET}
+                >
+                  <UserPlus className="h-4 w-4" />
+                  {inviting ? 'Sending…' : 'Invite to portal'}
+                </button>
               </div>
+
+              {inviteLink && (
+                <div className="rounded-lg border border-[#2A2A2A] bg-[#111] p-3">
+                  <p className="text-xs text-gray-400">
+                    Their sign-in link. Send this if the email does not arrive — it signs
+                    them in, so treat it like a password.
+                  </p>
+                  <textarea
+                    readOnly
+                    rows={2}
+                    value={inviteLink}
+                    onFocus={(ev) => ev.currentTarget.select()}
+                    className="mt-2 w-full rounded-lg border border-[#2A2A2A] bg-[#0a0a0a] px-3 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+              )}
               {customer.phone && (
                 <div className="flex items-center gap-3">
                   <Phone className="w-5 h-5 text-[#ea580c]" />

@@ -31,13 +31,23 @@ const read = (p: string) => readFileSync(join(root, p), 'utf8').split('\r\n').jo
 const strip = (c: string) => c.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const server = strip(read('supabase/functions/server/index.tsx'));
+/* The shared core both callers use. */
 const helper = server.slice(
+  server.indexOf('async function inviteToCustomerPortal('),
   server.indexOf('async function invitePayerToPortal('),
+);
+/* The automatic caller, and the staff route that can do what it must not. */
+const payerPath = server.slice(
+  server.indexOf('async function invitePayerToPortal('),
+  server.indexOf("app.post('/make-server-3eae23a6/customers/invite-portal'"),
+);
+const staffRoute = server.slice(
+  server.indexOf("app.post('/make-server-3eae23a6/customers/invite-portal'"),
   server.indexOf("app.post('/make-server-3eae23a6/payments/confirm'"),
 );
 
 test('the invite exists, and hangs off the settlement', () => {
-  assert.ok(helper.length > 600, 'the helper is not there');
+  assert.ok(helper.length > 600, 'the shared core is not there');
 
   /* One trigger. A second definition of "they have paid" is how two systems
      disagree about whether somebody owes money. */
@@ -69,6 +79,18 @@ test('an invite can never fail a settled payment', () => {
   assert.match(window, /invite threw/, 'a thrown invite should be reported, not swallowed silently');
 });
 
+test('the automatic path never forces, and the office always can', () => {
+  /*
+   * The whole reason this is one function with a flag. The settlement must
+   * never re-send — a second "welcome to your portal" reads as phishing —
+   * and the office must be able to, or a bounced invite is unrecoverable.
+   */
+  assert.match(payerPath, /force: false/, 'the settlement could re-invite somebody');
+  assert.match(staffRoute, /force: true/, 'the office cannot re-send a bounced invite');
+  assert.match(staffRoute, /isAdminRequest\(c\)/, 'anybody on staff could issue a login');
+  assert.match(staffRoute, /no email address on file/i, 'a refusal has to say why, not fail quietly');
+});
+
 test('an account that already exists is left alone', () => {
   assert.match(helper, /already has an account/, 'an existing login would be re-invited');
   /* Answered from the user record rather than by sending anything. */
@@ -85,9 +107,9 @@ test('once only, whatever settles the payment and however many draws follow', ()
   assert.match(helper, /reason: 'already invited'/);
 });
 
-test('no email on the payment means no invite, and it says so', () => {
+test('no email means no invite, and it says so rather than failing quietly', () => {
   assert.match(helper, /email\.includes\('@'\)/);
-  assert.match(helper, /reason: 'no email on the payment'/,
+  assert.match(helper, /reason: 'no email on the record'/,
     'a silent skip here is how the two contactless quotes stayed invisible');
 });
 

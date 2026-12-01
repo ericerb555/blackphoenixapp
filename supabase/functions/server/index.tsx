@@ -17480,49 +17480,66 @@ app.post('/make-server-3eae23a6/payments/reconcile-pending', async (c) => {
  * BEST EFFORT, ALWAYS. An invite that fails must never fail the settlement —
  * the money is in and the receipt has gone. Same rule as the receipt itself.
  */
-async function invitePayerToPortal(payment: any): Promise<{
-  invited: boolean;
-  reason?: string;
-  inviteLink?: string;
-  email?: string;
-}> {
-  const email = String(payment?.customerEmail || '').trim().toLowerCase();
+/**
+ * Invite somebody to the customer portal, once.
+ *
+ * TWO CALLERS, ONE RULE SET — the settlement does it automatically, and the
+ * office does it by hand for the cases the settlement cannot reach: a cash
+ * deposit with no Stripe event, an invite the email provider swallowed, and
+ * the customers already sitting unclaimed.
+ *
+ * `force` is what the office has and the settlement does not. It is the whole
+ * reason this is one function with a flag rather than two functions: the
+ * automatic path must never re-send, and the manual path must be able to, or a
+ * bounced invite is unrecoverable. With `force` the account check and the
+ * once-only stamp are both bypassed — `deliverPortalInvite`'s link chain falls
+ * through to a magic link for an account that already exists, which is exactly
+ * what "send them a fresh link" means.
+ */
+async function inviteToCustomerPortal(opts: {
+  email: string;
+  name?: string;
+  phone?: string;
+  force?: boolean;
+  requestedBy?: string;
+  context?: { paymentId?: string | null; quoteId?: string | null };
+}): Promise<{ invited: boolean; reason?: string; inviteLink?: string; email?: string }> {
+  const email = String(opts.email || '').trim().toLowerCase();
   if (!email.includes('@')) {
-    /* Nothing to invite. The quote carried no address, which is its own
+    /* Nothing to invite. The record carried no address, which is its own
        finding — see the no-contact flag in the plan. */
-    return { invited: false, reason: 'no email on the payment' };
+    return { invited: false, reason: 'no email on the record' };
   }
 
-  /* Once only, whatever settles the payment and however many draws follow. */
   const stampKey = `portal_invited:${email}`;
   const already = await kv.get(stampKey).catch(() => null) as any;
-  if (already?.invitedAt) return { invited: false, reason: 'already invited', email };
+  if (already?.invitedAt && !opts.force) {
+    return { invited: false, reason: 'already invited', email };
+  }
 
   /*
    * Does a login already exist? `generateLink` with a recovery type answers
    * from the user record and sends nothing, which is how `ensureAuthUser`
    * recovers an id further up this file.
+   *
+   * Skipped under `force`: the office asking again usually MEANS the account
+   * exists and the customer cannot get in.
    */
-  try {
-    const { data } = await supabase.auth.admin.generateLink({ type: 'recovery', email });
-    if (data?.user?.id) return { invited: false, reason: 'already has an account', email };
-  } catch (_) {
-    /* No user, or the lookup refused. Falling through to the invite is the
-       safe direction: `deliverPortalInvite` is idempotent about the account. */
+  if (!opts.force) {
+    try {
+      const { data } = await supabase.auth.admin.generateLink({ type: 'recovery', email });
+      if (data?.user?.id) return { invited: false, reason: 'already has an account', email };
+    } catch (_) {
+      /* No user, or the lookup refused. Falling through to the invite is the
+         safe direction: `deliverPortalInvite` is idempotent about the account. */
+    }
   }
 
-  const quote = payment?.quoteId
-    ? await kv.get(`quote:${payment.quoteId}`).catch(() => null) as any
-    : null;
-  const name = String(
-    quote?.clientName || quote?.customerName || payment?.customerName || '',
-  ).trim();
-  const phone = String(quote?.clientPhone || payment?.customerPhone || '').trim();
-
+  const name = String(opts.name || '').trim();
   const result = await deliverPortalInvite({
     name: name || email,
     email,
-    phone,
+    phone: String(opts.phone || '').trim(),
     portalType: 'customer',
     /*
      * No tier, no trial. This is the customer's own window on their job, not a
@@ -17540,9 +17557,12 @@ async function invitePayerToPortal(payment: any): Promise<{
   const now = new Date().toISOString();
   await kv.set(stampKey, {
     email,
-    invitedAt: now,
-    paymentId: payment?.id || null,
-    quoteId: payment?.quoteId || null,
+    invitedAt: already?.invitedAt || now,
+    lastInvitedAt: now,
+    invitedBy: opts.requestedBy || 'settlement',
+    resends: Number(already?.resends || 0) + (already?.invitedAt ? 1 : 0),
+    paymentId: opts.context?.paymentId ?? null,
+    quoteId: opts.context?.quoteId ?? null,
     emailSent: Boolean(result?.invitationSent),
     notice: result?.inviteNotice || null,
   });
@@ -17567,10 +17587,11 @@ async function invitePayerToPortal(payment: any): Promise<{
       id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       type: 'signup',
       title: result?.invitationSent
-        ? '👤 Portal invite sent to a paying customer'
+        ? '👤 Portal invite sent to a customer'
         : '⚠️ Portal invite could NOT be emailed — send this link',
       message: [
-        `${name || email} can now track this job.`,
+        `${name || email} can now track their job.`,
+        opts.requestedBy ? `Sent by ${opts.requestedBy}.` : '',
         result?.inviteNotice ? `Email notice: ${result.inviteNotice}` : '',
         result?.inviteLink ? `Link: ${result.inviteLink}` : '',
       ].filter(Boolean).join(' '),
@@ -17584,11 +17605,128 @@ async function invitePayerToPortal(payment: any): Promise<{
 
   console.log(
     `[PortalInvite] customer portal invited for ${email}`
+    + ` by ${opts.requestedBy || 'settlement'}`
     + ` (email ${result?.invitationSent ? 'sent' : 'NOT sent'}${result?.inviteNotice ? ': ' + result.inviteNotice : ''})`,
   );
 
   return { invited: true, inviteLink: result?.inviteLink, email };
 }
+
+/**
+ * A PORTAL FOR SOMEBODY WHO HAS JUST PAID US.
+ *
+ * Eric, 2026-12-01: *"so when we send a request for a new customer they will
+ * need to create a portal then pay or when they are filling out the payment
+ * details it creating an account at the same time?"* — and, on the
+ * recommendation, *"go"*. The plan is tasks/customer-portal-on-payment-plan.md.
+ *
+ * NEITHER OF THOSE TWO, AND THE SECOND IS NOT POSSIBLE. The card form is Stripe
+ * Checkout, hosted on Stripe's own domain, so there is no field of ours on that
+ * page to collect a password into — which is the same reason PCI scope stays
+ * off this codebase. And a password invented before anybody has paid is a step
+ * in front of the money: the quote link exists precisely because, as the
+ * token-pay route says, "the whole premise of a quote link is a customer who
+ * has never signed in". A $17,000 deposit came through it on a phone.
+ *
+ * So the portal is built AFTER the money, out of details we already hold —
+ * because to send a payment request at all we needed their email.
+ *
+ * WHY IT HANGS OFF THE SETTLEMENT and nothing else: this is already the one
+ * place a payment becomes real, raises the office alert and sends the receipt.
+ * A second trigger elsewhere would be a second definition of "they have paid".
+ *
+ * NEVER FORCED from here. An existing account is left alone and a second draw
+ * re-sends nothing — a "welcome, here is your new portal" to somebody who has
+ * had a login for a fortnight reads as a phishing attempt, and teaches them to
+ * distrust the next one.
+ */
+async function invitePayerToPortal(payment: any): Promise<{
+  invited: boolean;
+  reason?: string;
+  inviteLink?: string;
+  email?: string;
+}> {
+  const quote = payment?.quoteId
+    ? await kv.get(`quote:${payment.quoteId}`).catch(() => null) as any
+    : null;
+
+  return await inviteToCustomerPortal({
+    email: String(payment?.customerEmail || ''),
+    name: String(quote?.clientName || quote?.customerName || payment?.customerName || ''),
+    phone: String(quote?.clientPhone || payment?.customerPhone || ''),
+    force: false,
+    requestedBy: 'settlement',
+    context: { paymentId: payment?.id || null, quoteId: payment?.quoteId || null },
+  });
+}
+
+/**
+ * POST /customers/invite-portal — the office doing it by hand.
+ *
+ * Eric, 2026-12-01: *"next"*, on the staff invite button.
+ *
+ * THE CASES THE SETTLEMENT CANNOT REACH, which is the whole reason this exists:
+ *
+ *   a cash or cheque deposit   no Stripe event, so nothing settles and nothing
+ *                              fires
+ *   a swallowed invite         one from-address for every send in this system,
+ *                              and an unverified domain has killed sends before
+ *   the already-unclaimed      a work request sitting against an address with
+ *                              no login, and junk estimates whose customer left
+ *                              a phone and no email at all
+ *
+ * Administrators only. An invite is a credential sent to somebody else's
+ * address, and `isAdminRequest` reads the role from `app_metadata`, which a
+ * browser cannot write. `requireStaff` would not be enough: working for the
+ * company is not the same permission as issuing a login.
+ */
+app.post('/make-server-3eae23a6/customers/invite-portal', async (c) => {
+  try {
+    const token = String(c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '');
+    if (!token) return c.json({ success: false, error: 'Sign in first.' }, 401);
+    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !user?.email) return c.json({ success: false, error: 'Sign in first.' }, 401);
+    if (!(await isAdminRequest(c))) {
+      return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+    }
+
+    const body = await c.req.json().catch(() => ({}));
+    const email = String((body as any)?.email || '').trim().toLowerCase();
+    if (!email.includes('@')) {
+      /*
+       * Said plainly rather than refused quietly: the customers this button
+       * exists for include two whose junk estimate carries a phone and no
+       * email, and "nothing happened" would send the office looking for a bug.
+       */
+      return c.json({
+        success: false,
+        error: 'That customer has no email address on file. Add one first — a portal is reached by email.',
+      }, 400);
+    }
+
+    const outcome = await inviteToCustomerPortal({
+      email,
+      name: String((body as any)?.name || ''),
+      phone: String((body as any)?.phone || ''),
+      /* The office asking is the point. A bounced invite has to be re-sendable. */
+      force: true,
+      requestedBy: String(user.email).toLowerCase(),
+      context: {
+        paymentId: (body as any)?.paymentId || null,
+        quoteId: (body as any)?.quoteId || null,
+      },
+    });
+
+    if (!outcome.invited) {
+      return c.json({ success: false, error: outcome.reason || 'Could not invite that customer.' }, 409);
+    }
+    return c.json({ success: true, email: outcome.email, inviteLink: outcome.inviteLink || null });
+  } catch (error: any) {
+    console.log('[PortalInvite] manual invite failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not invite that customer.' }, 500);
+  }
+});
+
 
 app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
   try {
