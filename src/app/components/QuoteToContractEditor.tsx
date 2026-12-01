@@ -112,6 +112,7 @@ import { pricingRatesToPersist } from '../lib/quotePricingToPersist';
 import {
   customerPricingOf, preTaxTotalOf, allocate,
 } from '../../../supabase/functions/server/quoteCustomerPrice.ts';
+import { customerLabourOf } from '../../../supabase/functions/server/customerQuoteView.ts';
 
 interface MaterialItem {
   id: string;
@@ -1839,8 +1840,33 @@ export function QuoteToContractEditor({
    * PDF use. Computing it here a second way is how two screens come to
    * disagree about a price.
    */
+  /*
+   * THE LABOUR THE CUSTOMER SEES, not the bare subtotal.
+   *
+   * Eric, 2026-11-30: "the difference is the discount so place make the
+   * scheduler add that into the total."
+   *
+   * This passed `laborSubtotal` straight in, and `labourDiscountAmount`
+   * documents the opposite: the figure must be the one the CUSTOMER sees,
+   * markup included, so the percentage divides into the row printed above it.
+   * The PDF already did that; the schedule did not, so the same grant produced
+   * two different discounts.
+   *
+   * On Michael Saverse's quote with his 10% "Family" grant:
+   *
+   *     bare labour      15,140.00 x 10% = 1,514.00  -> draws billed 52,031.47
+   *     customer labour  22,762.91 x 10% = 2,276.29  -> agreed      51,269.18
+   *
+   * 22,762.91 is not derived here either. It is `agreedDiscount.labourShown`,
+   * stamped on his record at acceptance, so the schedule now apportions the
+   * same figure the signed document did.
+   *
+   * His schedule billed 762.29 — the markup on the discount — above the figure
+   * he had already paid $17,000 against. `customerLabourOf` is now the one
+   * answer, shared with the document.
+   */
   const discountAmount = labourDiscountAmount(
-    Number((currentQuote as any)?.laborSubtotal) || 0,
+    customerLabourOf(currentQuote),
     quoteDiscount?.percent || 0,
   );
   /* Never below zero, and never above the contract: a discount larger than

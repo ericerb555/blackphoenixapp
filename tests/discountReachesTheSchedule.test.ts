@@ -20,6 +20,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { labourDiscountAmount } from '../supabase/functions/server/discounts.ts';
+import { customerLabourOf } from '../supabase/functions/server/customerQuoteView.ts';
 import { contractTotalOf } from '../src/app/lib/quoteToSchedule.ts';
 
 const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8')
@@ -75,7 +76,18 @@ test('the arithmetic is the SHARED function, not a second copy', () => {
   // Two screens computing a price two ways is how they come to disagree.
   assert.match(editor, /import \{ labourDiscountAmount \}/);
   assert.match(editor, /const discountAmount = labourDiscountAmount\(/);
-  assert.match(editor, /Number\(\(currentQuote as any\)\?\.laborSubtotal\) \|\| 0,/, 'labour at the customer price');
+  /*
+   * And the BASE is the shared one too. This assertion used to read
+   * `Number((currentQuote as any)?.laborSubtotal) || 0` — the bare cost of
+   * the labour, not the figure printed on the customer's copy. The comment
+   * beside it already said "labour at the customer price"; the code did not
+   * do that, and the test froze the wrong half in place.
+   */
+  assert.match(editor, /customerLabourOf\(currentQuote\),/, 'labour at the customer price');
+  assert.ok(
+    !editor.includes('Number((currentQuote as any)?.laborSubtotal) || 0,'),
+    'the bare subtotal must not be the discount base',
+  );
   assert.match(editor, /quoteDiscount\?\.percent \|\| 0,/, 'and the resolved percentage');
 });
 
@@ -163,4 +175,57 @@ test('the invoices page opens it AFTER the list has loaded', () => {
   // A miss is SAID, not swallowed. "Nothing happened" is the one response
   // that leaves somebody clicking the link again.
   assert.match(page, /That invoice could not be found\./);
+});
+
+
+/* ── Michael Saverse, 2026-11-30, and why the base had to change ─────────── */
+
+test('THE DRAWS FOOT TO THE TOTAL HE ACCEPTED, not 762.29 above it', () => {
+  /*
+   * Eric: "the difference is the discount so place make the scheduler add
+   * that into the total."
+   *
+   * The difference he means is 53,545.47 - 51,269.18 = 2,276.29, his 10%
+   * "Family" grant. His record carries it, stamped at acceptance:
+   *
+   *     agreedDiscount: { percent: 10, amount: 2276.29, labourShown: 22762.91 }
+   *     agreedTotal:    51,269.18
+   *
+   * The schedule was taking 10% of the BARE labour, 1,514.00, so his four
+   * draws came to 52,031.47 — 762.29 more than the figure he had already
+   * paid a $17,000 deposit against. The markup on the discount, billed back.
+   */
+  const michael = {
+    materialsSubtotal: 20474,
+    laborSubtotal: 15140,
+    laborBurdenAmount: 15140,
+    additionalCostsSubtotal: 0,
+    overheadPercent: 0.01,
+    contingencyPercent: 0.01,
+    preTaxTotal: 53545.47,
+    totalCost: 53545.47,
+    materials: [{ name: 'Materials', quantity: 1, unitCost: 20474, included: true }],
+    labor: [{ role: 'Crew', hours: 1, hourlyRate: 15140, included: true }],
+  };
+
+  const discount = labourDiscountAmount(customerLabourOf(michael), 10);
+  assert.equal(discount, 2276.29, 'the grant, as acceptance stamped it');
+
+  const base = Math.max(0, Math.round((contractTotalOf(michael) - discount) * 100) / 100);
+  assert.equal(base, 51269.18, 'which is his agreedTotal to the penny');
+
+  /* And the old base, kept as arithmetic so the regression is recognisable. */
+  const wasBilling = Math.round((contractTotalOf(michael) - labourDiscountAmount(15140, 10)) * 100) / 100;
+  assert.equal(wasBilling, 52031.47);
+  assert.equal(Math.round((wasBilling - base) * 100) / 100, 762.29);
+});
+
+test('a quote with no discount is untouched by any of this', () => {
+  /*
+   * The common case. `customerLabourOf` is a read, not a write, and at zero
+   * percent it cannot move a figure however it answers.
+   */
+  const quote = { totalCost: 13643.09, laborSubtotal: 8000, preTaxTotal: 13643.09 };
+  assert.equal(labourDiscountAmount(customerLabourOf(quote), 0), 0);
+  assert.equal(contractTotalOf(quote), 13643.09);
 });

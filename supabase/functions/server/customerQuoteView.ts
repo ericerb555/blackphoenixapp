@@ -707,3 +707,54 @@ export function customerQuoteSummary(quote: any) {
     approvalUrl: String(quote?.approvalUrl || ''),
   };
 }
+
+/**
+ * The labour figure the customer was actually SHOWN — the base a discount
+ * comes off.
+ *
+ * WHY IT LIVES HERE AND DELEGATES
+ *
+ * `labourDiscountAmount` in `discounts.ts` states its contract: "the labour
+ * figure passed in is the one the CUSTOMER SEES, markup included, so the
+ * percentage divides into the row printed above the discount." Three places
+ * answered that question and they did not agree:
+ *
+ *   acceptance   `customerQuoteView(quote).laborSubtotal`  22,762.91  ← right
+ *   the PDF      `share * atCustomerPrice(laborSubtotal)`  15,442.80
+ *   the editor   `laborSubtotal`, bare                     15,140.00
+ *
+ * Measured on Michael Saverse's quote, 2026-11-30, with his 10% "Family"
+ * grant. The acceptance stamp is the one that counts — it is the figure printed
+ * on the document he read and the basis of the `agreedTotal` he then paid
+ * $17,000 against:
+ *
+ *     agreedDiscount: { percent: 10, amount: 2276.29, labourShown: 22762.91 }
+ *     agreedTotal:    51,269.18
+ *
+ * The other two produced smaller discounts, so his payment schedule billed
+ * 52,031.47 — 762.29 above what he had agreed. Eric: "the difference is the
+ * discount so place make the scheduler add that into the total."
+ *
+ * `atCustomerPrice` was the wrong tool for it: it scales by the markup FACTOR
+ * (1.02 here, overhead plus contingency), while the customer's labour row
+ * carries labour's apportioned share of the whole total — burden and margin
+ * spread across the lines, which is 1.5035 on this quote. The difference
+ * between those two is not small and is not a rounding question.
+ *
+ * It belongs in this file because this file already computes it, and because
+ * `quoteCustomerPrice.ts` cannot ask: that module is imported BY this one, so
+ * putting it there would close a cycle.
+ */
+export function customerLabourOf(quote: any): number {
+  if (!quote) return 0;
+  try {
+    return num(customerQuoteView(quote)?.laborSubtotal);
+  } catch {
+    /*
+     * The view can refuse a malformed quote. A discount base of zero means no
+     * discount, which is the safe direction: it bills the customer the full
+     * figure rather than inventing a reduction nobody approved.
+     */
+    return 0;
+  }
+}

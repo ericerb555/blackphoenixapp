@@ -30,8 +30,9 @@ import { markupRatesOf, markupOn, hasMarkup, describeRates } from './quoteMarkup
 import { labourDiscountAmount } from '../../../supabase/functions/server/discounts.ts';
 import { planHoursDeduction } from './planHoursOnQuote.ts';
 import {
-  customerPricingOf, preTaxTotalOf, atCustomerPrice, allocate, includedShareOf,
+  customerPricingOf, preTaxTotalOf, allocate, includedShareOf,
 } from '../../../supabase/functions/server/quoteCustomerPrice.ts';
+import { customerLabourOf } from '../../../supabase/functions/server/customerQuoteView.ts';
 import type { QuotePdfData, QuotePdfPhase, QuotePdfLineGroup } from './services/quotePdfLayout.ts';
 
 /**
@@ -766,10 +767,19 @@ export function quoteToPdfDocument(quote: any, options: QuotePdfOptions = {}): Q
    */
   const discountPercent = Number(discount?.percent) || 0;
   const discountAmount = discountPercent > 0
-    ? labourDiscountAmount(
-        share * atCustomerPrice(Number(quote?.laborSubtotal) || 0, pricing),
-        discountPercent,
-      )
+    /*
+     * `customerLabourOf` reads `customerQuoteView(quote).laborSubtotal` —
+     * labour's share of the printed total, which is exactly the figure the
+     * labour rows above are allocated to a few lines up. So the percentage
+     * divides into the row the customer is looking at.
+     *
+     * It replaces `share * atCustomerPrice(laborSubtotal, pricing)`, which
+     * scaled by the markup FACTOR instead. On Michael's quote that factor is
+     * 1.02 and the spread is 1.5035, so the old expression gave 15,442.80
+     * where acceptance had stamped 22,762.91 — three screens, three
+     * discounts. One function, one answer.
+     */
+    ? labourDiscountAmount(customerLabourOf(quote), discountPercent)
     : 0;
   const showDiscountRow = forCustomer ? sectionsOf(quote).discount : true;
   const discountRow = discountAmount > 0
