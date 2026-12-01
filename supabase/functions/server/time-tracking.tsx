@@ -941,6 +941,197 @@ timeTrackingRouter.patch("/entries/:id/allocations", async (c) => {
  * timesheet reaching payroll, because that is the moment the hours become an
  * invoice and a wage.
  */
+/**
+ * A DAY THAT HAS ALREADY HAPPENED.
+ *
+ * Eric, 2026-12-01: *"can i add day from the past and approve them"* — then
+ * *"go"*.
+ *
+ * WHAT WAS MISSING
+ *
+ * A time entry could only be born from a live punch-in. So when a crew worked
+ * Saturday and nobody clocked on, there was no entry to correct, submit or
+ * approve — `submit`, `finish-time`, `allocations` and `approve` all operate
+ * on an entry that already exists. The hours simply did not exist, and the
+ * payroll report is built from approved entries.
+ *
+ * SO THIS CREATES ONE, AND NOTHING ELSE CHANGES. It writes the same shape
+ * `punch-out` leaves behind — `status: "completed"`, punchIn and punchOut as
+ * ISO stamps, `totalHours` to two places, breakMinutes deducted — so the
+ * entry flows through submit, approve and the payroll report unchanged. A
+ * hand-entered day that needed its own path through payroll would be a second
+ * definition of an hour worked.
+ *
+ * MARKED AS HAND-ENTERED, AND THAT IS NOT NEGOTIABLE. `enteredManually`,
+ * `enteredBy` and `enteredAt` ride on the record forever. Hours nobody clocked
+ * are the ones that get questioned six months later, and the record should
+ * answer "who put this in" without anybody having to remember. The same reason
+ * `autoClosed` is stamped a few hundred lines up.
+ *
+ * NOT APPROVED BY BEING CREATED. It lands `submittedToPayroll` so it is sitting
+ * in the queue, and approval is still a separate act through the existing
+ * route. Eric may do both himself — that is fine and expected — and the
+ * record then shows the same person entered and approved it, which is exactly
+ * what somebody auditing would want to see rather than one flag hiding both.
+ *
+ * WHAT IT REFUSES
+ *
+ *   a future date        this is for recording what happened, not booking
+ *   an unknown employee  no timesheet, no hours
+ *   finish before start  including the midnight case, which is a real shift
+ *                        pattern and needs the date to say so rather than a
+ *                        negative duration
+ *   an overlap           the one that costs money: a day already clocked, or
+ *                        already hand-entered, must not be paid twice
+ *   over sixteen hours   the same ceiling `shiftLimits` uses for a live shift
+ */
+timeTrackingRouter.post("/entries/manual", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const employeeId = String((body as any)?.employeeId || "").trim();
+    const date = String((body as any)?.date || "").trim();
+    const start = String((body as any)?.start || "").trim();
+    const finish = String((body as any)?.finish || "").trim();
+    const breakMinutes = Math.max(0, Math.min(600, Number((body as any)?.breakMinutes) || 0));
+    const note = String((body as any)?.note || "").slice(0, 500);
+    const workRequestId = String((body as any)?.workRequestId || "").trim();
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return c.json({ success: false, error: "A date is required, as YYYY-MM-DD." }, 400);
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(finish)) {
+      return c.json({ success: false, error: "A start and a finish time are required, as HH:MM." }, 400);
+    }
+
+    const employee = await kv.get(`time_employee:${employeeId}`);
+    if (!employee) {
+      return c.json({ success: false, error: "That person has no timesheet. Add them to the roster first." }, 404);
+    }
+
+    /*
+     * Local wall-clock on the date given, which is what somebody reading a
+     * paper timesheet means. `new Date("2026-11-29T08:00")` with no zone is
+     * read as local, the same way every other screen in this app renders a
+     * shift back.
+     */
+    const punchIn = new Date(`${date}T${start}:00`);
+    let punchOut = new Date(`${date}T${finish}:00`);
+    if (Number.isNaN(punchIn.getTime()) || Number.isNaN(punchOut.getTime())) {
+      return c.json({ success: false, error: "That date and time did not read as a real time." }, 400);
+    }
+
+    /*
+     * A finish before the start is an overnight shift, not a mistake: 22:00 to
+     * 06:00 is a real pattern. Rolled to the next day rather than refused,
+     * because refusing it would make the office enter it as two half-shifts
+     * and the hours would be right for the wrong days.
+     */
+    let crossedMidnight = false;
+    if (punchOut.getTime() <= punchIn.getTime()) {
+      punchOut = new Date(punchOut.getTime() + 24 * 60 * 60 * 1000);
+      crossedMidnight = true;
+    }
+
+    /* Future work is a booking, which is what the crew route is for. */
+    if (punchIn.getTime() > Date.now()) {
+      return c.json({
+        success: false,
+        error: "That day has not happened yet. Book a crew for it instead of entering hours.",
+      }, 400);
+    }
+
+    const grossHours = (punchOut.getTime() - punchIn.getTime()) / 3_600_000;
+    const totalHours = Math.round((grossHours - breakMinutes / 60) * 100) / 100;
+    if (totalHours <= 0) {
+      return c.json({ success: false, error: "The break is longer than the shift." }, 400);
+    }
+    if (grossHours > AUTO_CLOSE_AFTER_HOURS) {
+      return c.json({
+        success: false,
+        error: `That is ${Math.round(grossHours)} hours. A shift over ${AUTO_CLOSE_AFTER_HOURS} has to be entered as separate days.`,
+      }, 400);
+    }
+
+    /*
+     * THE OVERLAP CHECK, which is the one that costs money.
+     *
+     * A day already clocked, or already hand-entered, must not be paid twice.
+     * Both days are read because an overnight shift lands its hours either
+     * side of midnight.
+     */
+    const dateKey = `${punchIn.getFullYear()}-${String(punchIn.getMonth() + 1).padStart(2, "0")}-${String(punchIn.getDate()).padStart(2, "0")}`;
+    const nextDay = new Date(punchIn.getTime() + 24 * 60 * 60 * 1000);
+    const nextKey = `${nextDay.getFullYear()}-${String(nextDay.getMonth() + 1).padStart(2, "0")}-${String(nextDay.getDate()).padStart(2, "0")}`;
+
+    const neighbours = [
+      ...(await kv.getByPrefix(`time_entry_history:${employeeId}:${dateKey}`).catch(() => [])),
+      ...(await kv.getByPrefix(`time_entry_history:${employeeId}:${nextKey}`).catch(() => [])),
+    ].filter(Boolean) as any[];
+
+    for (const other of neighbours) {
+      const otherIn = Date.parse(String(other?.punchIn || ""));
+      const otherOut = Date.parse(String(other?.punchOut || other?.punchIn || ""));
+      if (!Number.isFinite(otherIn) || !Number.isFinite(otherOut)) continue;
+      const overlaps = punchIn.getTime() < otherOut && otherIn < punchOut.getTime();
+      if (overlaps) {
+        return c.json({
+          success: false,
+          error: "Those hours overlap a shift already on this timesheet. Edit that one instead of adding another.",
+          clashesWith: other.id,
+        }, 409);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const actor = String(c.get("actor")?.email || "").toLowerCase();
+    const entry = {
+      id: `ENTRY-${employeeId}-${punchIn.getTime()}`,
+      employeeId,
+      employeeName: employee.name,
+      punchIn: punchIn.toISOString(),
+      punchOut: punchOut.toISOString(),
+      totalHours,
+      breakMinutes,
+      status: "completed",
+      /* Not flagged for review: nothing about it is a placeholder. The office
+         typed both ends deliberately, which is the opposite of an auto-close. */
+      needsReview: false,
+      autoClosed: false,
+      /* The part that must never be lost. */
+      enteredManually: true,
+      enteredBy: actor,
+      enteredAt: now,
+      crossedMidnight,
+      workRequestId: workRequestId || null,
+      allocations: workRequestId
+        ? [{ workRequestId, hours: totalHours, note: "Entered by hand with the shift." }]
+        : [],
+      notes: [note, `Entered by hand by ${actor || "an administrator"}.`].filter(Boolean).join(" — "),
+      /* Straight into the payroll queue; approving it is still its own act. */
+      submittedToPayroll: true,
+      submittedAt: now,
+      payrollStatus: "submitted",
+      approved: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await kv.set(`time_entry_history:${employeeId}:${dateKey}:${entry.id}`, entry);
+    console.log(
+      `[time] ${actor} entered ${totalHours}h by hand for ${employee.name || employeeId} on ${dateKey}`
+      + `${workRequestId ? ` against ${workRequestId}` : ""}`,
+    );
+
+    return c.json({ success: true, entry }, 201);
+  } catch (error: any) {
+    console.log("[time] manual entry failed:", error?.message || error);
+    return c.json({ success: false, error: error?.message || "Could not add that day." }, 500);
+  }
+});
+
 timeTrackingRouter.post("/entries/:id/submit", async (c) => {
   try {
     const entryId = c.req.param("id");

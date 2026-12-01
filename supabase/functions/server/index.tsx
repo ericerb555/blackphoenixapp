@@ -18807,6 +18807,26 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
     }));
 
     /*
+     * A DAY THAT HAS ALREADY HAPPENED IS RECORDED, NOT SCHEDULED.
+     *
+     * Eric, 2026-12-01: *"can i add day from the past and approve them"*. Yes,
+     * and the availability check has to stand aside for it: it reads TODAY's
+     * roster and time-off records, so judging last Saturday against them can
+     * refuse a booking for a reason that did not exist then — a holiday
+     * entered since, or a later job on the same person. Checking the wrong day
+     * is worse than not checking.
+     *
+     * Local date parts rather than `toISOString().slice(0, 10)`: that is UTC,
+     * and in New Hampshire it calls the evening "tomorrow" for five hours
+     * every day, which would treat this morning as the past.
+     */
+    const todayLocal = (() => {
+      const n = new Date();
+      return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+    })();
+    const recordingThePast = date < todayLocal;
+
+    /*
      * Everybody is checked BEFORE anybody is booked, so a refusal leaves no
      * half-made crew behind. The same rule MasterScheduling displays and
      * `blocksDay` enforces: a call-out counts immediately, approved time off
@@ -18818,6 +18838,14 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
       if (!tech) {
         return c.json({ success: false, error: 'Somebody on that list is not on the roster.' }, 400);
       }
+      const who = String(tech.name || tech.email || employeeId);
+
+      /* Recording the past: who was there is a fact, not a decision. */
+      if (recordingThePast) {
+        going.push({ employeeId, name: who });
+        continue;
+      }
+
       const verdict = availabilityOn(
         {
           id: String(tech.id),
@@ -18831,7 +18859,6 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
         unavailable,
         bookings,
       );
-      const who = String(tech.name || tech.email || employeeId);
       if (!verdict.available) {
         return c.json({ success: false, error: `${who} cannot work that day — ${verdict.reason}.` }, 409);
       }
@@ -18864,6 +18891,8 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
         /* What makes three rows one booking. */
         crewBookingId,
         crewSize: going.length,
+        /* So the diary can tell a plan from a record of what happened. */
+        recordedAfterTheFact: recordingThePast,
         customerEmail: String(wr.client_email || wr.customerEmail || '').toLowerCase(),
         address: wr.site_address || wr.siteAddress || '',
         notes: note,
@@ -18881,19 +18910,26 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
      * The dashboard's "Active jobs" counts this status, so the figure finally
      * moves when the work does.
      */
-    const updated = {
-      ...wr,
-      status: 'in-progress',
-      crewAssignedAt: now,
-      crewBookingId,
-      updated_at: now,
-    };
+    /*
+     * `in-progress` means somebody is due on site. Recording a day that has
+     * gone does not make that true — the work may be finished, and claiming
+     * otherwise would put a job on the board as live when nobody is going back
+     * to it. So the status is left exactly as it was and the crew is simply on
+     * the record.
+     */
+    const updated = recordingThePast
+      ? { ...wr, crewAssignedAt: now, crewBookingId, updated_at: now }
+      : { ...wr, status: 'in-progress', crewAssignedAt: now, crewBookingId, updated_at: now };
     await persistWorkRequest(updated);
 
     try {
       notifyStaffInBackground('work_request', {
-        subject: `Crew booked — ${going.length} on site ${date}`,
-        heading: 'A job has a crew and a day',
+        subject: recordingThePast
+          ? `Crew recorded — ${going.length} were on site ${date}`
+          : `Crew booked — ${going.length} on site ${date}`,
+        heading: recordingThePast
+          ? 'A day that has already happened was written up'
+          : 'A job has a crew and a day',
         rows: [
           ['Customer', wr.client_name || wr.customerName || updated.customerEmail || '—'],
           ['When', `${date} at ${time}`],
