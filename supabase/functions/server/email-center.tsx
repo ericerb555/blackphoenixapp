@@ -221,7 +221,15 @@ emailCenterRouter.get('/log', async (c) => {
  * the note in `emailDomainStatus.ts`. A check that cries wolf on a blip is
  * one people learn to ignore, which is how a four-day outage happens twice.
  */
-const DOMAIN_STATUS_KEY = 'email_domain_status:cache';
+/**
+ * Exported so other screens can READ the verdict without re-checking it.
+ *
+ * `GET /attention` on the unified dashboard does exactly that. Re-reading the
+ * environment to answer the same question is the trap the note in the route
+ * below describes: a check that resolves a different sender from the one
+ * `sendCompanyEmail` actually uses is a check that lies, and worse than none.
+ */
+export const DOMAIN_STATUS_KEY = 'email_domain_status:cache';
 const DOMAIN_STATUS_TTL_MS = 60_000;
 
 emailCenterRouter.get('/domain-status', async (c) => {

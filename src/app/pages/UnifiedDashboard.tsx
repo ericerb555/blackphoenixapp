@@ -27,7 +27,8 @@ import { toast } from 'sonner';
 import { LineChart, Line, AreaChart, Area, ResponsiveContainer, XAxis, YAxis, Tooltip } from 'recharts';
 
 import AdminAlertsPanel from '../components/AdminAlertsPanel';
-import UnconfirmedPaymentsBanner from '../components/payments/UnconfirmedPaymentsBanner';
+import UnconfirmedPaymentsBanner from '../components/payments/UnconfirmedPaymentsBanner';
+import NeedsYouPanel from '../components/owner/NeedsYouPanel';
 import DealPublisher from '../components/DealPublisher';
 import MaintenancePlanCreator from '../components/MaintenancePlanCreator';
 import TechRosterManager from '../components/TechRosterManager';
@@ -1689,6 +1690,7 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
             Above every tab rather than inside one, and silent whenever there is
             nothing unresolved, which is the common case.
           */}
+          {!searchQuery && <NeedsYouPanel onNavigate={(route) => { window.location.href = `/${route}`; }} />}
           {!searchQuery && <UnconfirmedPaymentsBanner />}
 
           {/* Quote to Contract - Featured Button (Operations Tab Only) */}

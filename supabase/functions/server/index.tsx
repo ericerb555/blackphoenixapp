@@ -118,6 +118,8 @@ import {
   revocationPatch, messageFor, CUTOFF_FIELD, type RevocationReason,
 } from "./tokenRevocation.ts";
 import { priceLockOf, pricePatchConflicts } from "./quotePriceLock.ts";
+import { attentionItems, hasUrgent } from "./attentionItems.ts";
+import { DOMAIN_STATUS_KEY } from "./email-center.tsx";
 import { paymentProgress, paymentHasLanded } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
@@ -16946,6 +16948,74 @@ async function sendPaymentReceipt(payment: any): Promise<{ sent: boolean; error?
     return { sent: false, error };
   }
 }
+
+/**
+ * GET /attention — what needs the owner, right now.
+ *
+ * Eric, 2026-11-30: "how dont we have some kind of blinking light or update on
+ * the unitfied dashboard to show admin and owner actions are needed?"
+ *
+ * There was a badge once, and it was a literal typed into a component —
+ * removed the same day as the demo alerts that rendered identically to real
+ * ones. So every item here is a filter over records this server already holds,
+ * the rules live in `attentionItems.ts` with tests on them, and a quiet day
+ * returns an empty list that the dashboard draws as nothing at all.
+ *
+ * EACH SOURCE FAILS ON ITS OWN. A prefix scan that hits the statement timeout
+ * degrades that one check to "nothing found" rather than failing the whole
+ * answer — the shape `command-center/summary` already uses, for the reason it
+ * gives: an owner who gets no light because the invoice scan was slow is worse
+ * off than one who gets four checks out of five.
+ *
+ * THE MAIL VERDICT IS READ FROM ITS CACHE, never re-derived. `/email-center/
+ * domain-status` owns that question and writes its answer with a TTL, and its
+ * own note explains why asking again here would be wrong: resolving the
+ * from-address a second time can report on a different domain than
+ * `sendCompanyEmail` actually sends from, which is a check that lies. No cache
+ * means we pass null, and `attentionItems` raises nothing — a question we
+ * could not ask is not bad news.
+ */
+app.get('/make-server-3eae23a6/attention', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const safe = async <T,>(load: () => Promise<T>, fallback: T): Promise<T> => {
+      try { return await load(); } catch { return fallback; }
+    };
+
+    const [payments, quotes, invoices, workRequests, mailCache] = await Promise.all([
+      safe(() => kv.getByPrefix('payment:') as Promise<any[]>, []),
+      safe(() => kv.getByPrefix('quote:') as Promise<any[]>, []),
+      safe(() => kv.getByPrefix('invoice:') as Promise<any[]>, []),
+      /* It builds its own client — see workRequests.ts. */
+      safe(() => readWorkRequests() as Promise<any[]>, []),
+      safe(() => kv.get(DOMAIN_STATUS_KEY) as Promise<any>, null),
+    ]);
+
+    const items = attentionItems({
+      payments: payments || [],
+      quotes: quotes || [],
+      invoices: invoices || [],
+      workRequests: workRequests || [],
+      mail: (mailCache as any)?.verdict ?? null,
+      now: new Date(),
+    });
+
+    return c.json({
+      success: true,
+      items,
+      count: items.length,
+      /* Whether it should actually flash is decided here, so two screens
+         cannot disagree about what counts as urgent. */
+      urgent: hasUrgent(items),
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Unable to read what needs attention.' }, 500);
+  }
+});
 
 /**
  * GET /payments/unconfirmed — checkouts that were started and never resolved.

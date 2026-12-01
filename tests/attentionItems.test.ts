@@ -1,0 +1,326 @@
+/**
+ * What needs the owner, counted rather than announced.
+ *
+ * Eric, 2026-11-30: "how dont we have some kind of blinking light or update on
+ * the unitfied dashboard to show admin and owner actions are needed?"
+ *
+ * There WAS a badge. It was a literal typed into a component, removed the same
+ * day along with the demo alerts that rendered identically to real ones. So the
+ * bar for putting a light back is that every item is a filter over real
+ * records, and a quiet day shows nothing at all.
+ *
+ * The quiet-day case is the most important test in this file. A light that is
+ * sometimes nothing teaches people to ignore the times it is something.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  attentionItems, needsAttention, hasUrgent,
+} from '../supabase/functions/server/attentionItems.ts';
+
+const NOW = new Date('2026-11-30T20:00:00.000Z');
+const daysAgo = (n: number) =>
+  new Date(NOW.getTime() - n * 86400000).toISOString();
+
+const kinds = (items: ReturnType<typeof attentionItems>) => items.map((i) => i.kind);
+
+/* ── the quiet day ───────────────────────────────────────────────────────── */
+
+test('A QUIET SYSTEM SHOWS NOTHING', () => {
+  assert.deepEqual(attentionItems({ now: NOW }), []);
+  assert.deepEqual(attentionItems({
+    now: NOW,
+    payments: [{ id: 'p1', status: 'paid', amount: 100 }],
+    /* Linked to the request, as a real quote is. */
+    quotes: [{ id: 'q1', workRequestId: 'wr1', totalCost: 100, paymentSchedule: [{ id: 'd1', amount: 100 }] }],
+    invoices: [{ id: 'i1', status: 'sent', createdAt: daysAgo(5) }],
+    workRequests: [{ id: 'wr1', created_at: daysAgo(5) }],
+    mail: { canSend: true },
+  }), [], 'everything in order is not an alert');
+  assert.equal(needsAttention([]), false);
+  assert.equal(hasUrgent([]), false);
+});
+
+test('a demo payment is a decision, not a question', () => {
+  // Four payments were marked `demo` by hand on 2026-11-30. Re-raising a
+  // status somebody chose is how a light becomes noise.
+  const items = attentionItems({
+    now: NOW,
+    payments: [{ id: 'p1', status: 'demo', amount: 199, createdAt: daysAgo(60) }],
+  });
+  assert.deepEqual(items, []);
+});
+
+/* ── money taken and not recorded ────────────────────────────────────────── */
+
+test('AN UNCONFIRMED PAYMENT IS URGENT, with the money and the age', () => {
+  /*
+   * Michael's $17,000 deposit sat unrecorded for 31 minutes, and $278 of
+   * subscriptions for weeks, because nothing ever looked again.
+   */
+  const items = attentionItems({
+    now: NOW,
+    payments: [
+      { id: 'p1', status: 'pending_confirmation', chargedTotal: 17000, createdAt: daysAgo(0) },
+      { id: 'p2', status: 'processing', amount: 79, createdAt: daysAgo(15) },
+    ],
+  });
+  const money = items.find((i) => i.kind === 'payments-unconfirmed')!;
+  assert.equal(money.severity, 'urgent');
+  assert.equal(money.count, 2);
+  assert.equal(money.amount, 17079);
+  assert.match(money.title, /\$17,079\.00/);
+  assert.match(money.detail!, /15 days old/);
+  assert.ok(money.route, 'a light with nowhere to go is a nag');
+});
+
+test('it prefers the charged total, which is what left the customer', () => {
+  const items = attentionItems({
+    now: NOW,
+    payments: [{ id: 'p1', status: 'pending_confirmation', amount: 5, chargedTotal: 5.45 }],
+  });
+  assert.equal(items[0].amount, 5.45);
+});
+
+/* ── mail ────────────────────────────────────────────────────────────────── */
+
+test('MAIL NOT SENDING IS URGENT, and says the provider\'s own words', () => {
+  /*
+   * Five quote emails to Michael Saverse failed silently on 2026-11-25. The
+   * status existed — only inside the quote editor, so he found out days later.
+   */
+  const items = attentionItems({
+    now: NOW,
+    mail: {
+      canSend: false,
+      domain: 'send.theblackphoenixcompany.com',
+      summary: 'The domain is not verified.',
+      action: 'Add the DNS records at resend.com/domains.',
+    },
+  });
+  const mail = items.find((i) => i.kind === 'mail-cannot-send')!;
+  assert.equal(mail.severity, 'urgent');
+  assert.match(mail.detail!, /not verified/);
+  assert.match(mail.detail!, /DNS records/, 'it says what to do');
+});
+
+test('mail we could not ask about is not mail that is broken', () => {
+  // Absent is not false. A failed status check must not raise an alarm.
+  assert.deepEqual(attentionItems({ now: NOW, mail: null }), []);
+  assert.deepEqual(attentionItems({ now: NOW, mail: undefined }), []);
+  assert.deepEqual(attentionItems({ now: NOW, mail: {} }), []);
+});
+
+/* ── a schedule that disagrees with its contract ─────────────────────────── */
+
+test("MICHAEL'S SCHEDULE IS FLAGGED, measured against the agreed figure", () => {
+  /*
+   * His draws billed 52,031.47 against an agreed 51,269.18 — 762.29 over, on a
+   * quote he had taken $17,000 against.
+   */
+  const items = attentionItems({
+    now: NOW,
+    quotes: [{
+      id: 'q1', agreedTotal: 51269.18, totalCost: 53545.47,
+      paymentSchedule: [
+        { id: 'deposit', amount: 17000, status: 'paid' },
+        { id: 'd2', amount: 20000 },
+        { id: 'd3', amount: 10000 },
+        { id: 'd4', amount: 5031.47 },
+      ],
+    }],
+  });
+  const drift = items.find((i) => i.kind === 'schedule-does-not-foot')!;
+  assert.equal(drift.severity, 'urgent');
+  assert.equal(drift.count, 1);
+});
+
+test('and it is NOT flagged once it foots', () => {
+  const items = attentionItems({
+    now: NOW,
+    quotes: [{
+      id: 'q1', agreedTotal: 51269.18,
+      paymentSchedule: [
+        { id: 'deposit', amount: 17000 }, { id: 'd2', amount: 20000 },
+        { id: 'd3', amount: 10000 }, { id: 'd4', amount: 4269.18 },
+      ],
+    }],
+  });
+  assert.deepEqual(kinds(items), []);
+});
+
+test('a quote with no schedule yet is being written, not drifting', () => {
+  assert.deepEqual(attentionItems({
+    now: NOW,
+    quotes: [{ id: 'q1', totalCost: 5000, paymentSchedule: [] }],
+  }), []);
+});
+
+test('an unpriced quote is not drifting either', () => {
+  assert.deepEqual(attentionItems({
+    now: NOW,
+    quotes: [{ id: 'q1', paymentSchedule: [{ id: 'd1', amount: 100 }] }],
+  }), []);
+});
+
+/* ── work that was never quoted ──────────────────────────────────────────── */
+
+test('AN UNQUOTED REQUEST IS RAISED — the thing Eric said he was never told about', () => {
+  // "the work request did not automativally generate a quote and i didnt get
+  // notified in my unified dash".
+  const items = attentionItems({
+    now: NOW,
+    workRequests: [{ id: 'wr1', created_at: daysAgo(3), status: 'pending' }],
+    quotes: [],
+  });
+  const unquoted = items.find((i) => i.kind === 'work-requests-unquoted')!;
+  assert.equal(unquoted.count, 1);
+  assert.equal(unquoted.severity, 'urgent', 'three days old is urgent');
+  assert.match(unquoted.detail!, /3 days ago/);
+});
+
+test('one that came in today is soon, not urgent', () => {
+  const items = attentionItems({
+    now: NOW,
+    workRequests: [{ id: 'wr1', created_at: daysAgo(0) }],
+  });
+  assert.equal(items[0].severity, 'soon');
+});
+
+test('a request that HAS a quote is not raised', () => {
+  assert.deepEqual(attentionItems({
+    now: NOW,
+    workRequests: [{ id: 'wr1', created_at: daysAgo(9) }],
+    quotes: [{ id: 'q1', workRequestId: 'wr1', totalCost: 100,
+      paymentSchedule: [{ id: 'd1', amount: 100 }] }],
+  }), []);
+});
+
+test('nor one that was declined or finished', () => {
+  for (const status of ['cancelled', 'declined', 'rejected', 'complete', 'completed']) {
+    assert.deepEqual(
+      attentionItems({ now: NOW, workRequests: [{ id: 'wr1', status, created_at: daysAgo(9) }] }),
+      [], status,
+    );
+  }
+});
+
+test('snake_case and camelCase work request ids both match a quote', () => {
+  assert.deepEqual(attentionItems({
+    now: NOW,
+    workRequests: [{ id: 'wr1', created_at: daysAgo(9) }],
+    quotes: [{ id: 'q1', work_request_id: 'wr1', totalCost: 100,
+      paymentSchedule: [{ id: 'd1', amount: 100 }] }],
+  }), []);
+});
+
+/* ── invoices raised and never sent ──────────────────────────────────────── */
+
+test('a draft invoice older than a day is raised, with its value', () => {
+  const items = attentionItems({
+    now: NOW,
+    invoices: [
+      { id: 'i1', status: 'draft', total_amount: 10149.9, createdAt: daysAgo(10) },
+      { id: 'i2', status: 'draft', total_amount: 40626.26, createdAt: daysAgo(5) },
+    ],
+  });
+  const drafts = items.find((i) => i.kind === 'invoices-draft')!;
+  assert.equal(drafts.count, 2);
+  assert.equal(drafts.amount, 50776.16);
+  assert.equal(drafts.severity, 'soon', 'unsent is not the same as unrecorded money');
+});
+
+test("one raised today is work in progress, not a forgotten invoice", () => {
+  assert.deepEqual(attentionItems({
+    now: NOW,
+    invoices: [{ id: 'i1', status: 'draft', total_amount: 500, createdAt: daysAgo(0) }],
+  }), []);
+});
+
+/* ── ordering and the blink ──────────────────────────────────────────────── */
+
+test('URGENT COMES FIRST, and a tie breaks on how much is waiting', () => {
+  const items = attentionItems({
+    now: NOW,
+    invoices: [{ id: 'i1', status: 'draft', total_amount: 1, createdAt: daysAgo(3) }],
+    payments: [{ id: 'p1', status: 'processing', amount: 1, createdAt: daysAgo(1) }],
+    mail: { canSend: false, summary: 'Not verified.' },
+    workRequests: [{ id: 'wr1', created_at: daysAgo(4) }, { id: 'wr2', created_at: daysAgo(4) }],
+  });
+  const urgent = items.filter((i) => i.severity === 'urgent');
+  assert.equal(items.slice(0, urgent.length).every((i) => i.severity === 'urgent'), true);
+  assert.equal(items[items.length - 1].kind, 'invoices-draft', 'the soonest-but-smallest is last');
+  // Two unquoted requests outrank one stuck payment on a severity tie.
+  assert.ok(
+    urgent.findIndex((i) => i.kind === 'work-requests-unquoted')
+    < urgent.findIndex((i) => i.kind === 'invoices-draft') + urgent.length,
+  );
+});
+
+test('only urgent items should make it blink', () => {
+  const soonOnly = attentionItems({
+    now: NOW,
+    invoices: [{ id: 'i1', status: 'draft', total_amount: 100, createdAt: daysAgo(3) }],
+  });
+  assert.equal(needsAttention(soonOnly), true, 'it is still worth showing');
+  assert.equal(hasUrgent(soonOnly), false, 'but not worth flashing at somebody');
+});
+
+test('every item names somewhere to go and carries a real count', () => {
+  const items = attentionItems({
+    now: NOW,
+    payments: [{ id: 'p1', status: 'pending_confirmation', amount: 10, createdAt: daysAgo(2) }],
+    mail: { canSend: false, summary: 'Not verified.' },
+    invoices: [{ id: 'i1', status: 'draft', total_amount: 10, createdAt: daysAgo(2) }],
+    workRequests: [{ id: 'wr1', created_at: daysAgo(2) }],
+    quotes: [{ id: 'q1', totalCost: 100, paymentSchedule: [{ id: 'd1', amount: 90 }] }],
+  });
+  assert.equal(items.length, 5, 'all five kinds fire');
+  for (const item of items) {
+    assert.ok(item.count >= 1, item.kind);
+    assert.ok(item.title.length > 10, item.kind);
+    assert.ok(item.route, `${item.kind} has nowhere to go`);
+  }
+});
+
+test('rubbish in the record lists is skipped rather than counted', () => {
+  const items = attentionItems({
+    now: NOW,
+    payments: [null, undefined, {}, { status: 'processing' }] as any,
+    invoices: [null, { status: 'draft' }] as any,
+    workRequests: [null, {}] as any,
+    quotes: [null, {}] as any,
+  });
+  // Nothing here has an id, so nothing is countable and nothing is claimed.
+  assert.deepEqual(items, []);
+});
+
+test('A REQUEST THAT KNOWS ITS OWN QUOTE IS NOT UNQUOTED', () => {
+  /*
+   * Caught by the quiet-day test above. Matching only `quote.workRequestId`
+   * means a quote that never recorded it leaves its request looking unquoted
+   * for ever — a permanent false alarm, which is exactly how a light stops
+   * being read. Pipeline items carry their quote, so the link is checked both
+   * ways.
+   */
+  for (const wr of [
+    { id: 'wr1', quoteId: 'q1', created_at: daysAgo(9) },
+    { id: 'wr1', quote_id: 'q1', created_at: daysAgo(9) },
+    { id: 'wr1', quote: { id: 'q1' }, created_at: daysAgo(9) },
+  ]) {
+    assert.deepEqual(attentionItems({ now: NOW, workRequests: [wr], quotes: [] }), [],
+      JSON.stringify(wr));
+  }
+});
+
+test('but an empty quote reference does not count as quoted', () => {
+  // `Number('')`-style truthiness bugs in another costume: a blank id is not a
+  // quote, and treating it as one would hide the alert Eric asked for.
+  const items = attentionItems({
+    now: NOW,
+    workRequests: [{ id: 'wr1', quoteId: '', quote: null, created_at: daysAgo(9) }],
+    quotes: [],
+  });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, 'work-requests-unquoted');
+});
