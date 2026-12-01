@@ -17449,6 +17449,147 @@ app.post('/make-server-3eae23a6/payments/reconcile-pending', async (c) => {
   }
 });
 
+/**
+ * A PORTAL FOR SOMEBODY WHO HAS JUST PAID US.
+ *
+ * Eric, 2026-12-01: *"so when we send a request for a new customer they will
+ * need to create a portal then pay or when they are filling out the payment
+ * details it creating an account at the same time?"* — and, on the
+ * recommendation, *"go"*. The plan is tasks/customer-portal-on-payment-plan.md.
+ *
+ * NEITHER OF THOSE TWO, AND THE SECOND IS NOT POSSIBLE. The card form is Stripe
+ * Checkout, hosted on Stripe's own domain, so there is no field of ours on that
+ * page to collect a password into — which is the same reason PCI scope stays
+ * off this codebase. And a password invented before anybody has paid is a step
+ * in front of the money: the quote link exists precisely because, as the
+ * token-pay route says, "the whole premise of a quote link is a customer who
+ * has never signed in". A $17,000 deposit came through it on a phone.
+ *
+ * So the portal is built AFTER the money, out of details we already hold —
+ * because to send a payment request at all we needed their email.
+ *
+ * WHY IT HANGS OFF THE SETTLEMENT and nothing else: this is already the one
+ * place a payment becomes real, raises the office alert and sends the receipt.
+ * A second trigger elsewhere would be a second definition of "they have paid".
+ *
+ * WHY AN EXISTING ACCOUNT IS LEFT ALONE. A "welcome, here is your new portal"
+ * to somebody who has had a login for a fortnight reads as a phishing attempt,
+ * and teaches them to distrust the next one. Checked with a recovery link,
+ * which the admin API answers from the user record without sending anything.
+ *
+ * BEST EFFORT, ALWAYS. An invite that fails must never fail the settlement —
+ * the money is in and the receipt has gone. Same rule as the receipt itself.
+ */
+async function invitePayerToPortal(payment: any): Promise<{
+  invited: boolean;
+  reason?: string;
+  inviteLink?: string;
+  email?: string;
+}> {
+  const email = String(payment?.customerEmail || '').trim().toLowerCase();
+  if (!email.includes('@')) {
+    /* Nothing to invite. The quote carried no address, which is its own
+       finding — see the no-contact flag in the plan. */
+    return { invited: false, reason: 'no email on the payment' };
+  }
+
+  /* Once only, whatever settles the payment and however many draws follow. */
+  const stampKey = `portal_invited:${email}`;
+  const already = await kv.get(stampKey).catch(() => null) as any;
+  if (already?.invitedAt) return { invited: false, reason: 'already invited', email };
+
+  /*
+   * Does a login already exist? `generateLink` with a recovery type answers
+   * from the user record and sends nothing, which is how `ensureAuthUser`
+   * recovers an id further up this file.
+   */
+  try {
+    const { data } = await supabase.auth.admin.generateLink({ type: 'recovery', email });
+    if (data?.user?.id) return { invited: false, reason: 'already has an account', email };
+  } catch (_) {
+    /* No user, or the lookup refused. Falling through to the invite is the
+       safe direction: `deliverPortalInvite` is idempotent about the account. */
+  }
+
+  const quote = payment?.quoteId
+    ? await kv.get(`quote:${payment.quoteId}`).catch(() => null) as any
+    : null;
+  const name = String(
+    quote?.clientName || quote?.customerName || payment?.customerName || '',
+  ).trim();
+  const phone = String(quote?.clientPhone || payment?.customerPhone || '').trim();
+
+  const result = await deliverPortalInvite({
+    name: name || email,
+    email,
+    phone,
+    portalType: 'customer',
+    /*
+     * No tier, no trial. This is the customer's own window on their job, not a
+     * subscription — `grantFullAccess` is what the vendor ladder uses and it
+     * would hand a paying homeowner an entitlement nobody sold them.
+     */
+    grantFullAccess: false,
+    trialMonths: 0,
+    sendEmail: true,
+    /* SMS is supported here and stays off until carrier approval lands. */
+    sendSms: false,
+    wantQr: false,
+  });
+
+  const now = new Date().toISOString();
+  await kv.set(stampKey, {
+    email,
+    invitedAt: now,
+    paymentId: payment?.id || null,
+    quoteId: payment?.quoteId || null,
+    emailSent: Boolean(result?.invitationSent),
+    notice: result?.inviteNotice || null,
+  });
+
+  /*
+   * THE OFFICE GETS THE LINK, because the email is the half that fails.
+   *
+   * Every send here shares one from-address and an unverified domain has taken
+   * out sends before, silently. So the link goes on the alert board as well:
+   * when the customer says they never got it, it can be texted or read down
+   * the phone instead of re-sent into the same hole.
+   *
+   * IT IS A CREDENTIAL, and that is a deliberate trade rather than an
+   * oversight. The link signs that customer in, so a staff member holding it
+   * can see what the customer sees — which is already what the office reads
+   * on these records anyway. Supabase action links are single-use and expire,
+   * and the alternative is an invite nobody can rescue.
+   */
+  try {
+    const alerts = (await kv.get('admin_alerts') as any[]) || [];
+    alerts.unshift({
+      id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      type: 'signup',
+      title: result?.invitationSent
+        ? '👤 Portal invite sent to a paying customer'
+        : '⚠️ Portal invite could NOT be emailed — send this link',
+      message: [
+        `${name || email} can now track this job.`,
+        result?.inviteNotice ? `Email notice: ${result.inviteNotice}` : '',
+        result?.inviteLink ? `Link: ${result.inviteLink}` : '',
+      ].filter(Boolean).join(' '),
+      timestamp: now,
+      status: 'unread',
+    });
+    await kv.set('admin_alerts', alerts.slice(0, 200));
+  } catch (err) {
+    console.log(`[PortalInvite] invited ${email} but could not raise the alert: ${err}`);
+  }
+
+  console.log(
+    `[PortalInvite] customer portal invited for ${email}`
+    + ` (email ${result?.invitationSent ? 'sent' : 'NOT sent'}${result?.inviteNotice ? ': ' + result.inviteNotice : ''})`,
+  );
+
+  return { invited: true, inviteLink: result?.inviteLink, email };
+}
+
 app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
   try {
     const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET') || '';
@@ -17488,7 +17629,30 @@ app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
     /* The receipt goes after everything is recorded, so the balance it
        quotes is the one the customer will see on their own link. */
     await sendPaymentReceipt(payment);
-    return c.json({ success: true, payment });
+
+    /*
+     * AND A PORTAL, IF THEY HAVE NOT GOT ONE.
+     *
+     * After the receipt deliberately: the receipt is what they are waiting
+     * for, and an invite that throws must not take it down with it. Wrapped
+     * for the same reason — the money is in by this point, and nothing here
+     * is allowed to turn a settled payment into a 500.
+     *
+     * The link comes back so the office can hand it over by text or read it
+     * down the phone. Every send in this system shares one from-address, and a
+     * link that exists only inside an email nobody received is the failure
+     * recorded in "A failed send left the deposit link on the clipboard and
+     * nowhere else".
+     */
+    let portalInvite: any = null;
+    try {
+      portalInvite = await invitePayerToPortal(payment);
+    } catch (err: any) {
+      console.log('[PortalInvite] invite failed after a settled payment:', err?.message || err);
+      portalInvite = { invited: false, reason: 'invite threw', error: String(err?.message || err).slice(0, 200) };
+    }
+
+    return c.json({ success: true, payment, portalInvite });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to confirm payment.' }, 500); }
 });
 

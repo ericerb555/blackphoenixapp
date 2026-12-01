@@ -33,32 +33,52 @@
  */
 
 /**
- * 2.9% PLUS 30 CENTS — what the processor actually charges.
+ * A FLAT 3% PLUS 30 CENTS — Eric's call, 2026-11-30, with the trade-off seen.
  *
- * Eric, 2026-11-30: "the percentage is 2.9 percent plus 30cents per
- * transaction can we adjust that in the card payments and in the
- * notification before payment."
+ * Eric: *"flat 3"*, having been shown what each option does to a real payment.
  *
- * It was a flat 3%, which is wrong in both directions and in a way that gets
- * worse the smaller the payment. On a $5,000 draw a flat 3% over-recovers by
- * $4.70; on a $20 payment it under-recovers by 24 cents. Card network rules
- * cap a surcharge at the COST OF ACCEPTANCE, so over-recovering is the half
- * that is not merely untidy.
+ * WHY IT MOVED BACK, AND WHAT IT COSTS
+ *
+ * It was a flat 3%; this morning Eric asked for 2.9% + 30c because that is
+ * what Stripe actually charges. Then a $17,000 deposit came in and showed the
+ * hole in that: Stripe takes its percentage of the WHOLE charge, surcharge
+ * included, while this computed the surcharge on the base. On that payment we
+ * collected $493.30 against a processing fee of $507.61 — the company ate
+ * $14.31, and would on every card payment.
+ *
+ * Three ways to close it, measured on that $17,000:
+ *
+ *   2.9% on the base      $493.30 collected, $507.61 taken   —$14.31
+ *   flat 3% + 30c         $510.30 collected, $508.10 taken   +$2.20
+ *   grossed-up 2.9%       $508.03 collected, $508.03 taken   exact
+ *
+ * Eric chose flat 3%, knowing it over-recovers by a couple of dollars on a
+ * large job. THAT IS THE DIRECTION TO WATCH: card network rules cap a
+ * surcharge at the cost of acceptance, and above roughly $67 a flat 3% + 30c
+ * sits a little over it — about 13 cents per $1,000. Below $67 it
+ * under-recovers. The decision is recorded here rather than argued again: if
+ * it ever has to sit exactly at cost, the gross-up is
+ * `(base * RATE + FIXED) / (1 - 0.029)` and nothing else in this file changes.
  *
  * The 30 cents is PER TRANSACTION, not per line. One payment, one 30 cents,
  * however many line items the checkout shows.
  */
-export const CARD_FEE_RATE = 0.029;
+export const CARD_FEE_RATE = 0.03;
 export const CARD_FEE_FIXED = 0.30;
 
 /**
- * Just the figure — "2.9% + $0.30" — derived rather than written out, so a
- * rate change cannot leave a sentence somewhere still quoting the old one.
- * One decimal place, because 2.9 rounded to none is 3, which is the number
- * this whole change exists to stop printing.
+ * Just the figure — "3% + $0.30" — derived rather than written out, so a rate
+ * change cannot leave a sentence somewhere still quoting the old one.
+ *
+ * TRAILING ZERO DROPPED, AND THAT IS NOT COSMETIC. This read `toFixed(1)`
+ * while the rate was 2.9%, so that a notice could never print "3%" over a
+ * charge of 2.9% — the untruth that version existed to stop. The rate IS 3%
+ * now, so "3%" is the honest figure and "3.0%" is merely odd. Keep the
+ * derivation: whatever the rate becomes, the printed figure is computed from
+ * the number that is charged, which is the invariant the test asserts.
  */
 export const CARD_FEE_LABEL_SHORT =
-  `${(CARD_FEE_RATE * 100).toFixed(1)}% + $${CARD_FEE_FIXED.toFixed(2)}`;
+  `${Number((CARD_FEE_RATE * 100).toFixed(2))}% + $${CARD_FEE_FIXED.toFixed(2)}`;
 
 /** The line a customer sees, on the checkout and on their statement. */
 export const CARD_FEE_LABEL = `Card processing fee (${CARD_FEE_LABEL_SHORT})`;

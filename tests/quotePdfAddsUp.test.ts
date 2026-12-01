@@ -23,7 +23,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { quoteToPdfDocument } from '../src/app/lib/quoteToPdfDocument.ts';
 import { customerPricingOf } from '../supabase/functions/server/quoteCustomerPrice.ts';
-import { CARD_FEE_LABEL } from '../src/app/lib/cardFee.ts';
+import { CARD_FEE_LABEL, CARD_FEE_NOTICE } from '../src/app/lib/cardFee.ts';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -363,11 +363,25 @@ test('Jason: the generated PDF foots as well', () => {
 test('the generated PDF carries the card fee notice', () => {
   const data = quoteToPdfDocument(sarah(), { forCustomer: true, company: LETTERHEAD as any });
   const printed = printedText(data).join(' ');
-  /* 2.9% + 30c since 2026-11-30, and asserted against the shared constant
-     rather than a typed figure — the notice is derived from the rate, so a
-     literal here would be a second place to remember. */
+  /* Asserted against the shared constant rather than a typed figure: the
+     notice is derived from the rate, so a literal here would be a second place
+     to remember. A flat 3% + 30c since Eric's call on 2026-11-30. */
   assert.ok(printed.includes(CARD_FEE_LABEL), `the rate is on the page: ${CARD_FEE_LABEL}`);
-  assert.ok(!/(^|[^.\d])3%/.test(printed), 'and it does not still say 3%');
+
+  /*
+   * This used to assert the page NEVER said 3%, because the rate was 2.9% and
+   * "3%" would have been an untruth that read as correct to everyone. The rate
+   * IS 3% now, so that assertion would fail on a correct document.
+   *
+   * Replaced with the invariant underneath it: the page prints the DERIVED
+   * notice, whole. That cannot drift from the rate, because it is built from
+   * it — and unlike "no percentage other than the fee rate", it does not trip
+   * over the deposit percentage and the other honest figures on a quote.
+   */
+  assert.ok(
+    printed.includes(CARD_FEE_NOTICE),
+    `the derived notice is not on the page: ${CARD_FEE_NOTICE}`,
+  );
   assert.match(printed, /credit card/i, 'and it says CREDIT card');
   assert.match(printed, /cash/i, 'and names cash');
   assert.match(printed, /check/i, 'and check');
