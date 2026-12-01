@@ -1572,3 +1572,56 @@ this kind of server-to-server call.
 route on the money path, and Eric was mid-incident. It should be done deliberately
 rather than at the end of a diagnosis — and the webhook should be fixed first, so
 the sweep is a safety net rather than the primary mechanism.
+
+
+---
+
+## The acceptance stamp does not reach the copy the editor reads
+
+Found 2026-11-30 while fixing the discount base (`9b6c0d85a`). Measured on
+Michael Saverse's Q-2026-0007, both copies read out of `kv_store_57095a78`:
+
+| | `quote:qt-wr_1795195448482_1wag8` | `pipeline_wr_1795195448482_1wag8.quote` |
+|---|---|---|
+| `totalCost` | 53,545.47 | 53,545.47 |
+| `agreedTotal` | **51,269.18** | **0** |
+| `agreedDiscount` | the 10% Family grant, `labourShown` 22,762.91 | **null** |
+| draws sum to | **53,545.47** | **52,031.47** |
+
+Three separate problems in one row of data.
+
+**1. The stamp is on one copy only.** Signing writes `agreedTotal` and
+`agreedDiscount` to `quote:<id>`, and the editor reads
+`pipeline_<wr>.quote`, where both are absent. So the editor cannot see what
+the customer agreed to and re-resolves the discount from the live grant
+instead — which is the thing the comment on `contractTotalOf` says must not
+happen: "a grant that expires next month must not change the price of a job
+somebody already agreed to."
+
+It does not currently misprice, because `contractTotalOf` tests `> 0` and
+falls through a zero `agreedTotal` to `totalCost`, and the grant is still
+live at the same 10%. Both of those are luck. Let the grant lapse, or change
+its percentage, and his signed price moves.
+
+**2. Neither stored schedule foots to the agreed total.** 53,545.47 on one copy
+bills the discount straight back; 52,031.47 on the other bills back the markup
+on it, 762.29. The agreed figure is 51,269.18. The arithmetic that builds a
+schedule is now right — rebuilding it in the editor produces 51,269.18 to the
+penny — but **his live record still holds the old draws**, and $17,000 of them
+is already PAID, so this is money and not a display bug.
+
+**3. `agreedTotal: 0` rather than absent.** "Absent is not zero" in the other
+direction: a real stamped zero and an unstamped field are indistinguishable
+here, and only the `> 0` test keeps it harmless.
+
+**What it needs**
+
+- The sign route to write the acceptance stamp to BOTH copies, the way the
+  editor's own saves do. One write, in the one place a quote is accepted.
+- Michael's record squared up — rebuild the schedule so the three unpaid draws
+  carry 34,269.18 against the 17,000 already paid.
+
+**Why it is not fixed here:** the first is a change to the acceptance path,
+which is the most consequential route in the app and wants its own tests; the
+second is a write to a customer's live payment schedule on a job with money
+already on it, which is Eric's call to make and not mine.
