@@ -26,21 +26,24 @@
  */
 
 /**
- * The surcharge: 2.9% of the transaction PLUS 30 cents.
+ * The surcharge: a FLAT 3% of the transaction PLUS 30 cents.
  *
- * Eric, 2026-11-30: "the percentage is 2.9 percent plus 30cents per
- * transaction can we adjust that in the card payments and in the
- * notification before payment."
+ * Eric, 2026-11-30: *"flat 3"*, choosing between three options with the
+ * figures from a real $17,000 deposit in front of him. The server copy,
+ * `supabase/functions/server/cardFee.ts`, carries the full reasoning and the
+ * table — this is the same decision and must stay the same number, which
+ * `tests/cardFeeAgrees.test.ts` asserts.
  *
- * Card network rules cap a surcharge at the merchant's actual cost of
- * acceptance, so this is a ceiling as well as a price — and that is why the
- * flat 3% it replaces had to go. A flat rate over-recovers on large payments
- * (on a $5,000 draw, by $4.70) and under-recovers on small ones, and only one
- * of those two is a rule to worry about.
+ * The short version: 2.9% charged on the BASE under-recovers, because Stripe
+ * takes its percentage of the whole charge including the surcharge. On that
+ * $17,000 deposit the company collected $493.30 against a $507.61 fee and ate
+ * the difference. A flat 3% closes it and slightly over-recovers instead —
+ * about 13 cents per $1,000 above roughly $67 — which is the direction card
+ * network rules care about, and which Eric accepted knowingly.
  *
  * The 30 cents is PER TRANSACTION, not per line item.
  */
-export const CARD_FEE_RATE = 0.029;
+export const CARD_FEE_RATE = 0.03;
 export const CARD_FEE_FIXED = 0.30;
 
 /** Payment methods that carry the fee. */
@@ -78,14 +81,18 @@ export function cardFeeFor(
 }
 
 /**
- * `2.9% + $0.30`, for putting in a sentence without writing it twice.
+ * `3% + $0.30`, for putting in a sentence without writing it twice.
  *
- * Derived, so the notices below cannot drift from the arithmetic above. The
- * rate prints with one decimal because 2.9 rounded to none is 3 — which is
- * the exact figure this change exists to stop printing.
+ * Derived, so the notices below cannot drift from the arithmetic above.
+ *
+ * THE TRAILING ZERO IS DROPPED ON PURPOSE. This printed one decimal while the
+ * rate was 2.9%, so that a notice could never read "3%" over a charge of 2.9%.
+ * The rate IS 3% now, so "3%" is the honest figure and "3.0%" is merely odd.
+ * The derivation stays either way: the printed figure comes from the number
+ * that is charged, which is the invariant the tests hold.
  */
 export const CARD_FEE_LABEL =
-  `${(CARD_FEE_RATE * 100).toFixed(1)}% + $${CARD_FEE_FIXED.toFixed(2)}`;
+  `${Number((CARD_FEE_RATE * 100).toFixed(2))}% + $${CARD_FEE_FIXED.toFixed(2)}`;
 
 /**
  * The line that appears in a price breakdown.

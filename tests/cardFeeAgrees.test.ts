@@ -31,7 +31,7 @@ test('THE TWO COPIES OF THE RATE AGREE', () => {
   // worse than not charging at all. Both halves now: the percentage AND the
   // fixed 30 cents, because either one drifting breaks the total.
   assert.equal(SERVER_RATE, BROWSER_RATE);
-  assert.equal(SERVER_RATE, 0.029);
+  assert.equal(SERVER_RATE, 0.03);
   assert.equal(SERVER_FIXED, BROWSER_FIXED);
   assert.equal(SERVER_FIXED, 0.30);
 });
@@ -44,11 +44,12 @@ test('and they produce the same figure on the same amount', () => {
 
 test('rounded to the cent, once', () => {
   // A fee computed to four decimals and rendered to two is a total that does
-  // not add up by a penny. 2.9% + 30c throughout.
-  assert.equal(cardFeeOn(10), 0.59);
+  // not add up by a penny. A flat 3% + 30c throughout, since Eric's call of
+  // 2026-11-30 ("flat 3") - the module header has why.
+  assert.equal(cardFeeOn(10), 0.60);
   assert.equal(cardFeeOn(5), 0.45);
-  assert.equal(cardFeeOn(33.33), 1.27);
-  assert.equal(cardFeeOn(0.17), 0.30);
+  assert.equal(cardFeeOn(33.33), 1.30);
+  assert.equal(cardFeeOn(0.17), 0.31);
 });
 
 test('nothing is charged on nothing', () => {

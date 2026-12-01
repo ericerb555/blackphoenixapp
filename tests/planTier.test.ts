@@ -84,8 +84,25 @@ test('the Stripe price id never reaches the customer', () => {
 // ── what an account actually has ───────────────────────────────────────────
 
 const NOW = new Date('2026-09-21T12:00:00Z');
-const future = '2026-12-01T00:00:00Z';
-const past = '2026-06-01T00:00:00Z';
+/*
+ * TWO CLOCKS RUN THROUGH THIS FILE, AND THAT IS WHY THESE ARE DERIVED.
+ *
+ * `resolveEntitlement` is handed `NOW` and judges a trial against it.
+ * `holdsAddOn` takes no clock at all and reads the system one. A single pinned
+ * date was quietly serving both — '2026-12-01' was after `NOW` AND after the
+ * real date, until midnight UTC on 2026-12-01, when it took two trial tests
+ * down 46 minutes into the new day. The failure reads as a bug in the code
+ * under test rather than in the fixture, which is the expensive part.
+ *
+ * So each is derived from the clock it is actually compared against.
+ */
+
+/** Straddling NOW, for everything that is handed NOW. */
+const future = new Date(NOW.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+const past = new Date(NOW.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
+
+/** Ahead of the REAL clock, for the helpers that read it themselves. */
+const stillRunning = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
 test('no grant at all is the free floor', () => {
   const e = resolveEntitlement(null, NOW);
@@ -777,9 +794,13 @@ test('a cancelled subscription holds neither', () => {
  * everything and owns nothing, a subscription holds what it bought, and
  * anything else holds nothing at all.
  */
+/*
+ * `stillRunning`, not `future`: these grants go to `holdsAddOn`, which reads
+ * the system clock rather than NOW. See the note on the two clocks above.
+ */
 const trialling = (over: Record<string, any> = {}) => ({
   email: 'a@b.com', portalType: 'content', status: 'active',
-  level: 'full', trialEnd: future, ...over,
+  level: 'full', trialEnd: stillRunning, ...over,
 });
 
 test('a running trial holds add-ons it never bought', () => {
