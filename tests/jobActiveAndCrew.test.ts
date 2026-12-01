@@ -1,0 +1,139 @@
+/**
+ * A deposit makes the job active, and the office can put a crew on it.
+ *
+ * Eric, 2026-12-01: *"micheals needs to got active si when we get a deposite
+ * where can i go to assign them to employees?"*
+ *
+ * TWO FAULTS THAT LOOKED LIKE ONE
+ *
+ * The dashboard's "Active jobs" counts WORK REQUESTS whose status is assigned,
+ * in-progress or approved. Nothing in the payment path touched that status, so
+ * a $17,000 deposit left Michael's job at `pending` and the figure read 1 when
+ * it should have read 2 — everything else about that payment was recorded
+ * perfectly, which is what made it hard to see.
+ *
+ * And there was nowhere to put a crew. `/schedule/appointments` takes a single
+ * `employeeId` and does not check availability at all, so three people on one
+ * morning meant three bookings, any of which could double-book somebody.
+ *
+ * WHAT THESE TESTS HOLD
+ *
+ *   1. a deposit moves the job forward, and only forward
+ *   2. the work request is the job — the `job:` stub is never a second answer
+ *   3. a crew is one appointment per person, so the diary stays per-person
+ *   4. everybody is checked before anybody is booked
+ *   5. neither can fail a settled payment
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const root = join(import.meta.dirname, '..');
+const read = (p: string) => readFileSync(join(root, p), 'utf8').split('\r\n').join('\n');
+const strip = (c: string) => c.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+const server = strip(read('supabase/functions/server/index.tsx'));
+const activate = server.slice(
+  server.indexOf('async function markJobActiveFromDeposit('),
+  server.indexOf('async function inviteToCustomerPortal(') > server.indexOf('async function markJobActiveFromDeposit(')
+    ? server.indexOf('async function inviteToCustomerPortal(')
+    : server.indexOf('async function invitePayerToPortal('),
+);
+const crew = server.slice(
+  server.indexOf("app.post('/make-server-3eae23a6/work-requests/:id/crew'"),
+  server.indexOf("app.post('/make-server-3eae23a6/schedule/appointments'"),
+);
+
+/* ── the deposit moves the job ───────────────────────────────────────────── */
+
+test('a paid deposit makes the job active', () => {
+  assert.ok(activate.length > 500, 'the activation is not there');
+  assert.match(activate, /status: 'approved'/, 'the job is not advanced');
+  assert.match(activate, /depositPaidAt/);
+  assert.match(activate, /activatedBy: 'deposit'/, 'nothing records why it moved');
+
+  /* It must reach the record the dashboard actually counts. */
+  assert.match(activate, /persistWorkRequest\(/, 'the work request is not what gets written');
+});
+
+test('it goes forward only — a second draw cannot drag a job backwards', () => {
+  assert.match(
+    activate,
+    /\['approved', 'assigned', 'in-progress', 'completed', 'closed'\]\.includes\(status\)/,
+    'a job already underway could be pulled back to approved by another payment',
+  );
+});
+
+test('the work request is the job, and the stub is never a second answer', () => {
+  /* The stub is stamped for provenance and never given a status of its own. */
+  assert.match(activate, /job:\$\{jobId\}/, 'the stub is not stamped at all');
+  assert.ok(
+    !/job:\$\{jobId\}`, \{[^}]*status:/.test(activate),
+    'giving the stub a status would be two answers to "is this job active"',
+  );
+});
+
+test('activation cannot fail a settled payment', () => {
+  const confirm = server.slice(server.indexOf("app.post('/make-server-3eae23a6/payments/confirm'"));
+  const window = confirm.slice(0, 5000);
+  assert.match(window, /jobActivated = await markJobActiveFromDeposit\(payment\)/);
+  assert.match(window, /try \{\s*jobActivated/, 'the call is not wrapped');
+  /* And it runs before the invite: the work matters before the login does. */
+  assert.ok(
+    window.indexOf('markJobActiveFromDeposit') < window.indexOf('invitePayerToPortal'),
+    'the invite runs before the job is activated',
+  );
+});
+
+/* ── the crew ────────────────────────────────────────────────────────────── */
+
+test('a crew is one appointment per person, booked in one action', () => {
+  assert.ok(crew.length > 800, 'the crew route is not there');
+  assert.match(crew, /for \(const person of going\)/, 'the appointments are not written per person');
+  assert.match(crew, /crewBookingId/, 'nothing ties the rows together as one booking');
+  assert.match(crew, /crewSize: going\.length/);
+
+  /*
+   * NOT one row with a list of names. `availabilityOn` and every diary screen
+   * read per-person appointments, so a single row would break "who is working
+   * on Thursday" — the question the crew actually asks.
+   */
+  assert.ok(
+    !/employeeIds: employeeIds/.test(crew),
+    'an appointment carrying the whole list would be invisible to the per-person diary',
+  );
+});
+
+test('everybody is checked before anybody is booked', () => {
+  const checkAt = crew.indexOf('availabilityOn(');
+  const writeAt = crew.indexOf('kv.set(appointmentKey');
+  assert.ok(checkAt > 0 && writeAt > 0, 'one of the two steps is missing');
+  assert.ok(checkAt < writeAt, 'appointments are written before availability is checked');
+
+  /* All or nothing, and it names who. */
+  assert.match(crew, /cannot work that day/);
+  assert.match(crew, /has \$\{verdict\.hoursFree\}h free/);
+  assert.match(crew, /not on the roster/);
+});
+
+test('the crew booking uses the one availability rule, not a fourth copy', () => {
+  assert.match(server, /import \{ availabilityOn \} from "\.\/availability\.ts"/);
+  const trash = read('supabase/functions/server/trash-estimator.tsx');
+  assert.match(trash, /import \{ availabilityOn \} from "\.\/availability\.ts"/,
+    'the junk booking should be reading the same module');
+});
+
+test('booking a crew is what sets in-progress, and it is staff only', () => {
+  assert.match(crew, /status: 'in-progress'/, 'the job does not move when somebody is actually due');
+  assert.match(crew, /crewAssignedAt/);
+  assert.match(crew, /if \(!admin\)/, 'anybody signed in could book the crew');
+});
+
+test('the office has somewhere to do it', () => {
+  const pipeline = read('src/app/pages/UnifiedProjectPipeline.tsx');
+  assert.match(pipeline, /work-requests\/\$\{encodeURIComponent\(workRequestId\)\}\/crew/, 'the screen cannot book a crew');
+  assert.match(pipeline, /time-tracking\/employees/, 'there is no roster to pick from');
+  assert.match(pipeline, /Who is going/, 'the block has no heading a human would recognise');
+  assert.match(pipeline, /setCrewRefresh/, 'the list would still show the old status after booking');
+});

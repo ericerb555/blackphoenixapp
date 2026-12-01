@@ -43,7 +43,7 @@ import { toast } from 'sonner';
  * outline, a blue-and-indigo gradient with a 2px border, and three orange
  * gradients carrying a drop shadow — none of which appears anywhere else.
  */
-import { ACTION_QUIET_LG } from '../lib/actionButtons';
+import { ACTION_QUIET_LG, ACTION_QUIET, ACTION_GO, ACTION_PRIMARY } from '../lib/actionButtons';
 import { BackToDashboard } from '../components/BackToDashboard';
 import { QuoteToContractEditor } from '../components/QuoteToContractEditor';
 import PanelErrorBoundary from '../components/PanelErrorBoundary';
@@ -368,6 +368,26 @@ export default function UnifiedProjectPipeline() {
    * `project_id` onto every invoice made from a job.
    */
   const [invoicesByJobId, setInvoicesByJobId] = useState<Map<string, any[]>>(new Map());
+  /*
+   * THE CREW, AND WHERE ERIC ASKED FOR IT.
+   *
+   * Eric, 2026-12-01: *"when we get a deposite where can i go to assign them
+   * to employees?"* — here, on the job he is already looking at, rather
+   * than on a calendar he has to cross-reference. The roster is the time-clock
+   * roster, which is the same list the availability rule judges against.
+   */
+  const [roster, setRoster] = useState<Array<{ id: string; name?: string; email?: string }>>([]);
+  const [crewDate, setCrewDate] = useState('');
+  const [crewTime, setCrewTime] = useState('08:00');
+  const [crewHours, setCrewHours] = useState(8);
+  const [crewPicked, setCrewPicked] = useState<string[]>([]);
+  const [crewBusy, setCrewBusy] = useState(false);
+  /*
+   * The pipeline loads once on mount. Booking a crew changes the job's status
+   * on the server, so there has to be something to pull it again — this is
+   * bumped after a booking and is the loader's only dependency.
+   */
+  const [crewRefresh, setCrewRefresh] = useState(0);
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -414,6 +434,62 @@ export default function UnifiedProjectPipeline() {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/time-tracking/employees`, {
+          headers: await authedHeaders(),
+        });
+        const data = await res.json().catch(() => null);
+        if (cancelled || !res.ok) return;
+        const rows = Array.isArray(data) ? data : (data?.employees || []);
+        setRoster(rows.filter((r: any) => r?.id));
+      } catch {
+        /* No roster is a crew block that says so, not a crash. */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  /**
+   * Book the crew, in one action, for the job on screen.
+   *
+   * The server checks every person against the one availability rule BEFORE
+   * it books anybody, writes one appointment each so the diary stays
+   * per-person, and moves the job to in-progress — which is the status the
+   * dashboard's "Active jobs" actually counts.
+   */
+  const bookCrew = async (workRequestId: string) => {
+    if (!workRequestId || crewBusy) return;
+    if (!crewDate) { toast.error('Pick a day.'); return; }
+    if (crewPicked.length === 0) { toast.error('Pick at least one person.'); return; }
+    setCrewBusy(true);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/work-requests/${encodeURIComponent(workRequestId)}/crew`,
+        {
+          method: 'POST',
+          headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ date: crewDate, time: crewTime, hours: crewHours, employeeIds: crewPicked }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      /* Shown as written: it knows who cannot work that day and why. */
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'That crew could not be booked.');
+      toast.success(
+        `${crewPicked.length} booked for ${crewDate}. The job is now in progress.`,
+      );
+      setCrewPicked([]);
+      /* Pull the list again: the job's status has moved on the server. */
+      setCrewRefresh((n) => n + 1);
+    } catch (err: any) {
+      toast.error(err?.message || 'That crew could not be booked.', { duration: 8000 });
+    } finally {
+      setCrewBusy(false);
+    }
+  };
 
   const [sortBy, setSortBy] = useState<'age' | 'value' | 'customer'>('age');
 
@@ -800,7 +876,7 @@ export default function UnifiedProjectPipeline() {
         console.error('[Pipeline] load failed:', error?.message || error);
       })
       .finally(() => setIsLoading(false));
-  }, []);
+  }, [crewRefresh]);
 
   // Auto-open item when navigated here from admin alerts — runs after items load
   useEffect(() => {
@@ -2223,6 +2299,76 @@ export default function UnifiedProjectPipeline() {
                   <div className="flex justify-between"><dt className="text-gray-500">Raised</dt>
                     <dd className="text-gray-300">{selectedItem.createdDate ? new Date(selectedItem.createdDate).toLocaleDateString() : '—'}</dd></div>
                 </dl>
+
+                {/*
+                  ASSIGN THE CREW, ON THE JOB.
+
+                  Eric, 2026-12-01: *"when we get a deposite where can i go to
+                  assign them to employees?"*
+
+                  One appointment per person is written by the server, not one
+                  appointment with three names on it: `availabilityOn` and
+                  every diary screen read per-person appointments, so a single
+                  row would quietly break "who is working on Thursday" —
+                  which is the question the crew actually asks.
+
+                  All or nothing. If one of them cannot work that day the
+                  whole booking is refused and says who; a partial crew booked
+                  quietly is how two people turn up for a three-person day.
+                */}
+                <div className="mt-4 rounded-xl border border-[#2A2A2A] bg-[#111] p-3">
+                  <p className="text-xs font-black uppercase tracking-wide text-gray-400">Who is going</p>
+
+                  {roster.length === 0 ? (
+                    <p className="mt-2 text-xs text-gray-500">
+                      Nobody is on the time-clock roster yet, so there is nobody to send.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                        <input type="date" value={crewDate}
+                          onChange={(ev) => setCrewDate(ev.target.value)}
+                          className="rounded-lg border border-[#2A2A2A] bg-[#0a0a0a] px-3 py-2 text-sm text-white" />
+                        <input type="time" value={crewTime}
+                          onChange={(ev) => setCrewTime(ev.target.value)}
+                          className="rounded-lg border border-[#2A2A2A] bg-[#0a0a0a] px-3 py-2 text-sm text-white" />
+                        <input type="number" min={1} max={12} value={crewHours}
+                          title="Hours each, that day"
+                          onChange={(ev) => setCrewHours(Math.min(12, Math.max(1, Number(ev.target.value) || 1)))}
+                          className="rounded-lg border border-[#2A2A2A] bg-[#0a0a0a] px-3 py-2 text-sm text-white" />
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {roster.map((person) => {
+                          const on = crewPicked.includes(person.id);
+                          return (
+                            <button
+                              key={person.id}
+                              onClick={() => setCrewPicked((picked) => (
+                                on ? picked.filter((p) => p !== person.id) : [...picked, person.id]
+                              ))}
+                              className={on ? ACTION_GO : ACTION_QUIET}
+                            >
+                              {person.name || person.email || person.id}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        onClick={() => void bookCrew(selectedItem.id)}
+                        disabled={crewBusy || crewPicked.length === 0 || !crewDate}
+                        className={`mt-3 ${ACTION_PRIMARY}`}
+                      >
+                        {crewBusy ? 'Booking…' : `Book ${crewPicked.length || ''} ${crewPicked.length === 1 ? 'person' : 'people'}`}
+                      </button>
+                      <p className="mt-2 text-[11px] text-gray-500">
+                        Each person gets their own appointment, so the schedule stays right.
+                        Anybody who cannot work that day stops the whole booking.
+                      </p>
+                    </>
+                  )}
+                </div>
 
                 {/*
                   Overhead, profit and contingency, on this quote.

@@ -440,6 +440,10 @@ import {
 } from './conditionsReport.ts';
 import { areasFromQuote, pricingRefusal } from './reportPricing.ts';
 import { workRequestActor, ownsWorkRequest, readWorkRequests, persistWorkRequest } from "./workRequests.ts";
+/* The one availability rule. MasterScheduling displays it, the junk booking
+   enforces it, and the crew booking below uses the same copy — a fourth
+   reading of "can this person work on Thursday" would be the one that drifts. */
+import { availabilityOn } from "./availability.ts";
 import { pipelineItemFrom } from "./pipelineHandoff.ts";
 import { afterResponse } from "./afterResponse.ts";
 import { deckSurveyRouter } from "./deck-survey.tsx";
@@ -17640,6 +17644,84 @@ async function inviteToCustomerPortal(opts: {
  * had a login for a fortnight reads as a phishing attempt, and teaches them to
  * distrust the next one.
  */
+/**
+ * A PAID DEPOSIT MAKES THE JOB ACTIVE.
+ *
+ * Eric, 2026-12-01: *"micheals needs to got active si when we get a
+ * deposite..."*
+ *
+ * WHAT WAS WRONG, MEASURED
+ *
+ * "Active jobs" on the dashboard counts WORK REQUESTS whose status is
+ * assigned, in-progress or approved. Nothing in the payment path touched that
+ * status, so a $17,000 deposit left Michael's job at `pending` and the figure
+ * read 1 when it should have read 2. The deposit was recorded perfectly
+ * everywhere else — the receipt, the schedule, the portal — and the one number
+ * Eric looks at did not move.
+ *
+ * APPROVED, NOT IN-PROGRESS. Money is in and the work is real, but nobody is
+ * going anywhere yet; `in-progress` is what the crew booking sets, because
+ * that is when somebody is actually due on site. Both count as active, so the
+ * dashboard moves on the deposit and the distinction still means something.
+ *
+ * ONLY FORWARD. A job already assigned or in progress is left alone: a second
+ * draw must never drag a job that is underway back to approved.
+ *
+ * The work request is the job, deliberately. There are `job:` records too —
+ * stubs opened when a request arrives, all of them carrying no status at all,
+ * read by nothing. Advancing those as well would be keeping two answers to
+ * "is this job active", so the stub is stamped for provenance only and the
+ * work request stays the truth. See tasks/found-not-fixed.md.
+ */
+async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean; to?: string; workRequestId?: string }> {
+  const quoteId = String(payment?.quoteId || '').trim();
+  if (!quoteId) return { moved: false };
+
+  const quote = await kv.get(`quote:${quoteId}`).catch(() => null) as any;
+  const workRequestId = String(quote?.workRequestId || '').trim();
+  if (!workRequestId) return { moved: false };
+
+  const wr = await kv.get(`wr:${workRequestId}`).catch(() => null) as any;
+  if (!wr?.id) return { moved: false };
+
+  const status = String(wr.status || '').trim().toLowerCase();
+  /* Already active, or further along. Forward only. */
+  if (['approved', 'assigned', 'in-progress', 'completed', 'closed'].includes(status)) {
+    return { moved: false, to: status, workRequestId };
+  }
+
+  const now = new Date().toISOString();
+  await persistWorkRequest({
+    ...wr,
+    status: 'approved',
+    depositPaidAt: wr.depositPaidAt || now,
+    activatedBy: 'deposit',
+    activatedFromPaymentId: payment?.id || null,
+    updated_at: now,
+  });
+
+  /* Provenance on the stub, so the two records at least agree about when. */
+  const jobId = String(quote?.jobId || wr.jobId || '').trim();
+  if (jobId) {
+    try {
+      const job = await kv.get(`job:${jobId}`).catch(() => null) as any;
+      if (job?.id) {
+        await kv.set(`job:${jobId}`, {
+          ...job,
+          quoteId,
+          depositPaidAt: job.depositPaidAt || now,
+          updatedAt: now,
+        });
+      }
+    } catch (err) {
+      console.log(`[jobs] could not stamp job ${jobId}: ${err}`);
+    }
+  }
+
+  console.log(`[jobs] ${workRequestId} is active: deposit paid on quote ${quoteId}`);
+  return { moved: true, to: 'approved', workRequestId };
+}
+
 async function invitePayerToPortal(payment: any): Promise<{
   invited: boolean;
   reason?: string;
@@ -17769,6 +17851,21 @@ app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
     await sendPaymentReceipt(payment);
 
     /*
+     * AND THE JOB IS ACTIVE NOW.
+     *
+     * Before the invite because this is about the work rather than the
+     * customer's login, and wrapped for the same reason: the money is in, and
+     * a status that will not write must not turn a settled payment into a 500.
+     */
+    let jobActivated: any = null;
+    try {
+      jobActivated = await markJobActiveFromDeposit(payment);
+    } catch (err: any) {
+      console.log('[jobs] could not activate the job after a settled payment:', err?.message || err);
+      jobActivated = { moved: false, error: String(err?.message || err).slice(0, 200) };
+    }
+
+    /*
      * AND A PORTAL, IF THEY HAVE NOT GOT ONE.
      *
      * After the receipt deliberately: the receipt is what they are waiting
@@ -17790,7 +17887,7 @@ app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
       portalInvite = { invited: false, reason: 'invite threw', error: String(err?.message || err).slice(0, 200) };
     }
 
-    return c.json({ success: true, payment, portalInvite });
+    return c.json({ success: true, payment, portalInvite, jobActivated });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to confirm payment.' }, 500); }
 });
 
@@ -18637,6 +18734,194 @@ app.post('/make-server-3eae23a6/ai/vision', async (c) => {
 
 // ── MASTER SCHEDULE ──────────────────────────────────────────────────────────
 function appointmentKey(id: string) { return `appointment:${id}`; }
+/**
+ * ACTIVE, AND WITH A CREW ON IT.
+ *
+ * Eric, 2026-12-01: *"micheals needs to got active si when we get a deposite
+ * where can i go to assign them to employees?"*
+ *
+ * TWO THINGS WERE MISSING AND THEY LOOK LIKE ONE PROBLEM
+ *
+ * A deposit never moved the job. "Active jobs" on the dashboard counts WORK
+ * REQUESTS whose status is assigned, in-progress or approved — and nothing in
+ * the payment path touched that status, so a $17,000 deposit left the job
+ * sitting at `pending` and the figure read 1 when it should have read 2.
+ *
+ * And there was nowhere to put a crew. `/schedule/appointments` takes a single
+ * `employeeId` and does not check availability at all, so three people on one
+ * morning meant three separate bookings, any of which could double-book
+ * somebody silently.
+ *
+ * ONE APPOINTMENT PER PERSON, BOOKED IN ONE ACTION
+ *
+ * Not one appointment carrying a list of names. `availabilityOn` and every
+ * diary screen read per-person appointments, so a single row with three names
+ * would quietly break "who is working on Thursday" — the exact question the
+ * crew asks. They share a `crewBookingId` instead, so the office can move or
+ * cancel the lot as one thing.
+ *
+ * ALL OR NOTHING. If one of the three cannot work that day the whole booking is
+ * refused, naming who and why. A partial crew booked silently is worse than a
+ * refusal: the office believes three people are coming and two turn up.
+ */
+app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const id = String(c.req.param('id') || '');
+    const wr = await kv.get(`wr:${id}`).catch(() => null) as any;
+    if (!wr) return c.json({ success: false, error: 'No such work request.' }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    const date = String((body as any)?.date || '').trim();
+    const time = String((body as any)?.time || '').trim();
+    const hours = Math.min(12, Math.max(1, Number((body as any)?.hours) || 8));
+    const note = String((body as any)?.note || '').slice(0, 1000);
+    const employeeIds = Array.isArray((body as any)?.employeeIds)
+      ? (body as any).employeeIds.map((v: any) => String(v || '').trim()).filter(Boolean)
+      : [];
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return c.json({ success: false, error: 'A date is required, as YYYY-MM-DD.' }, 400);
+    }
+    if (!time) return c.json({ success: false, error: 'A time is required.' }, 400);
+    if (employeeIds.length === 0) {
+      return c.json({ success: false, error: 'Pick at least one person to send.' }, 400);
+    }
+
+    const [employees, unavailRows, appointments] = await Promise.all([
+      kv.getByPrefix('time_employee:').catch(() => []),
+      kv.getByPrefix('unavailability:').catch(() => []),
+      kv.getByPrefix('appointment:').catch(() => []),
+    ]);
+    const roster = ((employees as any[]) || []).filter(Boolean);
+    const unavailable = ((unavailRows as any[]) || []).filter(Boolean) as any;
+    const bookings = ((appointments as any[]) || []).filter(Boolean).map((a: any) => ({
+      id: String(a.id),
+      employeeId: String(a.employeeId || ''),
+      date: String(a.date || ''),
+      hours: Number(a.estimatedHours) || 1,
+      status: String(a.status || 'scheduled'),
+    }));
+
+    /*
+     * Everybody is checked BEFORE anybody is booked, so a refusal leaves no
+     * half-made crew behind. The same rule MasterScheduling displays and
+     * `blocksDay` enforces: a call-out counts immediately, approved time off
+     * counts, a pending request does not.
+     */
+    const going: any[] = [];
+    for (const employeeId of employeeIds) {
+      const tech = roster.find((e: any) => String(e.id) === employeeId);
+      if (!tech) {
+        return c.json({ success: false, error: 'Somebody on that list is not on the roster.' }, 400);
+      }
+      const verdict = availabilityOn(
+        {
+          id: String(tech.id),
+          name: String(tech.name || tech.email || 'Technician'),
+          trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
+          workingDays: Array.isArray(tech.workingDays) ? tech.workingDays.map(Number) : undefined,
+          workingHours: tech.workingHours,
+          active: tech.active,
+        },
+        date,
+        unavailable,
+        bookings,
+      );
+      const who = String(tech.name || tech.email || employeeId);
+      if (!verdict.available) {
+        return c.json({ success: false, error: `${who} cannot work that day — ${verdict.reason}.` }, 409);
+      }
+      if (verdict.hoursFree < hours) {
+        return c.json({
+          success: false,
+          error: `${who} has ${verdict.hoursFree}h free on ${date} and this needs ${hours}h.`,
+        }, 409);
+      }
+      going.push({ employeeId, name: who });
+    }
+
+    const now = new Date().toISOString();
+    const crewBookingId = `crew_${crypto.randomUUID()}`;
+    const made: any[] = [];
+
+    for (const person of going) {
+      const appointment = {
+        id: `apt_${crypto.randomUUID()}`,
+        type: 'job_crew',
+        status: 'scheduled',
+        date,
+        time,
+        employeeId: person.employeeId,
+        employeeName: person.name,
+        estimatedHours: hours,
+        /* Both ends of the link, so neither record is an orphan. */
+        workRequestId: id,
+        jobId: wr.jobId || null,
+        /* What makes three rows one booking. */
+        crewBookingId,
+        crewSize: going.length,
+        customerEmail: String(wr.client_email || wr.customerEmail || '').toLowerCase(),
+        address: wr.site_address || wr.siteAddress || '',
+        notes: note,
+        created_at: now,
+        updated_at: now,
+        requested_by: String(user.email).toLowerCase(),
+      };
+      await kv.set(appointmentKey(appointment.id), appointment);
+      made.push(appointment);
+    }
+
+    /*
+     * AND THE JOB IS NOW UNDER WAY, which is the half Eric asked about first.
+     * `in-progress` rather than `approved`: somebody is going on a named day.
+     * The dashboard's "Active jobs" counts this status, so the figure finally
+     * moves when the work does.
+     */
+    const updated = {
+      ...wr,
+      status: 'in-progress',
+      crewAssignedAt: now,
+      crewBookingId,
+      updated_at: now,
+    };
+    await persistWorkRequest(updated);
+
+    try {
+      notifyStaffInBackground('work_request', {
+        subject: `Crew booked — ${going.length} on site ${date}`,
+        heading: 'A job has a crew and a day',
+        rows: [
+          ['Customer', wr.client_name || wr.customerName || updated.customerEmail || '—'],
+          ['When', `${date} at ${time}`],
+          ['Who', going.map((p: any) => p.name).join(', ')],
+          ['Hours each', String(hours)],
+          ['Note', note || '—'],
+        ],
+        smsRows: ['When', 'Who'],
+        ctaLabel: 'Open the schedule',
+        ctaPath: '/master-scheduling',
+      });
+    } catch (err) {
+      console.log(`[crew] booked ${id} but could not notify: ${err}`);
+    }
+
+    console.log(`[crew] ${going.length} booked on ${id} for ${date} ${time} by ${user.email}`);
+    return c.json({
+      success: true,
+      crewBookingId,
+      appointments: made,
+      workRequest: updated,
+    }, 201);
+  } catch (error: any) {
+    console.log('[crew] booking failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not book that crew.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/schedule/appointments', async (c) => {
   try {
     const { user, admin } = await financialActor(c);
