@@ -152,6 +152,27 @@ interface SocialAccount {
 const accountsKey = (userId: string) => `social_accounts:${userId}`;
 const stateKey = (state: string) => `social_oauth_state:${state}`;
 
+/**
+ * How long a half-finished handshake stays usable.
+ *
+ * It used to be forever. The state was written with `userId` and `platform`
+ * and nothing else, so the callback's own "this authorization link has
+ * expired" branch could never fire — a state stayed valid until somebody
+ * spent it, and the rows for the ones nobody spent accumulated. Found
+ * 2026-11-30 with six of them in the table, the oldest undateable because
+ * there was nothing on it to date.
+ *
+ * Fifteen minutes is the consent screen plus a slow reader. A row older than
+ * that, or one carrying no `ts` at all (which means it predates this), is
+ * refused and deleted.
+ */
+const STATE_TTL_MS = 15 * 60 * 1000;
+
+/** Stamp a handshake with the time it began, so it can be aged out. */
+async function saveState(state: string, data: Record<string, unknown>): Promise<void> {
+  await kv.set(stateKey(state), JSON.stringify({ ...data, ts: Date.now() }));
+}
+
 async function getAccounts(userId: string): Promise<Record<string, SocialAccount>> {
   try {
     const raw = await kv.get(accountsKey(userId));
@@ -256,7 +277,7 @@ socialRouter.post(`${PREFIX}/social/connect/:platform`, async (c) => {
       // Instagram publishing runs through the Facebook Page, so both use the
       // Facebook login with the extra IG + Pages scopes.
       const state = crypto.randomUUID();
-      await kv.set(stateKey(state), JSON.stringify({ userId, platform }));
+      await saveState(state, { userId, platform });
       const scopes = [
         "public_profile",
         "pages_show_list",
@@ -283,7 +304,7 @@ socialRouter.post(`${PREFIX}/social/connect/:platform`, async (c) => {
         }, 400);
       }
       const state = crypto.randomUUID();
-      await kv.set(stateKey(state), JSON.stringify({ userId, platform }));
+      await saveState(state, { userId, platform });
       /**
        * `video.publish` is the scope that posts. `video.upload` only puts a
        * draft in the creator's inbox for them to finish by hand, which is not
@@ -377,10 +398,10 @@ socialRouter.post(`${PREFIX}/social/connect/:platform`, async (c) => {
       const state = crypto.randomUUID();
       // The instance and its client secret travel in the state, because the
       // callback has no other way to know which server it is finishing with.
-      await kv.set(stateKey(state), JSON.stringify({
+      await saveState(state, {
         userId, platform, instance,
         clientId: app.client_id, clientSecret: app.client_secret,
-      }));
+      });
 
       const authUrl =
         `${instance}/oauth/authorize` +
@@ -397,7 +418,7 @@ socialRouter.post(`${PREFIX}/social/connect/:platform`, async (c) => {
         }, 400);
       }
       const state = crypto.randomUUID();
-      await kv.set(stateKey(state), JSON.stringify({ userId, platform }));
+      await saveState(state, { userId, platform });
       /*
         `w_member_social` is self-serve; the company scopes need LinkedIn's
         Community Management approval.
@@ -430,7 +451,7 @@ socialRouter.post(`${PREFIX}/social/connect/:platform`, async (c) => {
         }, 400);
       }
       const state = crypto.randomUUID();
-      await kv.set(stateKey(state), JSON.stringify({ userId, platform }));
+      await saveState(state, { userId, platform });
       const scopes = ["threads_basic", "threads_content_publish"].join(",");
       const authUrl =
         `https://threads.net/oauth/authorize` +
@@ -447,7 +468,7 @@ socialRouter.post(`${PREFIX}/social/connect/:platform`, async (c) => {
         }, 400);
       }
       const state = crypto.randomUUID();
-      await kv.set(stateKey(state), JSON.stringify({ userId, platform }));
+      await saveState(state, { userId, platform });
       // `boards:read` is needed as well as the write scopes: a pin has to go
       // to a board, and the board list is how one gets chosen.
       const scopes = ["boards:read", "pins:read", "pins:write"].join(",");
@@ -474,7 +495,7 @@ socialRouter.post(`${PREFIX}/social/connect/:platform`, async (c) => {
         }, 400);
       }
       const state = crypto.randomUUID();
-      await kv.set(stateKey(state), JSON.stringify({ userId, platform }));
+      await saveState(state, { userId, platform });
       const scopes = platform === "youtube"
         ? ["https://www.googleapis.com/auth/youtube.upload"]
         : ["https://www.googleapis.com/auth/business.manage"];
@@ -498,7 +519,7 @@ socialRouter.post(`${PREFIX}/social/connect/:platform`, async (c) => {
       }
       const state = crypto.randomUUID();
       const verifier = makeCodeVerifier();
-      await kv.set(stateKey(state), JSON.stringify({ userId, platform, verifier }));
+      await saveState(state, { userId, platform, verifier });
 
       // `offline.access` is what yields a refresh token. Without it the
       // connection works for two hours and then silently stops.
@@ -560,8 +581,19 @@ socialRouter.get(`${PREFIX}/social/callback/:platform`, async (c) => {
     if (!stateRaw) {
       return c.html(callbackHtml(platformParam, false, "This authorization link has expired. Please try again."));
     }
-    const { userId, platform } = typeof stateRaw === "string" ? JSON.parse(stateRaw) : stateRaw;
+    const { userId, platform, ts } = typeof stateRaw === "string" ? JSON.parse(stateRaw) : stateRaw;
     await kv.del(stateKey(state));
+
+    /**
+     * Age it out. A state is single-use and the row is gone by now either
+     * way, so this only decides whether the code gets exchanged — but an
+     * unexpired-forever state is a CSRF window that never closes, and a row
+     * with no `ts` was written before this check existed and cannot be
+     * dated, so it does not get the benefit of the doubt.
+     */
+    if (typeof ts !== "number" || Date.now() - ts > STATE_TTL_MS) {
+      return c.html(callbackHtml(platformParam, false, "This authorization link has expired. Please try again."));
+    }
 
     /**
      * TikTok's handshake is its own, so it forks here rather than being bent
