@@ -19440,123 +19440,27 @@ app.get('/make-server-3eae23a6/maintenance-plans/:id/invoices', async (c) => {
   }
 });
 
-/**
- * Stripe webhook for plan billing.
+/*
+ * THE MAINTENANCE PLAN WEBHOOK IS NOT HERE. It is `handlePlanEvent` in
+ * `supabase/functions/stripe-webhooks/index.ts`, which claims an event by its
+ * `metadata.plan_id` — and the maintenance subscribe route stamps that, so
+ * maintenance billing has always settled through there.
  *
- * Separate from the store webhook because these are different businesses
- * settling into different Stripe accounts, and therefore different webhook
- * endpoints with different signing secrets. Sharing one route would mean one
- * secret verifying both, which defeats the separation the keys enforce.
+ * A `POST /maintenance-plans/webhook` used to sit at this spot. Nothing ever
+ * forwarded to it: Stripe delivers to the `stripe-webhooks` function, which is
+ * where the signing secrets live. It was a trap rather than a live fault, and
+ * D6 of tasks/subscriptions-audit-2026-11-30.md was written to delete it —
+ * two separate bugs on 2026-11-29/30 were exactly this shape, an endpoint that
+ * looked like the receiver and was not.
  *
- * Every branch re-reads the plan before writing, so a replayed or out-of-order
- * delivery cannot resurrect a cancelled plan.
+ * Reading the two side by side before deleting was worth it. The dead route
+ * carried two behaviours the live handler did not: it stamped `pastDueSince`
+ * on the account grant when a plan fell into arrears, and cleared it when the
+ * customer paid. That is the date the portal freeze measures its grace period
+ * from, so a maintenance customer whose card failed was never frozen, and one
+ * who caught up was never let back out. Both now live in `mirrorPlanArrears`
+ * beside the branches that need them.
  */
-app.post('/make-server-3eae23a6/maintenance-plans/webhook', async (c) => {
-  try {
-    const raw = await c.req.text();
-    let event: any;
-    try { event = JSON.parse(raw); } catch { return c.json({ received: false, error: 'Invalid payload.' }, 400); }
-
-    const object = event?.data?.object || {};
-    const planId = String(object?.metadata?.plan_id || '');
-    if (!planId) return c.json({ received: true, ignored: 'no plan_id metadata' });
-
-    const plan = await kv.get(`plan:${planId}`) as any;
-    if (!plan?.maintenance) return c.json({ received: true, ignored: 'plan not found' });
-
-    const now = new Date().toISOString();
-    const kind = String(object?.metadata?.kind || '');
-
-    switch (event?.type) {
-      case 'checkout.session.completed': {
-        if (kind === 'maintenance_invoice') {
-          const invoices = ((await kv.getByPrefix(`plan_invoice:${planId}:`)) || []) as any[];
-          const match = invoices.find((i) => i.checkoutSessionId === object.id);
-          if (match && match.status !== 'paid') {
-            await kv.set(`plan_invoice:${planId}:${match.id}`, { ...match, status: 'paid', paidAt: now });
-          }
-          break;
-        }
-        plan.billing = {
-          ...(plan.billing || {}),
-          status: 'active',
-          subscriptionId: object.subscription || plan.billing?.subscriptionId || null,
-          customerId: object.customer || plan.billing?.customerId || null,
-          activatedAt: plan.billing?.activatedAt || now,
-          updatedAt: now,
-        };
-        await kv.set(`plan:${planId}`, plan);
-        break;
-      }
-      case 'invoice.payment_succeeded': {
-        // Paying clears the arrears, and with them the portal freeze.
-        {
-          const paidOwner = String(plan.ownerEmail || plan.owner_email || '').toLowerCase();
-          if (paidOwner) {
-            const grantKey = `feature_grant:${paidOwner}`;
-            const grant = (await kv.get(grantKey)) as any;
-            if (grant?.pastDueSince) {
-              await kv.set(grantKey, { ...grant, pastDueSince: undefined, lastSubscriptionStatus: 'active', updatedAt: now });
-            }
-          }
-        }
-        plan.billing = {
-          ...(plan.billing || {}),
-          status: 'active',
-          lastPaymentAt: now,
-          currentPeriodEnd: object?.lines?.data?.[0]?.period?.end
-            ? new Date(object.lines.data[0].period.end * 1000).toISOString()
-            : plan.billing?.currentPeriodEnd || null,
-          updatedAt: now,
-        };
-        await kv.set(`plan:${planId}`, plan);
-        break;
-      }
-      case 'invoice.payment_failed': {
-        // Do not cancel on a failed payment — Stripe retries, and cutting
-        // service off on the first miss loses customers who simply need a new
-        // card. Flag it and let a person decide.
-        plan.billing = { ...(plan.billing || {}), status: 'past_due', lastFailureAt: now, updatedAt: now };
-        await kv.set(`plan:${planId}`, plan);
-
-        /**
-         * Mirror the arrears onto the account grant.
-         *
-         * The portal freeze reads one key by exact name on every request. It
-         * could not afford to scan every plan looking for one belonging to the
-         * caller, so the plan tells the grant instead. Stamped once: if the
-         * account is already known to be behind, the original date stands.
-         */
-        const planOwner = String(plan.ownerEmail || plan.owner_email || '').toLowerCase();
-        if (planOwner) {
-          const grantKey = `feature_grant:${planOwner}`;
-          const grant = (await kv.get(grantKey)) as any;
-          if (grant) {
-            await kv.set(grantKey, {
-              ...grant,
-              lastSubscriptionStatus: 'past_due',
-              pastDueSince: grant.pastDueSince || now,
-              updatedAt: now,
-            });
-          }
-        }
-        break;
-      }
-      case 'customer.subscription.deleted': {
-        plan.billing = { ...(plan.billing || {}), status: 'cancelled', cancelledAt: now, updatedAt: now };
-        await kv.set(`plan:${planId}`, plan);
-        break;
-      }
-      default:
-        return c.json({ received: true, ignored: event?.type || 'unknown' });
-    }
-
-    return c.json({ received: true, planId, type: event?.type });
-  } catch (error: any) {
-    console.log('maintenance webhook error:', error);
-    return c.json({ received: false, error: error.message || 'Webhook processing failed.' }, 500);
-  }
-});
 
 // ── DROPSHIPPER OPERATIONS ───────────────────────────────────────────────────
 // Provider credentials are never returned to a browser; management routes need

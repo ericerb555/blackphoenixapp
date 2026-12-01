@@ -245,7 +245,7 @@ either verifying with Stripe or being deleted. The honest version is to delete i
 Stripe renews subscriptions, and a hand-triggered renewal on a record nothing
 bills is how D1 becomes a double charge.
 
-### D6 — an orphan webhook route, which is how D1-class bugs get written
+### D6 — an orphan webhook route, which is how D1-class bugs get written — **FIXED 2026-12-01**
 
 `POST /maintenance-plans/webhook` exists in `index.tsx` and **nothing forwards to
 it**. The real handler is `handlePlanEvent` in the `stripe-webhooks` function,
@@ -257,6 +257,37 @@ The orphan is a trap rather than a live fault: the next person reading it will
 believe maintenance events arrive there. Two separate bugs on 2026-11-29/30 were
 exactly this shape — an endpoint that looked like the receiver and was not.
 Delete it, or make it the receiver and delete the branch in `handlePlanEvent`.
+
+**Fixed 2026-12-01 — and it was not only a trap.** Read against the live
+handler before deleting, the dead route turned out to carry **two behaviours
+`handlePlanEvent` did not have**:
+
+- `invoice.payment_failed` — stamp `pastDueSince` on `feature_grant:{email}`
+- `invoice.payment_succeeded` — clear it
+
+That field is what `accountStanding.ts` measures the fifteen-day portal freeze
+from, read by exact key on every request. `handlePortalPlanEvent` does this for
+portal tier subscriptions, but it only claims events carrying `bp_tier_id`, and
+a maintenance subscription carries `plan_id` — so maintenance events land in
+`handlePlanEvent`, which never touched the grant.
+
+In production that meant **a maintenance customer whose card failed was never
+frozen, and one who paid their way out of arrears was never let back out.** No
+customer has hit it, because no maintenance plan has ever been sold (see §1), so
+nothing needs correcting in the data.
+
+Both behaviours now live in `mirrorPlanArrears` in `stripe-webhooks/index.ts`,
+called from the two branches that need them. Only an EXISTING grant is updated:
+a maintenance customer may hold no portal entitlement at all, and inventing a
+grant row carrying nothing but a debt would put a record every limit and cohort
+query reads into the ledger for somebody who never bought access. The arrears
+date is stamped once rather than on each retry, for the same reason the
+subscription branch gives — restamping would push the freeze deadline back for
+ever.
+
+The route is gone, and the spot where it stood says where the real receiver is.
+A silent deletion invites somebody to add it back.
+`tests/planArrearsReachTheAccount.test.ts` holds both halves.
 
 ### D7 — the subscription settings screen saves to one browser and nothing reads it
 
@@ -312,7 +343,9 @@ the office is prompted for a reason — not whether the button exists.
 2. ~~**D3, cancellation.**~~ **Done 2026-11-30** — and running it once on Eric's
    own subscription answers step 1 as a side effect, because the route records
    which Stripe mode the subscription was in.
-3. **D6, the orphan route.** Ten minutes, and it stops the next bug.
+3. ~~**D6, the orphan route.**~~ **Done 2026-12-01** — and reading it before
+   deleting it found two behaviours the live handler was missing, which is the
+   argument for never deleting dead code unread.
 4. **D4 for the customer audience only** — one tier, one Stripe price — because
    D1 cannot be closed without it. The rest of U3+ can follow at its own pace.
 5. **D1**, once there is a tier to point at: move the two customer-facing screens
