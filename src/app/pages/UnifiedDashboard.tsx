@@ -570,6 +570,7 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
         { label: 'Projects', path: '/projects-new', icon: Building2, color: 'blue', description: 'Project management and tracking' },
         { label: 'Phoenix Exchange', path: '/bid-room', icon: Target, color: 'amber', description: 'Quick access to bidding center', badge: 'QUICK' },
         { label: 'Job Financials', path: '/job-tracking-hub', tab: 'job-financial', icon: DollarSign, color: 'green', description: 'Job costs and budgets' },
+        { label: 'Work Board', path: '/work-board', icon: Users, color: 'emerald', description: 'Every job and everybody — jobs with nobody on them first', badge: 'NEW' },
         { label: 'Master Schedule', path: '/job-tracking-hub', tab: 'master-schedule', icon: Calendar, color: 'purple', description: 'Company-wide scheduling' },
         { label: 'Service Schedule', path: '/job-tracking-hub', tab: 'service-schedule', icon: Clock, color: 'cyan', description: 'Service appointments' },
         { label: 'Change Orders', path: '/job-tracking-hub', tab: 'change-orders', icon: Edit2, color: 'yellow', description: 'Project change management' },
