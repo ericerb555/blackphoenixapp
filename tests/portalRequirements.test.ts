@@ -1,0 +1,215 @@
+/**
+ * What an invited person is asked for, and what survives a reconcile.
+ *
+ * Eric, 2026-12-01: "when i invite a enployee to a portal i expect them to
+ * have anytihng then need to fill out sent to there portal" — "they can choose
+ * 1099 sub as well."
+ *
+ * The two tests that matter most here are the ones about NOT changing things:
+ * the live vendor intake keeps its three task ids, and a document somebody has
+ * already uploaded is never asked for twice.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  PORTAL_TYPES, requirementsFor, capabilitiesFor, portalIsGated, taxPathOf,
+  reconcileRequirements, requirementsComplete, isPortalType,
+} from '../supabase/functions/server/portalRequirements.ts';
+
+const ids = (portal: string, context?: any) =>
+  requirementsFor(portal, context).map((r) => r.id);
+
+/* ── the employee, and the choice Eric added ─────────────────────────────── */
+
+test('AN INVITED EMPLOYEE IS ASKED TO CHOOSE FIRST', () => {
+  const list = requirementsFor('employee');
+  assert.equal(list[0].id, 'tax_path', 'the choice decides the rest, so it leads');
+  assert.equal(list[0].kind, 'choice');
+  assert.deepEqual(list[0].options?.map((o) => o.value), ['employee_w4', 'independent_contractor_1099']);
+});
+
+test('the W-4 path asks for employment forms and a background authorisation', () => {
+  assert.deepEqual(ids('employee'), ['tax_path', 'identity', 'w9_or_tax', 'background']);
+  const forms = requirementsFor('employee').find((r) => r.id === 'w9_or_tax');
+  assert.match(String(forms?.label), /W-4/);
+});
+
+test('CHOOSING 1099 MAKES THEM A SUBCONTRACTOR, paperwork and all', () => {
+  const context = { taxClassification: { requestedPath: 'independent_contractor_1099' } };
+  assert.deepEqual(ids('employee', context), ['tax_path', 'identity', 'w9_or_tax', 'insurance']);
+
+  const forms = requirementsFor('employee', context).find((r) => r.id === 'w9_or_tax');
+  assert.match(String(forms?.label), /W-9/, 'a contractor files a W-9, not a W-4');
+
+  /*
+   * And the background authorisation is gone while a certificate of insurance
+   * has appeared — the old code swapped only the tax form and left a
+   * contractor being asked for employee paperwork.
+   */
+  assert.ok(!ids('employee', context).includes('background'));
+  assert.ok(ids('employee', context).includes('insurance'));
+});
+
+test('absent, blank or unrecognised classification means the employee path', () => {
+  for (const c of [undefined, null, {}, { taxClassification: null },
+    { taxClassification: { requestedPath: '' } },
+    { taxClassification: { requestedPath: 'something_else' } }]) {
+    assert.equal(taxPathOf(c as any), 'employee_w4', JSON.stringify(c));
+  }
+  /*
+   * The safe default to SHOW is the one that asks for more. A document asked
+   * for and not needed is recoverable; paying somebody as a contractor who
+   * should have been on payroll is not.
+   */
+  assert.ok(ids('employee', {}).includes('background'));
+});
+
+/* ── nothing that already worked changes ─────────────────────────────────── */
+
+test("THE LIVE VENDOR'S THREE TASK IDS ARE UNCHANGED", () => {
+  /*
+   * One real intake exists from the public application path, a vendor, with
+   * three required tasks. Its ids are `identity`, `w9_or_tax` and `insurance`.
+   * Renaming any of them would orphan that person's uploads.
+   */
+  assert.deepEqual(ids('vendor'), ['identity', 'w9_or_tax', 'insurance']);
+  assert.deepEqual(ids('subcontractor'), ['identity', 'w9_or_tax', 'insurance']);
+  assert.deepEqual(ids('property_manager'), ['identity', 'insurance']);
+});
+
+test('THE EIGHT UNDECIDED PORTALS ASK FOR NOTHING, rather than something invented', () => {
+  /*
+   * These lists are now actually delivered. The old base task required a
+   * government photo ID of EVERY portal type — harmless while invites got an
+   * empty list, and the moment they do not, it starts demanding a driving
+   * licence from a customer invited to read a quote.
+   */
+  for (const portal of ['customer', 'landlord', 'tenant', 'investor', 'advertiser',
+    'condo_manager', 'condo_association', 'territory_owner']) {
+    assert.deepEqual(requirementsFor(portal), [], portal);
+  }
+});
+
+test('an unknown portal type gets nothing, not a default set', () => {
+  for (const v of ['', null, undefined, 'admin', 'owner', 'EMPLOYEE ', 42, {}]) {
+    assert.deepEqual(requirementsFor(v as any), [], JSON.stringify(v));
+    assert.equal(isPortalType(v), false, JSON.stringify(v));
+  }
+});
+
+/* ── the gate ────────────────────────────────────────────────────────────── */
+
+test('GATED WHERE THE PAPERWORK MAKES THE WORK LAWFUL, and nowhere else', () => {
+  // Eric: "Gate only where it matters."
+  assert.equal(portalIsGated('employee'), true);
+  assert.equal(portalIsGated('subcontractor'), true);
+  for (const open of ['customer', 'vendor', 'landlord', 'tenant', 'investor',
+    'advertiser', 'property_manager', 'condo_manager', 'condo_association',
+    'territory_owner']) {
+    assert.equal(portalIsGated(open), false, open);
+  }
+  assert.equal(portalIsGated('nonsense'), false);
+});
+
+/* ── what they can do ────────────────────────────────────────────────────── */
+
+test('EVERY PORTAL SAYS WHAT IT IS FOR — all twelve, none empty', () => {
+  for (const portal of PORTAL_TYPES) {
+    const can = capabilitiesFor(portal);
+    assert.ok(can.length >= 3, `${portal} should say at least three things, got ${can.length}`);
+    for (const line of can) {
+      assert.equal(typeof line, 'string');
+      assert.ok(line.trim().length > 20, `${portal}: "${line}" is too thin to be useful`);
+    }
+  }
+});
+
+test("the landlord is told tenant invitations are theirs to send", () => {
+  /*
+   * A standing rule: a tenant is invited by their landlord, not by Black
+   * Phoenix, because invitation authority follows the real-world
+   * relationship. The landlord's own portal is the place that sentence lands.
+   */
+  assert.ok(capabilitiesFor('landlord').some((l) => /tenant/i.test(l) && /yours/i.test(l)));
+});
+
+test('an unknown portal promises nothing', () => {
+  assert.deepEqual(capabilitiesFor('nope'), []);
+  assert.deepEqual(capabilitiesFor(null), []);
+});
+
+/* ── reconcile: the retrofit, and what it must not touch ─────────────────── */
+
+test('RECONCILE FILLS AN EMPTY LIST — the ten invited people', () => {
+  const fresh = requirementsFor('employee');
+  const merged = reconcileRequirements([], fresh);
+  assert.deepEqual(merged.map((r) => r.id), ['tax_path', 'identity', 'w9_or_tax', 'background']);
+  assert.ok(merged.every((r) => r.status === 'pending'));
+});
+
+test('WORK ALREADY DONE IS NEVER ASKED FOR AGAIN', () => {
+  const existing = [
+    { id: 'identity', label: 'Old wording', required: true, status: 'complete', submittedAt: 'T1', reviewedAt: 'T2' },
+    { id: 'w9_or_tax', label: 'Old wording', required: true, status: 'submitted', submittedAt: 'T3' },
+  ];
+  const merged = reconcileRequirements(existing, requirementsFor('vendor'));
+
+  const identity = merged.find((r) => r.id === 'identity')!;
+  assert.equal(identity.status, 'complete', 'a completed item stays complete');
+  assert.equal((identity as any).submittedAt, 'T1');
+  assert.equal((identity as any).reviewedAt, 'T2');
+  /* The wording is refreshed, because that is the current sentence. */
+  assert.match(identity.label, /photo ID/);
+
+  assert.equal(merged.find((r) => r.id === 'w9_or_tax')!.status, 'submitted');
+  /* And the item they had not been asked for yet appears, pending. */
+  assert.equal(merged.find((r) => r.id === 'insurance')!.status, 'pending');
+});
+
+test('a requirement no longer asked for drops off', () => {
+  const existing = [{ id: 'retired_thing', required: true, status: 'pending' }];
+  const merged = reconcileRequirements(existing, requirementsFor('property_manager'));
+  assert.deepEqual(merged.map((r) => r.id), ['identity', 'insurance']);
+});
+
+test('switching to 1099 mid-onboarding keeps the documents that still apply', () => {
+  /*
+   * They uploaded ID and a W-9, then elected 1099. ID and the tax document
+   * still apply and must not reset; the background authorisation goes and a
+   * certificate of insurance appears.
+   */
+  const existing = reconcileRequirements([], requirementsFor('employee')).map((r) =>
+    r.id === 'identity' || r.id === 'w9_or_tax' ? { ...r, status: 'complete' } : r);
+
+  const merged = reconcileRequirements(
+    existing,
+    requirementsFor('employee', { taxClassification: { requestedPath: 'independent_contractor_1099' } }),
+  );
+  assert.deepEqual(merged.map((r) => r.id), ['tax_path', 'identity', 'w9_or_tax', 'insurance']);
+  assert.equal(merged.find((r) => r.id === 'identity')!.status, 'complete');
+  assert.equal(merged.find((r) => r.id === 'w9_or_tax')!.status, 'complete');
+  assert.equal(merged.find((r) => r.id === 'insurance')!.status, 'pending');
+});
+
+test('rubbish in the stored list does not break the merge', () => {
+  const merged = reconcileRequirements(
+    [null, undefined, {}, { id: '' }, 'nonsense'] as any,
+    requirementsFor('vendor'),
+  );
+  assert.deepEqual(merged.map((r) => r.id), ['identity', 'w9_or_tax', 'insurance']);
+});
+
+/* ── done or not ─────────────────────────────────────────────────────────── */
+
+test('complete means every REQUIRED item is complete', () => {
+  assert.equal(requirementsComplete([]), true, 'nothing required is nothing outstanding');
+  assert.equal(requirementsComplete([{ required: true, status: 'complete' }]), true);
+  assert.equal(requirementsComplete([{ required: true, status: 'submitted' }]), false,
+    'submitted is not approved');
+  assert.equal(requirementsComplete([{ required: true, status: 'rejected' }]), false);
+  assert.equal(requirementsComplete([
+    { required: true, status: 'complete' },
+    { required: false, status: 'pending' },
+  ]), true, 'an optional item does not hold the gate shut');
+  assert.equal(requirementsComplete(null as any), true);
+});
