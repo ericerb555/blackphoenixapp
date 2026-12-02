@@ -15,6 +15,7 @@ import { useUserData } from '../../lib/hooks/useUserData';
 import { useAuth } from '../../contexts/AuthContext';
 import { publicAnonKey } from '../../utils/supabase/info';
 import { supabase } from '../../lib/supabase';
+import { CONTACT_EMAIL } from '../../lib/companyContact';
 import { API_BASE_URL } from '../../lib/apiConfig';
 
 const DEALS_BASE = `${API_BASE_URL}/make-server-3eae23a6`;
@@ -501,7 +502,7 @@ export default function DealsOffersSection({ portalType, storageKey }: Props) {
                 ))}
               </div>
 
-              <p className="text-center text-gray-600 text-xs">Plans activate immediately. Cancel anytime. Questions? Contact us at info@theblackphoenixcompany.com</p>
+              <p className="text-center text-gray-600 text-xs">Plans activate immediately. Cancel anytime. Questions? Contact us at {CONTACT_EMAIL}</p>
             </div>
           </div>
         </div>
