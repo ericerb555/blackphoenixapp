@@ -1764,3 +1764,57 @@ about was not the task. Starting point for whoever picks it up: whatever the
 page does on mount that can wait forever — a fetch with no timeout, or an
 effect that never settles — since "never reported" means the harness got no
 result rather than an error.
+
+
+---
+
+## The HR roster is a whole-array write, and it overwrote a change mid-flight
+
+Found 2026-12-02, while setting Codey Parsons's rates on Eric's instruction
+("add him to the roster 1099" / "put him at 30 an hour" / "bill out 65").
+
+`HREmployeeHub` holds the roster in React state and saves it like this:
+
+    useEffect(() => { saveDual('hr_employees', employees); }, [employees]);
+
+Every change writes **the entire array**, last-wins, to
+`hr_employees_<signed-in user id>`. Two consequences, and the second is not
+hypothetical.
+
+**1. The key is per OWNER, not per employee.** `saveDual` builds
+`<key>_<uuid>` from the session's user id, so
+`hr_employees_1a9f3ae4-…` is Eric's whole roster — that uuid is his account,
+which happens also to be the id of his own employee row because it was seeded
+from his account. Writing a new `hr_employees_<codey id>` key would have
+created Codey's own private roster, invisible to Eric. Anything adding a person
+has to append to the owner's array.
+
+**2. It overwrote a write that had already landed.** A row for Codey was
+appended with `workerType: 'w9'`, `payRate: 30`, `billRate: 65`,
+`startDate: '2026-11-30'`. Read back a minute later, the roster held a
+different Codey: `w2`, `payRate: 0`, `billRate: 0`,
+`startDate: '2026-12-02'` — the shape the page's own mapping produces
+(`HREmployeeHub.tsx:245` defaults `workerType` to `'w2'` for anything that
+is not exactly `'w9'`). The page had rebuilt the array from its own source and
+saved the lot over the top. Re-applied, and it is correct now.
+
+So a pay rate set anywhere other than that page can be silently reverted by
+somebody simply having the page open. The same is true of two people editing
+the roster at once: the second save wins entirely, and the first person's edit
+is gone with no conflict and no message.
+
+**Related and already avoided:** `POST /job-financials/kv` has exactly this
+shape for job costs, which is why receipts got an append-only route of their
+own (`jobReceipts.tsx`) rather than reusing it.
+
+**What it needs:** the roster saved per-person rather than per-array — an
+append/patch route keyed on the employee, the way receipts now work — or at
+minimum a version check so a stale array is refused instead of applied.
+
+**Also worth knowing:** `workerType` is spelled `'w2' | 'w9'`, NOT
+`'1099'`. Line 245 coerces anything that is not `'w9'` back to `'w2'`, so
+writing the literal "1099" silently files a contractor as a W-2 employee.
+
+**Why it is not fixed here:** it is a rewrite of how an existing screen
+persists, on live employee records, and Eric had asked for one person's rates
+rather than a refactor.
