@@ -336,3 +336,57 @@ test('the portal read is public, and the page is routed', () => {
   assert.match(app, /'my-estimate'/, 'the page is not public');
   assert.match(app, /PREFIX_ROUTES[^\n]*my-estimate/, 'the token in the path will not route');
 });
+
+/* ── the drive, on the customer's own page ───────────────────────────────── */
+
+/*
+ * The travel line is a new `kind`, and `customerFacingLines` passes anything
+ * it does not merge straight through. These pin that, because the failure mode
+ * is the one the quote projections already taught: a line silently dropped
+ * from a view whose total still includes it, so the breakdown does not add up
+ * and the page looks like it is hiding something.
+ */
+test('a travel line reaches the customer, itemised, with its own arithmetic', () => {
+  const lines = customerFacingLines([
+    { kind: 'labour', label: 'Load out and haul', cost: 200, quantity: 5, unitCost: 40 },
+    { kind: 'disposal', label: 'Disposal — wood', cost: 100, quantity: 1, unitCost: 100 },
+    { kind: 'trip', label: 'Truck and dump fee', cost: 85, quantity: 1, unitCost: 85 },
+    {
+      kind: 'travel', label: 'Travel beyond our area', cost: 40,
+      quantity: 20, unitCost: 2, from: '01970 is about 25 miles out',
+    },
+  ]);
+
+  const travel = lines.find((l: any) => l.kind === 'travel');
+  assert.ok(travel, 'the travel line must survive the projection');
+  assert.equal(travel.cost, 40);
+  assert.equal(travel.quantity, 20, 'the miles stay — this line IS the price, not a rate behind one');
+  assert.ok(String(travel.from).includes('01970'));
+});
+
+test('the lines a customer sees add up to what the travel line was added to', () => {
+  const stored = [
+    { kind: 'labour', label: 'Load out and haul', cost: 200 },
+    { kind: 'disposal', label: 'Disposal — wood', cost: 100 },
+    { kind: 'trip', label: 'Truck and dump fee', cost: 85 },
+    { kind: 'travel', label: 'Travel beyond our area', cost: 40 },
+  ];
+  const shown = customerFacingLines(stored);
+  const sumOf = (ls: any[]) => Math.round(ls.reduce((s, l) => s + (Number(l.cost) || 0), 0) * 100) / 100;
+  assert.equal(sumOf(shown), sumOf(stored));
+});
+
+test('the postcode is read back on the customer view, like the rest of what they told us', () => {
+  const view = customerEstimateView({
+    id: 'est_1', status: 'issued', zip: '03079',
+    cost: { low: 1, likely: 2, high: 3 }, lines: [],
+  });
+  assert.equal(view!.zip, '03079');
+});
+
+test('an estimate priced before postcodes were asked for reads back null, not undefined', () => {
+  const view = customerEstimateView({
+    id: 'est_2', status: 'issued', cost: { low: 1, likely: 2, high: 3 }, lines: [],
+  });
+  assert.equal(view!.zip, null);
+});

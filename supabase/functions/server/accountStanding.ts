@@ -40,7 +40,14 @@
  * decides lockout, and on lockout the safe direction is open.
  */
 
-/** Days past due before the portal freezes. Eric's number, not a default. */
+/**
+ * Days past due before the portal freezes. Eric's number, not a default.
+ *
+ * Still the default, and still the number this module uses when nobody says
+ * otherwise. It can now be overridden per call from the saved subscription
+ * settings — see `graceDays` below and `subscriptionSettings.ts` — because
+ * an owner changing their own dunning window should not need a deploy.
+ */
 export const GRACE_DAYS = 15;
 
 export type StandingState = 'ok' | 'warning' | 'frozen' | 'deactivated';
@@ -54,6 +61,16 @@ export interface StandingInputs {
   deactivation?: { active?: boolean; reason?: string; by?: string; at?: string } | null;
   /** From `trustedRole` — app_metadata only, never anything the browser wrote. */
   role?: string;
+  /**
+   * How long an account in arrears keeps its portal, in days.
+   *
+   * Passed in rather than read here, because this module stays pure: it is the
+   * one deciding whether a paying customer is locked out, and every branch of
+   * it has to be provable without a store behind it. An absent or nonsensical
+   * value falls back to `GRACE_DAYS`, so a settings record that fails to load
+   * cannot shorten anybody's window.
+   */
+  graceDays?: number;
   now?: Date;
 }
 
@@ -146,7 +163,10 @@ export function accountStanding(input: StandingInputs): Standing {
   const since = asDate(input.grant?.pastDueSince)
     || asDate(input.planBilling?.lastFailureAt)
     || now;
-  const graceEnds = new Date(since.getTime() + GRACE_DAYS * DAY);
+  const graceDays = Number.isFinite(Number(input.graceDays)) && Number(input.graceDays) >= 1
+    ? Math.floor(Number(input.graceDays))
+    : GRACE_DAYS;
+  const graceEnds = new Date(since.getTime() + graceDays * DAY);
   const daysPastDue = Math.max(0, Math.floor((now.getTime() - since.getTime()) / DAY));
 
   if (now.getTime() < graceEnds.getTime()) {

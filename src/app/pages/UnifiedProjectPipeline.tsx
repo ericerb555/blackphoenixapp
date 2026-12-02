@@ -43,7 +43,7 @@ import { toast } from 'sonner';
  * outline, a blue-and-indigo gradient with a 2px border, and three orange
  * gradients carrying a drop shadow — none of which appears anywhere else.
  */
-import { ACTION_QUIET_LG, ACTION_QUIET, ACTION_GO, ACTION_PRIMARY } from '../lib/actionButtons';
+import { ACTION_QUIET_LG, ACTION_QUIET, ACTION_QUIET_SM, ACTION_GO, ACTION_PRIMARY } from '../lib/actionButtons';
 import { BackToDashboard } from '../components/BackToDashboard';
 import { QuoteToContractEditor } from '../components/QuoteToContractEditor';
 import PanelErrorBoundary from '../components/PanelErrorBoundary';
@@ -376,7 +376,18 @@ export default function UnifiedProjectPipeline() {
    * than on a calendar he has to cross-reference. The roster is the time-clock
    * roster, which is the same list the availability rule judges against.
    */
+  /**
+   * The roster, and — once a day is chosen — whether each person can work it.
+   *
+   * Eric, 2026-12-01: *"i should have a list of all employes to pick from it
+   * should tell me if they are off"*. This block listed names only, so the
+   * first anybody knew about a call-out was the booking being refused. The
+   * standing comes from `/schedule/board`, which runs `availabilityOn` — the
+   * one copy of that rule. Working it out here would be a second opinion about
+   * who is free, and the one that loses.
+   */
   const [roster, setRoster] = useState<Array<{ id: string; name?: string; email?: string }>>([]);
+  const [standing, setStanding] = useState<Record<string, { available: boolean; hoursFree: number; reason: string; role?: string }>>({});
   const [crewDate, setCrewDate] = useState('');
   const [crewTime, setCrewTime] = useState('08:00');
   const [crewHours, setCrewHours] = useState(8);
@@ -452,6 +463,43 @@ export default function UnifiedProjectPipeline() {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  /*
+   * Who is off on the day being booked.
+   *
+   * Re-read when the date changes, because that is when the answer changes.
+   * A failure leaves the map empty, and an empty map renders as "standing
+   * unknown" rather than as "everybody is free" — the server still refuses a
+   * real clash, so the worst case is a refusal somebody could have been warned
+   * about, not a double booking.
+   */
+  useEffect(() => {
+    if (!crewDate) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/make-server-3eae23a6/schedule/board?date=${encodeURIComponent(crewDate)}`,
+          { headers: await authedHeaders() },
+        );
+        const data = await res.json().catch(() => null);
+        if (cancelled || !res.ok || !data?.success) return;
+        const map: Record<string, any> = {};
+        for (const p of (data.employees || [])) {
+          map[String(p.id)] = {
+            available: Boolean(p.available),
+            hoursFree: Number(p.hoursFree) || 0,
+            reason: String(p.reason || ''),
+            role: String(p.role || ''),
+          };
+        }
+        setStanding(map);
+      } catch {
+        /* Left empty on purpose; see above. */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [crewDate]);
 
   /**
    * Book the crew, in one action, for the job on screen.
@@ -2338,18 +2386,46 @@ export default function UnifiedProjectPipeline() {
                           className="rounded-lg border border-[#2A2A2A] bg-[#0a0a0a] px-3 py-2 text-sm text-white" />
                       </div>
 
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        {roster.map((person) => {
+                      {/*
+                        EVERYBODY, AND WHETHER THEY ARE OFF — see `standing`.
+                        Free first; anybody who cannot work that day is shown
+                        with the reason and cannot be ticked, because the server
+                        refuses the whole booking if one person in it is
+                        unavailable.
+                      */}
+                      <div className="mt-2 grid gap-1 sm:grid-cols-2">
+                        {[...roster].sort((a, b) => {
+                          const sa = standing[a.id]?.available === false ? 1 : 0;
+                          const sb = standing[b.id]?.available === false ? 1 : 0;
+                          return sa - sb;
+                        }).map((person) => {
                           const on = crewPicked.includes(person.id);
+                          const how = standing[person.id];
+                          const cannot = how?.available === false;
                           return (
                             <button
                               key={person.id}
+                              disabled={cannot}
+                              title={cannot ? how?.reason : how ? `${how.hoursFree}h free` : 'Standing unknown for this day'}
                               onClick={() => setCrewPicked((picked) => (
                                 on ? picked.filter((p) => p !== person.id) : [...picked, person.id]
                               ))}
-                              className={on ? ACTION_GO : ACTION_QUIET}
+                              className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition disabled:cursor-not-allowed ${
+                                cannot
+                                  ? 'border-amber-500/20 bg-amber-500/5 text-gray-400 opacity-70'
+                                  : on
+                                    ? 'border-emerald-500/50 bg-emerald-500/10 text-white'
+                                    : 'border-[#2A2A2A] bg-[#0a0a0a] text-white hover:border-gray-600'
+                              }`}
                             >
-                              {person.name || person.email || person.id}
+                              <span className="min-w-0 truncate">
+                                {person.name || person.email || person.id}
+                              </span>
+                              <span className={`shrink-0 font-semibold ${
+                                cannot ? 'text-amber-400' : how ? 'text-gray-500' : 'text-gray-600'
+                              }`}>
+                                {cannot ? `OFF — ${how?.reason}` : how ? `${how.hoursFree}h free` : '?'}
+                              </span>
                             </button>
                           );
                         })}
@@ -2366,6 +2442,18 @@ export default function UnifiedProjectPipeline() {
                         Each person gets their own appointment, so the schedule stays right.
                         Anybody who cannot work that day stops the whole booking.
                       </p>
+                      {/* The whole board, on this job and this day, for when the
+                          question is "what else is on that week". */}
+                      <button
+                        onClick={() => {
+                          const q = new URLSearchParams({ job: String(selectedItem.id) });
+                          if (crewDate) q.set('date', crewDate);
+                          window.location.assign(`/work-board?${q.toString()}`);
+                        }}
+                        className={`mt-2 ${ACTION_QUIET_SM}`}
+                      >
+                        Open the work board for this job
+                      </button>
                     </>
                   )}
                 </div>

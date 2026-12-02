@@ -101,7 +101,7 @@ company unable to take a payment, with the screen showing it as configured.
 
 ## 2. The defects, worst first
 
-### D1 — `/subscriptions/checkout` bills ONCE and tells the record it will renew
+### D1 — `/subscriptions/checkout` bills ONCE and tells the record it will renew — **THE LIE IS FIXED 2026-12-01; THE PLAN IS STILL UNPRICED**
 
 **Severity: a customer pays for a subscription they do not have.**
 
@@ -138,7 +138,43 @@ one-off sale is wanted, it must not write a `subscription:` record or an
 **Blocked on:** a customer-audience tier with a Stripe price (see D4). The
 customer portal's `premium` at $49 is not in the catalogue today.
 
-### D2 — two stores disagree about who is subscribed
+**Done 2026-12-01 — everything that did not need the price decision.** The
+defect was never only "the plan is unpriced"; it was that the platform charged
+for it anyway and wrote a record saying it would renew. That half is closed:
+
+- **The $49 plan is refused.** The route defaulted `plan` to `'premium'` and
+  `amount` to `49` and had an `if` permitting exactly that pair — a price in
+  no catalogue and no price map. It now requires a `type` and a price that
+  matches PORTAL_UPGRADE_PRICES, and says *"nothing has been charged"* when it
+  refuses.
+- **A real subscription cannot be sold here.** If the catalogue holds a
+  purchasable tier under the posted name, the route answers 409 and names
+  `/plan-checkout`. One route billing once while another bills monthly for the
+  same product is how a customer ends up paying twice.
+- **The record says what it is:** `oneOff: true`, `recurs: false`,
+  `autoRenew: false`, `renewsHow` in plain words, and `coversUntil` where
+  `renewalDate` used to be — what a payment covers is a fact; when we would
+  charge again was not. This also disarms the reverse failure: a renewal job
+  wired to these records can no longer find a row claiming a mandate.
+- **The customer portal asks what is for sale** (`/me/upgrade-options`), takes
+  only a `source: 'catalogue'` tier, and buys it through `/plan-checkout`.
+  With nothing purchasable the card reads *"Not on sale yet — ask the
+  office"* and the button is disabled.
+- **Four untrue claims came off the selection modal:** "$49/month" (it did not
+  recur), "Save 20% with annual billing" (there is no annual option),
+  "14-day free trial" and "No credit card required" (there is no trial and a
+  card was taken at once).
+- **PortalUpgradeModal now says at the point of sale** that its hardcoded
+  ladders are single payments covering one period, not a subscription. That
+  notice is removed by D4, not by another edit to the copy.
+
+**What is still open, and it is one decision:** is there a customer plan, at
+what price? Until a customer-audience tier exists with a recurring Stripe
+price, the portal's paid card stays switched off — which is the honest state,
+not a regression. `tests/oneOffIsNotASubscription.test.ts` holds all of the
+above.
+
+### D2 — two stores disagree about who is subscribed — **FIXED 2026-12-01**
 
 **Severity: every screen can be right and still disagree.**
 
@@ -158,6 +194,38 @@ truth; `subscription:` becomes either a view over it or a store for genuine
 one-off sales under a different name. Either way `GET /subscriptions` has to read
 whichever one is truth, and the hours fields need to live wherever renewal can
 reach them.
+
+**Fixed 2026-12-01.** `GET /subscriptions` is now a view over BOTH stores, and
+every row says which it came from: `stripe` (billed, and the record access is
+decided from), `trial` (granted by hand, no card, it simply ends), `granted`
+(access somebody gave) or `one-off` (a single payment covering one period —
+what D1 stopped calling a subscription).
+
+The legacy records were projected rather than migrated, deliberately. Moving
+them into `feature_grant:` would make them look like subscriptions, which is
+the mistake D1 just undid; deleting them would lose sales. So they stay where
+they are and the view says what each one is. `subscriptionsView.ts` is pure;
+the KV reads stay in the route.
+
+**What this changed on the screen, which is where the fault was visible:**
+
+- Eric's subscription — the only real one on the platform — appears on the
+  subscriptions list for the first time, with the tier name and price read from
+  `plan_tier:`.
+- The ten hand-placed trials appear too, labelled as trials. A trial read as a
+  subscriber is how a customer base gets over-reported.
+- The two demo rows are labelled "Demo record, not a sale".
+- **Only billed rows count as revenue.** The hub summed every row, which counted
+  trials, grants and a single payment recorded months ago. It now sums live
+  Stripe rows only.
+- **An unknown price is no longer reported as free.** `normalizeSubscription`
+  coerced a missing amount to 0; a Stripe row whose tier cannot be found now
+  carries `null`, the row prints "price not recorded", and
+  `monthlyRecurring` refuses to state a total at all when one live price is
+  missing — a total that is quietly short is worse than no total.
+
+`tests/subscriptionsView.test.ts` holds it, with the live record shapes as
+fixtures.
 
 ### D3 — nothing can be cancelled, by anyone, from anywhere — **FIXED 2026-11-30**
 
@@ -289,7 +357,7 @@ The route is gone, and the spot where it stood says where the real receiver is.
 A silent deletion invites somebody to add it back.
 `tests/planArrearsReachTheAccount.test.ts` holds both halves.
 
-### D7 — the subscription settings screen saves to one browser and nothing reads it
+### D7 — the subscription settings screen saves to one browser and nothing reads it — **FIXED 2026-12-01**
 
 **Severity: it reports success for work it did not do.**
 
@@ -315,6 +383,40 @@ policy.
 false would mean a subscriber who cannot stop paying us, which is the chargeback
 generator D3 was fixed to avoid. If that toggle stays, it should govern whether
 the office is prompted for a reason — not whether the button exists.
+
+**Fixed 2026-12-01.** The decision above was taken the honest way round: the
+screen now governs what it can, and SAYS what it cannot.
+
+- **Stored on the server.** `GET`/`PUT /subscription-settings`, administrator
+  only both ways, validated on the way in — `subscriptionSettings.ts`. The
+  browser copy is not read at all any more; a cached value winning over the
+  saved one is the same fault wearing a different hat.
+- **One field is genuinely in force:** `billing.grace_period_days`, which is the
+  window `accountStanding.ts` measures the portal freeze from. `standingFor`
+  passes it in; the module stays pure, and a settings record that fails to load
+  falls back to the running policy rather than locking anybody out. Cached for a
+  minute, because that read is on every authenticated request.
+- **Every other field carries a status**, from a list that lives beside the code
+  rather than in the component, and the screen prints it per section: *"1 setting
+  on this page is read by the platform"*, and *"the other 5 are recorded, not in
+  force"*. Recording them is deliberate — they are the specification Eric has
+  already expressed, and when the code behind one lands it should find the
+  intended value waiting rather than a default somebody guessed.
+- **`allow_cancellations` is recorded and deliberately never enforced**, with the
+  chargeback reasoning written into `DELIBERATELY_NOT_WIRED` beside it. A test
+  asserts the cancel route does not consult it.
+- **The save message now reports what was done**, counted on the server, not
+  "Settings saved successfully!". The `alert()` calls are gone with it.
+
+**The defaults were the dangerous part, and were wrong.** The screen offered a
+3-day grace period while the freeze enforced 15 — "Eric's number, not a
+default". An administrator who opened that screen and pressed save with the box
+untouched would have cut the window from fifteen days to three without
+intending anything. Defaults now mirror the running code, and
+`tests/subscriptionSettings.test.ts` asserts that equality directly so it
+cannot drift. The invented `company_name: 'My Company'` and
+`support_email: 'support@company.com'` are gone for the same reason the seed
+employees were.
 
 ---
 
@@ -348,12 +450,21 @@ the office is prompted for a reason — not whether the button exists.
    argument for never deleting dead code unread.
 4. **D4 for the customer audience only** — one tier, one Stripe price — because
    D1 cannot be closed without it. The rest of U3+ can follow at its own pace.
-5. **D1**, once there is a tier to point at: move the two customer-facing screens
+5. ~~**D1**, once there is a tier to point at: move the two customer-facing screens
    onto `/plan-checkout` and make the one-off route stop calling itself a
-   subscription.
-6. **D2**, one record of truth, once D1 has stopped writing to two of them.
+   subscription.~~ **Half done 2026-12-01**: the route no longer calls itself a
+   subscription, the fabricated $49 sale is refused, and the customer portal now
+   buys through `/plan-checkout` when there is something to buy. It shows "not
+   on sale yet" until step 4 gives it a tier.
+6. ~~**D2**, one record of truth, once D1 has stopped writing to two of them.~~
+   **Done 2026-12-01**, directly after D1 for exactly that reason.
 7. **D5**, the cron, last — it only pays off when there are plans with hours to
    roll over, and there are none today.
+
+~~**D7, the settings screen.**~~ **Done 2026-12-01**, out of order because it
+needed no decision from anybody once it was split in two: store the settings
+properly, and say which of them the platform reads. It is listed after D5 only
+because it was found while fixing D3.
 
 ## 5. What Eric has to decide
 

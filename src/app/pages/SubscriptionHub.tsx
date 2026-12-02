@@ -48,9 +48,20 @@ interface Subscription {
   plan: string;
   status: SubscriptionStatus;
   billingCycle: 'monthly' | 'quarterly' | 'annual';
-  amount: number;
+  /** Null when nothing says what it costs. Never 0, which reads as free. */
+  amount: number | null;
   startDate: string;
   renewalDate: string;
+  /**
+   * WHERE THE ROW CAME FROM, which is the whole point of D2.
+   *
+   * This screen used to read `subscription:` only, so it showed two closed
+   * demo rows and left out the one real subscriber on the platform. It now
+   * gets everybody, and a trial granted by hand must not be read as somebody
+   * paying us — so each row says which it is.
+   */
+  source?: 'stripe' | 'trial' | 'granted' | 'one-off';
+  sourceNote?: string;
   hoursIncluded?: number;
   hoursUsed?: number;
   hoursRollover?: number;
@@ -247,8 +258,21 @@ export default function SubscriptionHub({ onNavigate }: SubscriptionHubProps = {
   }
 
   // Stats calculations (using real data or analytics)
-  const totalRevenue = analytics?.totalRevenue || subscriptions.reduce((sum, sub) => sum + sub.amount, 0);
-  const activeSubscriptions = analytics?.activeSubscriptions || subscriptions.filter(s => s.status === 'active').length;
+  /**
+   * ONLY BILLED SUBSCRIPTIONS ARE REVENUE.
+   *
+   * A trial, a hand-placed grant and a single payment recorded months ago are
+   * all real things on this list and none of them is recurring money. Summing
+   * every row (which is what this did) counted all three. A row whose price we
+   * cannot state is left out of the total and said out loud below rather than
+   * silently treated as zero.
+   */
+  const billed = subscriptions.filter((s) => (s.source || 'one-off') === 'stripe');
+  const liveBilled = billed.filter((s) => ['active', 'trialing'].includes(String(s.status)));
+  const pricedUnknown = liveBilled.filter((s) => s.amount === null).length;
+  const totalRevenue = analytics?.totalRevenue
+    || liveBilled.reduce((sum, sub) => sum + (sub.amount || 0), 0);
+  const activeSubscriptions = analytics?.activeSubscriptions || liveBilled.length;
   const totalReferralValue = referrals.reduce((sum, ref) => sum + (ref.conversionValue || 0), 0);
   const totalGiftCardValue = giftCards.reduce((sum, gc) => sum + gc.balance, 0);
 
@@ -593,14 +617,34 @@ export default function SubscriptionHub({ onNavigate }: SubscriptionHubProps = {
                       </div>
                       <div className="flex items-center gap-1">
                         <DollarSign className="w-4 h-4" />
-                        ${sub.amount}/{sub.billingCycle === 'monthly' ? 'mo' : sub.billingCycle === 'quarterly' ? 'qtr' : 'yr'}
+                        {sub.amount === null
+                          ? 'price not recorded'
+                          : `$${sub.amount}/${sub.billingCycle === 'monthly' ? 'mo' : sub.billingCycle === 'quarterly' ? 'qtr' : 'yr'}`}
                       </div>
+                      {/* What kind of row this is. A trial read as a subscriber
+                          is how a customer base gets over-reported. */}
+                      {sub.source && sub.source !== 'stripe' && (
+                        <div
+                          className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#2a2a2a] text-xs text-gray-300"
+                          title={sub.sourceNote || ''}
+                        >
+                          {sub.source === 'trial' ? 'trial' : sub.source === 'granted' ? 'granted' : 'single payment'}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="text-2xl font-bold text-white mb-1">${sub.amount}</div>
-                  <div className="text-sm text-gray-500">per {sub.billingCycle.replace('ly', '')}</div>
+                  <div className="text-2xl font-bold text-white mb-1">
+                    {sub.amount === null ? '—' : `$${sub.amount}`}
+                  </div>
+                  <div className="text-sm text-gray-500">
+                    {sub.amount === null
+                      ? 'no price on the record'
+                      : (sub.source || 'one-off') === 'stripe'
+                        ? `per ${sub.billingCycle.replace('ly', '')}`
+                        : 'one period, does not renew'}
+                  </div>
                 </div>
               </div>
 

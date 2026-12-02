@@ -272,6 +272,19 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
   const [totalRevenue, setTotalRevenue] = useState(0);
   const [revenueTrend, setRevenueTrend] = useState(0);
   const [activeJobsCount, setActiveJobsCount] = useState(0);
+  /**
+   * JOBS WITH NOBODY GOING, for the Work Board button.
+   *
+   * Eric, 2026-12-01: *"add a button in the unified dash"* — for the work
+   * board, which he had asked for and found through a tile in a list of
+   * forty. The number is the point of the button: "Work Board" is a place,
+   * "3 need a crew" is a reason to open it this morning.
+   *
+   * `null` until it is known, and it stays null for anybody the board refuses
+   * — the board is staff-only, so a portal login gets a plain label rather
+   * than a zero that would read as "nothing to do".
+   */
+  const [needingCrew, setNeedingCrew] = useState<number | null>(null);
   const [jobsTrend, setJobsTrend] = useState(0);
   const [customersCount, setCustomersCount] = useState(0);
   const [customersTrend, setCustomersTrend] = useState(0);
@@ -374,6 +387,29 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
       }
     };
     fetchMetrics();
+
+    /*
+     * The board's own count, from the board's own endpoint, so the button can
+     * never disagree with the screen it opens. One small request; the board
+     * answers the whole day in one call either way.
+     */
+    void (async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) return;
+        const n = new Date();
+        const today = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+        const res = await fetch(
+          `${API_BASE_URL}/make-server-3eae23a6/schedule/board?date=${today}`,
+          { headers: { Authorization: `Bearer ${session.access_token}` } },
+        );
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success) return;
+        setNeedingCrew(Number(json.counts?.needingCrew ?? 0));
+      } catch {
+        /* The button still works without its number. */
+      }
+    })();
     const interval = setInterval(fetchMetrics, 60000);
     // Coming back to the tab is exactly when these are most likely to be stale
     // — somebody has just been settling an invoice or approving a request in
@@ -569,6 +605,7 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
         { label: 'Projects', path: '/projects-new', icon: Building2, color: 'blue', description: 'Project management and tracking' },
         { label: 'Phoenix Exchange', path: '/bid-room', icon: Target, color: 'amber', description: 'Quick access to bidding center', badge: 'QUICK' },
         { label: 'Job Financials', path: '/job-tracking-hub', tab: 'job-financial', icon: DollarSign, color: 'green', description: 'Job costs and budgets' },
+        { label: 'Work Board', path: '/work-board', icon: Users, color: 'emerald', description: 'Every job and everybody — jobs with nobody on them first', badge: 'NEW' },
         { label: 'Master Schedule', path: '/job-tracking-hub', tab: 'master-schedule', icon: Calendar, color: 'purple', description: 'Company-wide scheduling' },
         { label: 'Service Schedule', path: '/job-tracking-hub', tab: 'service-schedule', icon: Clock, color: 'cyan', description: 'Service appointments' },
         { label: 'Change Orders', path: '/job-tracking-hub', tab: 'change-orders', icon: Edit2, color: 'yellow', description: 'Project change management' },
@@ -858,6 +895,34 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
   if (!classicLayout) {
     return (
       <>
+        {/*
+          THE SECTION THAT NEEDS YOU, ON THE SCREEN THIS PAGE ACTUALLY SHOWS.
+
+          Eric, 2026-12-01: "i still dont see anything on the unified dash
+          that updates every 30 seconds to alert someone that things need
+          attention it just gets lost in the app" — then, with a link to
+          /unified-dashboard: "this is the unified dash where i was
+          notification every 30 seconds updated".
+
+          He could not see it because it was not there. Both panels were
+          mounted in the CLASSIC layout further down this file, which sits
+          AFTER the `if (!classicLayout)` return above — so unless you append
+          ?classic=1 they never rendered at all. Two days of work on a panel
+          that was never on screen.
+
+          This file already carries the same lesson about the quote button:
+          "reachable ONLY from the classic layout... Eric found that the way
+          anybody would: 'i dont have that button?'". Same early return, same
+          invisible feature, five hundred lines apart. Anything added to the
+          classic layout below has to be added here too, or it does not exist.
+
+          Padded, because CommandCenterHome brings its own gutters and a
+          full-bleed panel above it would sit flush to the window edge.
+        */}
+        <div className="px-4 pt-4 sm:px-6 sm:pt-6">
+          <NeedsYouPanel onNavigate={(route) => handleNavigation(route)} />
+          <UnconfirmedPaymentsBanner />
+        </div>
         <CommandCenterHome
           tabCategories={tabCategories}
           companyName={companyName}
@@ -1200,6 +1265,60 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
               )}
             </button>
           )}
+
+          {/*
+            Work Board — every job and everybody, jobs with nobody on them
+            first. Above Master Schedule deliberately: that screen answers
+            "what is on Thursday", this one answers "who is going", and the
+            second question is the one that has work waiting behind it.
+          */}
+          <button
+            onClick={() => onNavigate?.('work-board')}
+            className={`relative w-full p-4 rounded-xl border transition-all duration-300 ${
+              needingCrew && needingCrew > 0
+                ? 'bg-amber-600/15 border-amber-500/50 hover:bg-amber-600/25'
+                : 'bg-[#1A1A1A] border-[#2A2A2A] hover:border-emerald-500/50 hover:bg-emerald-600/10'
+            }`}
+          >
+            {sidebarCollapsed ? (
+              <div className="flex flex-col items-center">
+                <Users className={`w-6 h-6 ${needingCrew && needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+                {needingCrew !== null && (
+                  <span className={`text-sm mt-1 ${needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                    {needingCrew}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
+                    needingCrew && needingCrew > 0 ? 'bg-amber-500/10' : 'bg-emerald-500/10'
+                  }`}>
+                    <Users className={`w-5 h-5 ${needingCrew && needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+                  </div>
+                  <div className="text-left">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-bold text-white">Work Board</p>
+                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-emerald-600 text-white">NEW</span>
+                    </div>
+                    {/*
+                      The number, or the purpose. Never a zero that was never
+                      read — see `needingCrew`.
+                    */}
+                    <p className="text-sm text-gray-400">
+                      {needingCrew === null
+                        ? 'Every job and everybody'
+                        : needingCrew > 0
+                          ? `${needingCrew} job${needingCrew === 1 ? '' : 's'} with nobody going`
+                          : 'Every active job has a crew'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className={`w-5 h-5 ${needingCrew && needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+              </div>
+            )}
+          </button>
 
           {/* Master Schedule Button */}
           <button
@@ -1689,6 +1808,21 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
 
             Above every tab rather than inside one, and silent whenever there is
             nothing unresolved, which is the common case.
+          */}
+          {/*
+            THE DEDICATED SECTION, first thing on the page and above every tab.
+
+            Eric, 2026-12-01: "i still dont see anything on the unified dash
+            that updates every 30 seconds to alert someone that things need
+            attention it just gets lost in the app. wwe should be a decicated
+            section."
+
+            It is always drawn now, including when there is nothing to say —
+            that is the change. A section that appears only when something is
+            wrong cannot be found by somebody looking for it, and an owner who
+            has never seen it has no reason to think it works. It polls every
+            thirty seconds while the tab is in front of somebody and prints the
+            time it last looked, so being live is visible rather than claimed.
           */}
           {!searchQuery && <NeedsYouPanel onNavigate={(route) => { window.location.href = `/${route}`; }} />}
           {!searchQuery && <UnconfirmedPaymentsBanner />}

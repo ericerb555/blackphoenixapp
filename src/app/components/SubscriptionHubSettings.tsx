@@ -1,4 +1,7 @@
 import { useState, useEffect } from 'react';
+import { toast } from 'sonner';
+import { supabase } from '../lib/supabase';
+import { API_BASE_URL } from '../lib/apiConfig';
 import {
   X,
   Settings,
@@ -80,8 +83,16 @@ interface SubscriptionHubSettingsProps {
 
 const DEFAULT_SETTINGS: SubscriptionHubSettingsData = {
   general: {
-    company_name: 'My Company',
-    support_email: 'support@company.com',
+    /*
+     * EMPTY, not invented. These were 'My Company' and 'support@company.com'
+     * — a support address that goes nowhere is worse than a blank field, and
+     * it is the same fault as the seed employees and the seed payroll runs
+     * this repository deleted rather than kept. The server's defaults in
+     * `subscriptionSettings.ts` are empty for the same reason, and these are
+     * only what the form shows before the server answers.
+     */
+    company_name: '',
+    support_email: '',
     default_currency: 'USD',
     default_billing_cycle: 'monthly',
     enable_trials: true,
@@ -122,45 +133,112 @@ const DEFAULT_SETTINGS: SubscriptionHubSettingsData = {
   },
 };
 
+const API = `${API_BASE_URL}/make-server-3eae23a6`;
+
+/**
+ * WHAT EACH FIELD ACTUALLY GOVERNS, as the server reports it.
+ *
+ * D7 of tasks/subscriptions-audit-2026-11-30.md. This screen used to save to
+ * `localStorage` and then say "Settings saved successfully!" — so an
+ * administrator setting a dunning window was told the work had been done, on a
+ * screen nothing on the server could read. Two separate problems lived in that
+ * one sentence: the settings went nowhere, and most of them have no code behind
+ * them at all.
+ *
+ * The first is fixed — they are stored on the server now. The second is made
+ * VISIBLE rather than papered over: the server returns a status for every field
+ * from the list in `subscriptionSettings.ts`, which sits beside the code that
+ * honours them, and this screen repeats it. A second copy of that list in here
+ * would be wrong within a month.
+ */
+interface FieldStatus { path: string; inForce: boolean; note: string }
+
 export default function SubscriptionHubSettings({ onClose }: SubscriptionHubSettingsProps) {
   const [settings, setSettings] = useState<SubscriptionHubSettingsData>(DEFAULT_SETTINGS);
+  const [fields, setFields] = useState<FieldStatus[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+  const [savedBy, setSavedBy] = useState<string | null>(null);
+  const [everSaved, setEverSaved] = useState(false);
   const [activeSection, setActiveSection] = useState<'general' | 'billing' | 'notifications' | 'tax' | 'advanced'>('general');
   const [hasChanges, setHasChanges] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    loadSettings();
+    void loadSettings();
   }, []);
 
-  const loadSettings = () => {
+  /**
+   * Read the policy the platform is actually running.
+   *
+   * `localStorage` is not read at all any more, deliberately. A value cached in
+   * one browser would quietly win over the saved one on the next load, and the
+   * whole fault being fixed here was a setting that looked saved and was not.
+   */
+  const loadSettings = async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
-      const stored = localStorage.getItem('subscription_hub_settings');
-      if (stored && stored !== 'undefined' && stored !== 'null') {
-        const parsed = JSON.parse(stored);
-        setSettings(parsed);
-      }
-    } catch (error) {
-      console.error('Error loading settings:', error);
-      // Clear corrupted data
-      localStorage.removeItem('subscription_hub_settings');
-      console.log('Cleared corrupted settings data');
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Sign in to read the subscription policy.');
+      const res = await fetch(`${API}/subscription-settings`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || `The server responded ${res.status}`);
+      if (json.settings) setSettings(json.settings);
+      setFields(Array.isArray(json.fields) ? json.fields : []);
+      setEverSaved(Boolean(json.saved));
+      setSavedAt(json.savedAt || null);
+      setSavedBy(json.savedBy || null);
+      setHasChanges(false);
+    } catch (error: any) {
+      /*
+       * Said on the screen, not swallowed. Showing the defaults silently would
+       * mean somebody reads a policy the platform may not be running, which is
+       * the same class of lie as the old success message.
+       */
+      setLoadError(error?.message || 'Could not read the saved policy.');
+    } finally {
+      setLoading(false);
     }
   };
 
-  const handleSave = () => {
+  /**
+   * Save, and report what actually happened.
+   *
+   * The old message was "Settings saved successfully!" for a write to one
+   * browser. The new one names how many of these the platform reads, because
+   * an administrator is entitled to know that a dunning schedule they just set
+   * sends no emails yet. Every number is counted on the server from the list
+   * beside the code — this screen cannot flatter itself.
+   */
+  const handleSave = async () => {
     setSaving(true);
     try {
-      localStorage.setItem('subscription_hub_settings', JSON.stringify(settings));
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Sign in again to save this.');
+      const res = await fetch(`${API}/subscription-settings`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || `The server responded ${res.status}`);
+      if (json.settings) setSettings(json.settings);
       setHasChanges(false);
-      setTimeout(() => {
-        setSaving(false);
-        // Show success message
-        alert('Settings saved successfully!');
-      }, 500);
-    } catch (error) {
-      console.error('Error saving settings:', error);
+      setEverSaved(true);
+      setSavedAt(json.savedAt || new Date().toISOString());
+      toast.success(
+        json.recordedOnly
+          ? `Saved. ${json.inForce} of ${json.stored} settings are read by the platform today; ${json.recordedOnly} are recorded and not yet acted on.`
+          : 'Saved.',
+      );
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not save the subscription policy.');
+    } finally {
       setSaving(false);
-      alert('Error saving settings');
     }
   };
 
@@ -195,9 +273,13 @@ export default function SubscriptionHubSettings({ onClose }: SubscriptionHubSett
             const imported = JSON.parse(event.target?.result as string);
             setSettings(imported);
             setHasChanges(true);
-            alert('Settings imported successfully!');
+            /* Loaded into the form, NOT saved. The save button is the only
+               thing that writes policy, and an import that announced success
+               would be the old lie in a new place. */
+            setHasChanges(true);
+            toast.success('Imported into the form. Press Save to put it in force.');
           } catch (error) {
-            alert('Error importing settings. Please check the file format.');
+            toast.error('That file did not read as subscription settings.');
           }
         };
         reader.readAsText(file);
@@ -216,6 +298,16 @@ export default function SubscriptionHubSettings({ onClose }: SubscriptionHubSett
     });
     setHasChanges(true);
   };
+
+  /*
+   * The status of the fields in the section being looked at.
+   *
+   * Split here rather than in the banner so the banner reads as prose. The
+   * server is the source of both lists — see the FieldStatus comment above.
+   */
+  const sectionFields = fields.filter((f) => f.path.startsWith(activeSection + '.'));
+  const sectionInForce = sectionFields.filter((f) => f.inForce);
+  const sectionRecorded = sectionFields.filter((f) => !f.inForce);
 
   const sections = [
     { id: 'general', name: 'General', icon: Settings },
@@ -301,6 +393,51 @@ export default function SubscriptionHubSettings({ onClose }: SubscriptionHubSett
 
           {/* Content */}
           <div className="flex-1 overflow-y-auto p-6">
+            {/* ─── What this screen governs ─────────────────────────────────
+                First thing, above every toggle, because it changes how all of
+                them should be read. */}
+            {loadError && (
+              <div className="mb-5 rounded-lg border border-red-500/30 bg-red-500/10 p-4">
+                <p className="text-sm font-semibold text-red-200">{loadError}</p>
+                <p className="mt-1 text-xs text-red-200/70">
+                  What is shown below are the defaults, which may not be the policy the platform is
+                  running. Reload before changing anything.
+                </p>
+              </div>
+            )}
+
+            {!loading && !loadError && (
+              <div className="mb-5 rounded-lg border border-[#2A2A2A] bg-[#111] p-4">
+                <p className="text-sm font-semibold text-white">
+                  {sectionInForce.length > 0
+                    ? `${sectionInForce.length} setting${sectionInForce.length === 1 ? '' : 's'} on this page ${sectionInForce.length === 1 ? 'is' : 'are'} read by the platform`
+                    : 'Nothing on this page is read by the platform yet'}
+                </p>
+                {sectionInForce.length > 0 && (
+                  <ul className="mt-2 space-y-1">
+                    {sectionInForce.map((f) => (
+                      <li key={f.path} className="text-xs text-emerald-300">
+                        <span className="font-mono">{f.path.split('.')[1]}</span>
+                        <span className="text-emerald-300/70"> — {f.note}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {sectionRecorded.length > 0 && (
+                  <p className="mt-2 text-xs text-gray-400">
+                    The other {sectionRecorded.length} {sectionRecorded.length === 1 ? 'setting is' : 'settings are'}{' '}
+                    <span className="text-gray-300">recorded, not in force</span> — saved on the server so the
+                    intended value is waiting when the code behind it lands. Nothing acts on them today.
+                  </p>
+                )}
+                <p className="mt-2 text-[11px] text-gray-600">
+                  {everSaved
+                    ? `Last saved ${savedAt ? new Date(savedAt).toLocaleString() : 'at an unknown time'}${savedBy ? ` by ${savedBy}` : ''}.`
+                    : 'Never saved — these are the defaults, which match the behaviour already in the code.'}
+                </p>
+              </div>
+            )}
+
             {/* General Settings */}
             {activeSection === 'general' && (
               <div className="space-y-6">

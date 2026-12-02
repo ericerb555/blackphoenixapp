@@ -1625,3 +1625,247 @@ here, and only the `> 0` test keeps it harmless.
 which is the most consequential route in the app and wants its own tests; the
 second is a write to a customer's live payment schedule on a job with money
 already on it, which is Eric's call to make and not mine.
+
+**ERIC'S CALL, 2026-12-01: leave his quote alone.** "leave the quote it doesnt
+need help we have an approved quote with deposit." So DO NOT rebuild Michael's
+schedule and DO NOT write to his record. The job is approved, the deposit is
+paid, and the arrangement he has with his customer is not a defect to be
+corrected by whoever reads this file next.
+
+What stays worth doing is the general fix only — the acceptance path writing
+its stamp to both copies, so the NEXT quote does not land in this shape. That
+is a change to code, with tests, on a quote nobody has signed yet. It is not
+licence to touch this one.
+
+
+---
+
+## No text this platform sends is recorded anywhere
+
+Found 2026-12-01, looking at the SMS layer after Eric sent Bird's templated
+OTP snippet. He parked the template itself — "wait for the 10dlc i guess" —
+and that is the right call: the sender registration is the blocker, and a
+template does not move it. But the parking exposed something else.
+
+**There is no `sms_log`.** Email has one — `email_log:`, and the standing
+rule is to read it before trusting a "sent". SMS has nothing. A send either
+returns `{ ok: true, id }` to whatever called it, or writes one
+`console.log` line that ages out of the edge logs. So:
+
+- Nothing can answer "did Michael get the text about his draw?"
+- When A2P 10DLC is approved, nothing will show that sends STARTED working.
+  The only way to find out is to make one happen and watch a phone.
+- `/sms/status` is gated on `SMS_TEST_SECRET`, so the config cannot be
+  checked by anybody who does not hold that secret — which during a cutover
+  is the point, and afterwards is a blind spot.
+
+**What it needs:** `sendTextMessage` is already the single door every text
+leaves through (`sendSms.ts` exists for exactly that reason), so one write
+there covers every caller — the recipient, the category, Bird's message id,
+and the error when there is one. Same shape as `email_log:`. The consent
+refusals want recording too: "we did not text them because they asked us not
+to" is the line that answers a complaint.
+
+**The Bird template, when 10DLC clears:** `sendBirdSms` posts
+`{ to, from, text, category }`. A template send is the same fetch with
+`template: { slug, parameters }` in place of `text` — no SDK. `bird.ts`
+is dependency-free on purpose; that is why it is unit-testable and why it
+survives the flat server build. The one caller with a code to put in a
+template is `exchangeClaimRoutes.tsx:147`, the six-digit code proving
+somebody controls the phone number on a business listing, already routed as
+`category: 'authentication'`.
+
+**Why it is not fixed here:** Eric parked the SMS work, and a log is a new
+write on every send path. It should go in when somebody is actually watching
+texts — which is the day the registration is approved.
+
+## Production's `service_role` grants are not in the migrations
+
+Found 2026-12-02, doing what §12 of CLAUDE.md asks for — testing a backend
+change somewhere other than production first.
+
+**What happens:** create a Supabase branch, deploy `make-server-3eae23a6` to
+it, and every route that touches the store answers as though the store were
+empty. `/public/service-area` returns `origin: null` with a company row
+sitting in the table. `POST /trash-estimator/confirm-anonymous` answers
+`{"success":false,"error":"No such estimate."}` with the estimate right there.
+Nothing is logged, because `kv.get(...).catch(() => null)` turns a refused
+read into "no such record" — a 404 that reads like missing data rather than a
+broken client.
+
+**The actual cause**, measured rather than guessed at. On the branch:
+
+    service_role  REFERENCES,TRIGGER,TRUNCATE          <- no DML
+
+On production, the same query:
+
+    service_role  DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE
+
+And the default privileges for tables created by `postgres` in `public`:
+
+    production  {postgres=arwdDxtm/postgres, service_role=arwdDxtm/postgres}
+    branch      {postgres=arwdDxtm/postgres, anon=Dxtm/postgres,
+                 authenticated=Dxtm/postgres, service_role=Dxtm/postgres}
+
+Production is the correct one. `20261110236000_revoke_anon_grants_on_service_only_tables.sql`
+says in its own comments that *"`service_role` is untouched"*, and on
+production that is true — but only because something granted `service_role`
+its DML and set that default ACL **outside** `supabase/migrations`. Replay the
+migrations onto an empty database and the revoke lands on a different
+baseline: `service_role` comes out with no DML at all, and so does every table
+a future migration creates.
+
+Granting it back on the branch — `grant all on table public.kv_store_57095a78
+to service_role` — was the only thing needed. `/public/service-area` then
+returned the Salem origin and the confirm route returned 200. Nothing else was
+wrong; the supabase-js version is a red herring (checked: the role arrives as
+`service_role` on both 2.39.7 and 2.120.0, so the key format is fine).
+
+**What it needs:** a migration that states the intent the database already
+holds —
+
+    alter default privileges in schema public grant all on tables to service_role;
+    grant all on all tables in schema public to service_role;
+
+That is a no-op on production, which already has exactly this (verified above,
+so it can be applied without changing a single effective privilege there), and
+it repairs any branch built from the migrations. Worth doing before the next
+backend change needs a tested path, and worth doing anyway: right now the
+schema in `supabase/migrations` is not the schema that is running.
+
+**Needs Eric's go-ahead even so.** It is a permissions migration against the
+live database. It writes no customer data and changes no effective privilege
+on production, but it is not the kind of thing to apply unasked — and the way
+to prove the claim first is a branch, which is where it was measured.
+
+## `ad-studio` hangs the smoke run, intermittently
+
+Noticed 2026-12-02 while running `npm run precommit` three times over the same
+afternoon. Two runs out of three ended:
+
+    [FAIL] smoke    389 rendered, 1 did not report, 0 threw
+
+and `node_modules/.smoke/last-run.json` named it:
+
+    { "name": "ad-studio", "status": "hung", "error": "never reported, even alone" }
+
+The third run was a clean 390. So it is not a page that cannot render — it is
+one that sometimes never finishes, and the harness's own retry-alone does not
+settle it. `ad-studio` maps to `EnterpriseContentCenter` (`routes.tsx:788`).
+
+**Why it matters more than a flake normally would:** it fails the one gate
+everybody is told to run before committing, so the next person either waits
+out a re-run or learns to commit through a red check. The second habit is the
+expensive one.
+
+**Not investigated here.** It is unrelated to the change that found it (a
+comment move and a markdown file), and chasing a hang in a page nobody asked
+about was not the task. Starting point for whoever picks it up: whatever the
+page does on mount that can wait forever — a fetch with no timeout, or an
+effect that never settles — since "never reported" means the harness got no
+result rather than an error.
+
+
+---
+
+## The HR roster is a whole-array write, and it overwrote a change mid-flight
+
+Found 2026-12-02, while setting Codey Parsons's rates on Eric's instruction
+("add him to the roster 1099" / "put him at 30 an hour" / "bill out 65").
+
+`HREmployeeHub` holds the roster in React state and saves it like this:
+
+    useEffect(() => { saveDual('hr_employees', employees); }, [employees]);
+
+Every change writes **the entire array**, last-wins, to
+`hr_employees_<signed-in user id>`. Two consequences, and the second is not
+hypothetical.
+
+**1. The key is per OWNER, not per employee.** `saveDual` builds
+`<key>_<uuid>` from the session's user id, so
+`hr_employees_1a9f3ae4-…` is Eric's whole roster — that uuid is his account,
+which happens also to be the id of his own employee row because it was seeded
+from his account. Writing a new `hr_employees_<codey id>` key would have
+created Codey's own private roster, invisible to Eric. Anything adding a person
+has to append to the owner's array.
+
+**2. It overwrote a write that had already landed.** A row for Codey was
+appended with `workerType: 'w9'`, `payRate: 30`, `billRate: 65`,
+`startDate: '2026-11-30'`. Read back a minute later, the roster held a
+different Codey: `w2`, `payRate: 0`, `billRate: 0`,
+`startDate: '2026-12-02'` — the shape the page's own mapping produces
+(`HREmployeeHub.tsx:245` defaults `workerType` to `'w2'` for anything that
+is not exactly `'w9'`). The page had rebuilt the array from its own source and
+saved the lot over the top. Re-applied, and it is correct now.
+
+So a pay rate set anywhere other than that page can be silently reverted by
+somebody simply having the page open. The same is true of two people editing
+the roster at once: the second save wins entirely, and the first person's edit
+is gone with no conflict and no message.
+
+**Related and already avoided:** `POST /job-financials/kv` has exactly this
+shape for job costs, which is why receipts got an append-only route of their
+own (`jobReceipts.tsx`) rather than reusing it.
+
+**What it needs:** the roster saved per-person rather than per-array — an
+append/patch route keyed on the employee, the way receipts now work — or at
+minimum a version check so a stale array is refused instead of applied.
+
+**Also worth knowing:** `workerType` is spelled `'w2' | 'w9'`, NOT
+`'1099'`. Line 245 coerces anything that is not `'w9'` back to `'w2'`, so
+writing the literal "1099" silently files a contractor as a W-2 employee.
+
+**Why it is not fixed here:** it is a rewrite of how an existing screen
+persists, on live employee records, and Eric had asked for one person's rates
+rather than a refactor.
+## Invite emails are sent through a path that records nothing
+
+Found 2026-12-02, chasing why Joshua Parson could not sign in. He was invited
+three times — 30 Nov, and twice on 2 Dec — and `invite_token:` shows all three
+tokens still unused. Nothing anywhere said whether a single one of those
+emails arrived.
+
+**Why there is no log.** `email_log:` is written by exactly one thing:
+`email-center.tsx`, for sends made through the Email Center's own endpoint.
+The owner-invite route in `index.tsx` does not use it. It calls
+`fetch('https://api.resend.com/emails', …)` directly and, on success, records
+only this:
+
+    invitationSent = true; emailProvider = 'resend';
+
+**And it throws away the one thing that could close the loop.** The success
+path never reads `res.json()`, so Resend's message id is discarded. The
+delivery webhook matches events to sends BY message id, so an invite can never
+be matched to a `delivered` or a `bounced` — not now, and not after the
+webhook is wired up. The failure path reads the body; the success path does
+not.
+
+So `owner_provision:…` for Josh says `inviteStatus: "sent"`, `provider:
+"resend"`, `inviteNotice: ""` — and all that means is that Resend's API
+answered 2xx. The comment on the webhook handler already says what that is
+worth: *"there, accepted, with a message id, and looks identical to one that
+bounced."*
+
+**The delivery webhook has never recorded anything, for any path.** 73
+`staff_notification_log:` rows, ZERO with a `delivery` block. The plumbing is
+built and works — `resend-webhooks` is deployed with `verify_jwt = false`,
+verifies the Svix signature and forwards inward (probed live: it answers its
+own `{"received":false}` 401 rather than the gateway's
+`UNAUTHORIZED_NO_AUTH_HEADER`, so the hard part is done). What is missing is
+the endpoint being registered in Resend:
+
+    https://plzsvzwwcdopnawtiwzm.supabase.co/functions/v1/resend-webhooks
+
+**What it needs, in the order that pays:**
+
+1. Register that URL in Resend (Eric's action, dashboard). Staff notifications
+   immediately start carrying real delivery outcomes.
+2. Make the invite path record its send the way `staff-notifications` does —
+   read the message id off the Resend response and write a row the webhook
+   scans. Without this, step 1 still leaves invites invisible, which is the
+   case that actually cost somebody a week.
+3. Worth considering: the inner route only scans `staff_notification_log:`. A
+   second prefix, or one shared log, would cover the Email Center's rows too.
+
+**Not a live-data task.** Step 2 is a backend change on a live sending path, so
+it wants a branch first per §12. Step 1 writes no customer data.

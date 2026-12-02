@@ -64,6 +64,7 @@ import OnCallPricingAdmin from '../components/OnCallPricingAdmin';
 import TrashRatesPanel from '../components/owner/TrashRatesPanel';
 import JunkLinksPanel from '../components/owner/JunkLinksPanel';
 import JunkEstimatesPanel from '../components/owner/JunkEstimatesPanel';
+import JunkPricerActivityPanel from '../components/owner/JunkPricerActivityPanel';
 import TipsPanel from '../components/owner/TipsPanel';
 import InsurancePanel from '../components/owner/InsurancePanel';
 import RefundsPanel from '../components/owner/RefundsPanel';
@@ -917,6 +918,17 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
             <JunkEstimatesPanel />
             <TrashRatesPanel />
             <JunkLinksPanel />
+            {/*
+              And last, the figures across all of them.
+
+              It was briefly a page of its own at `/junk-pricer-activity`.
+              Eric: *"the junk pricer activity show only be in the owner
+              dash"* — so the route is gone. It sits at the BOTTOM for the
+              same reason the queue sits at the top: the queue has somebody
+              waiting at the other end, the rates and links spend money, and
+              this is the thing you read when none of that needs doing.
+            */}
+            <JunkPricerActivityPanel />
           </div>
         )}
         {activeTab === 'tips' && <TipsPanel />}

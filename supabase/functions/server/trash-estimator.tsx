@@ -64,8 +64,11 @@ import { signMediaValues } from "./mediaSigning.ts";
 import { clientIp } from "./ipReputation.ts";
 import {
   mayPriceAnonymously, ipDayKey, globalDayKey, dayStamp,
+  ANON_PER_IP_DAILY, ANON_GLOBAL_DAILY,
 } from "./anonPricer.ts";
 import { isTrustedAdmin } from "./trustedRole.ts";
+import { readZip, travelFor } from "./junkTravel.ts";
+import { companyOriginParts, configuredRadiusMiles } from "./serviceArea.ts";
 import { availabilityOn } from "./availability.ts";
 import { readAnonContact, anonConfirmKey, ANON_CONFIRM_PER_IP_DAILY } from "./anonContact.ts";
 import { putIntoCrmSafely } from "./crmContacts.ts";
@@ -436,6 +439,15 @@ trashEstimatorRouter.post("/read", async (c: any) => {
   /** "Everything but the bed." The only customer text that changes the scope. */
   const scope = String(body?.scope || "").slice(0, 1000);
   const workRequestId = String(body?.workRequestId || "") || null;
+  /*
+   * Where the job is, to the postcode and no further.
+   *
+   * Not required. A pricer that refuses to answer without a postcode is a
+   * pricer somebody closes — and the whole point of this route is that a
+   * stranger can get a number without filling anything in. No ZIP means no
+   * travel line, which is the same as the day before this existed.
+   */
+  const zip = readZip(body?.zip);
 
   /*
    * The customer's half of the writing, and it is required.
@@ -615,7 +627,44 @@ trashEstimatorRouter.post("/read", async (c: any) => {
     /* ── the money, computed here and nowhere else ───────────────────────── */
     const savedRates = await kv.get("trash_rates:global").catch(() => null);
     const rates = resolveTrashRates(savedRates);
-    const takeoff = trashTakeoff(observations, rates);
+
+    /*
+     * How far the truck is driving.
+     *
+     * Eric, 2026-12-01: *"ask for zip do to traveling range and we can add
+     * another fee for range"*.
+     *
+     * Resolved HERE rather than inside the takeoff because it needs a geocoder
+     * and the company's own address, and `trashTakeoff` is the one file in
+     * this feature that is pure — no clock, no network, no model. It is handed
+     * the miles and does the arithmetic.
+     *
+     * Every failure lands on null and prices no travel: no postcode given, a
+     * postcode the geocoder cannot place, no company address on file, or the
+     * geocoder unreachable. `junkTravel.ts` makes the case at length — not
+     * charging for travel we cannot prove is the cheap mistake, and charging
+     * for travel we invented is the other kind.
+     *
+     * Wrapped in its own try because the model has already been paid for by
+     * the time this runs. A priced photograph with no mileage line is worth
+     * far more than a 500.
+     */
+    const travel = await (async () => {
+      if (!zip) return null;
+      try {
+        const [origin, radius] = await Promise.all([
+          companyOriginParts(serviceClient()),
+          configuredRadiusMiles(),
+        ]);
+        if (!origin) return null;
+        return await travelFor(zip, origin, radius, kv);
+      } catch (err: any) {
+        console.log(`[trash-estimator] travel lookup failed: ${err?.message || err}`);
+        return null;
+      }
+    })();
+
+    const takeoff = trashTakeoff(observations, rates, travel);
 
     if (!verified) {
       takeoff.needsSiteVisit = true;
@@ -631,6 +680,25 @@ trashEstimatorRouter.post("/read", async (c: any) => {
       customerEmail: email,
       userId: user?.id || null,
       workRequestId,
+      /*
+       * The postcode, and what it cost to drive there.
+       *
+       * Kept on the record rather than recomputed, because the geocoder, the
+       * rate card and the service radius can all change and this is what was
+       * charged. `travel` is null for every estimate priced before postcodes
+       * were asked for, and for anybody who did not give one.
+       */
+      zip: zip || null,
+      travel: travel
+        ? {
+          zip: travel.zip,
+          miles: travel.miles,
+          outsideServiceArea: travel.outsideServiceArea,
+          serviceRadiusMiles: travel.serviceRadiusMiles,
+          includedMiles: rates.travelIncludedMiles,
+          perMile: rates.travelPerMile,
+        }
+        : null,
       pricingBasis: "photo-takeoff",
       status: takeoff.needsSiteVisit ? "needs-visit" : "issued",
       cost: takeoff.cost,
@@ -1005,7 +1073,10 @@ trashEstimatorRouter.put("/rates", async (c: any) => {
     updatedAt: new Date().toISOString(),
     updatedBy: c.get("actorEmail"),
   };
-  for (const field of ["laborPerHour", "cuYdPerCrewHour", "crewSize", "truckCuYd", "perTrip", "minimum"]) {
+  for (const field of [
+    "laborPerHour", "cuYdPerCrewHour", "crewSize", "truckCuYd", "perTrip", "minimum",
+    "travelIncludedMiles", "travelPerMile",
+  ]) {
     const v = num(body?.[field]);
     if (v !== undefined) record[field] = v;
   }
@@ -1103,6 +1174,13 @@ trashEstimatorRouter.post("/estimates/:id/ask-us-to-confirm", async (c: any) => 
     ...record,
     status: "confirmation-requested",
     confirmationRequestedAt: new Date().toISOString(),
+    /*
+     * A postcode offered now, if the pricing step did not get one. Recorded
+     * for dispatch and the price left alone — the long note on the anonymous
+     * route below says why changing a figure somebody has just agreed to is
+     * the one thing this flow must not do.
+     */
+    zip: record.zip || readZip(body?.zip) || null,
     customerMessage: String(body?.message || "").slice(0, 1000) || null,
     updatedAt: new Date().toISOString(),
   };
@@ -1203,6 +1281,15 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
   if (!verdict.ok) return c.json({ success: false, error: verdict.error }, 400);
   const contact = verdict.contact!;
 
+  /*
+   * A postcode, if they are offering one now.
+   *
+   * Not required — the same reason it is not required to price. This is the
+   * last chance to learn where a lead is before somebody rings them, and
+   * asking twice for something optional is better than dispatching blind.
+   */
+  const confirmZip = readZip(body?.zip);
+
   const record = (await kv.get(`estimate:${id}`).catch(() => null)) as any;
   if (!record) return c.json({ success: false, error: "No such estimate." }, 404);
 
@@ -1268,6 +1355,23 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
      * These are contact details, and they are stored as contact details.
      */
     anonContact: contact,
+    /*
+     * The postcode, if the pricing step did not get one.
+     *
+     * RECORDED, AND THE PRICE IS NOT TOUCHED.
+     *
+     * Somebody who skipped the ZIP was priced without a travel charge, and
+     * re-pricing their estimate here — after they have seen a number and
+     * pressed the button that says "confirm this" — would change the figure
+     * under them at the one moment they are deciding to go ahead. That is the
+     * opposite of what this whole flow promises. The office sees the distance
+     * on the queue and settles travel on the call it is about to make.
+     *
+     * An estimate that already carries a postcode keeps it. The one on the
+     * record was the one actually priced; a different one typed later does not
+     * get to rewrite what was charged.
+     */
+    zip: record.zip || confirmZip || null,
     customerMessage: String(body?.message || "").slice(0, 1000) || null,
     updatedAt: nowIso,
   };
@@ -1330,7 +1434,21 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
     type: 'customer',
     source: 'junk-estimate',
     tags: ['junk-estimate', 'unverified-contact'],
-    extra: { estimateId: id },
+    /*
+     * The postcode goes on the CONTACT, not only into `extra`.
+     *
+     * `location` is the field the CRM screens show and sort by, and this is
+     * the one arrival route built for somebody standing in a basement with a
+     * phone — a lead with no location is one the office cannot judge the drive
+     * on before ringing it, which was Eric's whole reason for asking:
+     * *"ask for zip do to traveling range"*.
+     */
+    location: updated.zip || undefined,
+    extra: {
+      estimateId: id,
+      zip: updated.zip || null,
+      travelMiles: record?.travel?.miles ?? null,
+    },
   });
 
   try {
@@ -2172,4 +2290,328 @@ trashEstimatorRouter.get("/estimates/:id", async (c: any) => {
    * the working for them.
    */
   return c.json({ success: true, estimate: { ...withoutRateCard(priced), media } });
+});
+
+/**
+ * GET /trash-estimator/pricer-activity?days=90
+ *
+ * How the junk pricer is doing, and what people are actually pricing.
+ *
+ * Eric, 2026-12-01: *"can we please create a page that i can see how the junk
+ * pricer in doing and what people are pricing?"*
+ *
+ * WHY THIS IS NOT JUST `GET /estimates` WITH SOME MATHS IN THE BROWSER
+ *
+ * Two reasons, and the second is the one that matters.
+ *
+ * The cheap one: an estimate record carries both model passes — every item
+ * seen, in prose, per photograph. Eight records is a few hundred kilobytes;
+ * three hundred is megabytes of observations sent to a phone so that it can
+ * count material classes. The counting happens here and the prose stays here.
+ *
+ * The real one: the most useful number on this screen is NOT in any estimate
+ * record. `anon_pricer:day:*` counts anonymous prices against the daily
+ * ceiling, and it is the only record of a stranger using the public pricer
+ * that survives independently of the estimate — so it is the one figure that
+ * can say "the pricer is being used, and the ceiling is nowhere near" without
+ * reading the lead queue. Nothing else exposes it.
+ *
+ * WHERE THE COUNTS DISAGREE, BOTH ARE SHOWN
+ *
+ * The day counter and the number of anonymous estimate records on file can
+ * differ — a record deleted since, or a counter moved by a path that did not
+ * keep its estimate. They are reported as two figures rather than reconciled
+ * into one that is wrong in a way nobody can see. A screen that quietly picks
+ * a winner between two sources is how a number becomes unfalsifiable.
+ *
+ * ADMIN ONLY, ON THE SAME TERMS AS THE LIST IT SUMMARISES
+ *
+ * The recent rows name customers and carry the phone numbers anonymous
+ * visitors left, so this is `isTrustedAdmin` through `isStaffActor` — customer
+ * data is owners and admins, not everybody holding a company role. The same
+ * gate as `/estimates`, which is the list this screen summarises.
+ */
+trashEstimatorRouter.get("/pricer-activity", async (c: any) => {
+  if (!isStaffActor(c)) {
+    return c.json({ success: false, error: "Administrators only." }, 403);
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  /*
+   * `days=0` means everything. The default is ninety rather than thirty
+   * because this feature is weeks old, not months: a thirty-day default would
+   * open on a screen saying nothing had happened.
+   */
+  const daysParam = Number(c.req.query("days"));
+  const windowDays = Number.isFinite(daysParam) && daysParam >= 0 ? Math.min(daysParam, 3650) : 90;
+  const since = windowDays > 0
+    ? new Date(now.getTime() - windowDays * 86_400_000).toISOString()
+    : "";
+
+  const rows = (await kv.getByPrefix("estimate:").catch(() => [])) as any[];
+  const inWindow = (Array.isArray(rows) ? rows : [])
+    .filter((r) => r && String(r.createdAt || "") >= since)
+    .sort((a, b) => String(b?.createdAt || "").localeCompare(String(a?.createdAt || "")));
+
+  /* ── the tallies ──────────────────────────────────────────────────────── */
+  const byDay = new Map<string, { day: string; priced: number; anonymous: number; value: number }>();
+  const materials = new Map<string, { name: string; jobs: number; items: number; cuYd: number }>();
+  const surcharges = new Map<string, { label: string; jobs: number; value: number }>();
+  const disposal = new Map<string, { label: string; jobs: number; value: number; tons: number }>();
+  const refusals = new Map<string, { label: string; jobs: number }>();
+  const visitReasons = new Map<string, { reason: string; jobs: number }>();
+  const confidence = { high: 0, medium: 0, low: 0 };
+  /*
+   * Where the jobs are, by postcode.
+   *
+   * Eric asked whether the screen could show where people are when they test
+   * the pricer. It can, from the day the pricer started asking — and only
+   * from then. An estimate with no `zip` is not somewhere unknown that could
+   * be guessed at; it is one nobody was asked about, and it is counted as
+   * such rather than dropped, so the figure cannot quietly describe a
+   * fraction of the traffic as though it were all of it.
+   */
+  const zips = new Map<string, { zip: string; jobs: number; miles: number; value: number; outside: boolean }>();
+
+  const totals = {
+    priced: 0,
+    anonymous: 0,
+    signedIn: 0,
+    needsVisit: 0,
+    confirmationRequested: 0,
+    scheduled: 0,
+    images: 0,
+    cuYd: 0,
+    likelyValue: 0,
+    requestedValue: 0,
+    unverified: 0,
+    /** Estimates that carry a postcode at all. The rest were never asked. */
+    withZip: 0,
+    /** Dollars of travel actually charged, and the miles behind them. */
+    travelCharged: 0,
+    travelMiles: 0,
+    outsideArea: 0,
+  };
+
+  function bump<T>(m: Map<string, T>, key: string, make: () => T, add: (v: T) => void): void {
+    if (!key) return;
+    let v = m.get(key);
+    if (!v) { v = make(); m.set(key, v); }
+    add(v);
+  }
+
+  const recent: any[] = [];
+
+  for (const r of inWindow) {
+    /*
+     * "Anonymous" is derived from the absence of an owning account, not read
+     * from a flag. `customerEmail` is what decides who owns an estimate
+     * everywhere else on this router, and a link visitor's record carries it
+     * empty — whereas no path on this server writes an `anonymous` boolean, so
+     * keying on one would under-count every estimate priced off a texted link.
+     */
+    const email = String(r.customerEmail || "").toLowerCase();
+    const anonymous = !email;
+    const day = String(r.createdAt || "").slice(0, 10);
+    const likely = Number(r?.cost?.likely) || 0;
+
+    totals.priced += 1;
+    if (anonymous) totals.anonymous += 1; else totals.signedIn += 1;
+    if (r.needsSiteVisit) totals.needsVisit += 1;
+    if (r.confirmationRequestedAt) { totals.confirmationRequested += 1; totals.requestedValue += likely; }
+    if (r.scheduledFor?.date) totals.scheduled += 1;
+    totals.images += Number(r?.evidence?.imageCount) || 0;
+    totals.cuYd += Number(r?.volumeCuYd?.likely) || 0;
+    totals.likelyValue += likely;
+    /* A single unchecked reading is a quality signal, so it is counted. */
+    if (!r?.evidence?.verifiedPass) totals.unverified += 1;
+
+    bump(byDay, day,
+      () => ({ day, priced: 0, anonymous: 0, value: 0 }),
+      (v) => { v.priced += 1; if (anonymous) v.anonymous += 1; v.value += likely; });
+
+    /*
+     * The items, from the verified pass where there is one.
+     *
+     * Item names are free prose — "Zero-turn riding mower, yellow (Cub Cadet)"
+     * — so they do not tally across estimates and are not asked to. The
+     * material class does: it is the fixed vocabulary the pricer itself
+     * charges disposal by, which makes it the honest answer to "what are
+     * people throwing out".
+     */
+    const items: any[] = Array.isArray(r?.evidence?.verifiedPass?.items)
+      ? r.evidence.verifiedPass.items
+      : Array.isArray(r?.evidence?.firstPass?.items) ? r.evidence.firstPass.items : [];
+
+    const seenClasses = new Set<string>();
+    const topNames: string[] = [];
+    for (const it of items) {
+      if (!it || it.include === false) continue;
+      const cls = String(it.materialClass || "unclassified");
+      const count = Math.max(1, Number(it.count) || 1);
+      const mid = ((Number(it.volumeLowCuYd) || 0) + (Number(it.volumeHighCuYd) || 0)) / 2;
+      const firstHere = !seenClasses.has(cls);
+      bump(materials, cls,
+        () => ({ name: cls, jobs: 0, items: 0, cuYd: 0 }),
+        (v) => { v.items += count; v.cuYd += mid * count; if (firstHere) v.jobs += 1; });
+      seenClasses.add(cls);
+      const conf = String(it.confidence || "").toLowerCase();
+      if (conf === "high" || conf === "medium" || conf === "low") confidence[conf] += count;
+      if (topNames.length < 4) topNames.push(String(it.name || "").slice(0, 90));
+    }
+
+    /* Where it is, and what the drive came to. */
+    const zip = String(r.zip || r?.travel?.zip || "").trim();
+    const travelMiles = Number(r?.travel?.miles);
+    const travelLine = (Array.isArray(r.lines) ? r.lines : []).find((l: any) => l?.kind === "travel");
+    const travelCost = Number(travelLine?.cost) || 0;
+    if (zip) {
+      totals.withZip += 1;
+      totals.travelCharged += travelCost;
+      if (Number.isFinite(travelMiles)) totals.travelMiles += travelMiles;
+      if (r?.travel?.outsideServiceArea) totals.outsideArea += 1;
+      bump(zips, zip,
+        () => ({ zip, jobs: 0, miles: Number.isFinite(travelMiles) ? travelMiles : 0, value: 0, outside: false }),
+        (v) => {
+          v.jobs += 1;
+          v.value += likely;
+          if (r?.travel?.outsideServiceArea) v.outside = true;
+          /* The centroid does not move, so one job's mileage is every job's. */
+          if (Number.isFinite(travelMiles)) v.miles = travelMiles;
+        });
+    }
+
+    /* The money, grouped by what it was charged for. */
+    for (const line of Array.isArray(r.lines) ? r.lines : []) {
+      const label = String(line?.label || "").trim();
+      const cost = Number(line?.cost) || 0;
+      if (line?.kind === "surcharge") {
+        bump(surcharges, label, () => ({ label, jobs: 0, value: 0 }),
+          (v) => { v.jobs += 1; v.value += cost; });
+      } else if (line?.kind === "disposal") {
+        bump(disposal, label, () => ({ label, jobs: 0, value: 0, tons: 0 }),
+          (v) => { v.jobs += 1; v.value += cost; v.tons += Number(line?.quantity) || 0; });
+      }
+    }
+
+    /*
+     * What we turned away, counted by RULE rather than by the wording the
+     * model used for the thing it spotted. `label` is the hazard rule; `named`
+     * is one sentence about one photograph and would never repeat.
+     */
+    for (const ref of Array.isArray(r.refused) ? r.refused : []) {
+      const label = String(ref?.label || ref?.id || "").trim();
+      bump(refusals, label, () => ({ label, jobs: 0 }), (v) => { v.jobs += 1; });
+    }
+
+    for (const reason of Array.isArray(r.siteVisitReasons) ? r.siteVisitReasons : []) {
+      const text = String(reason || "").trim().slice(0, 160);
+      bump(visitReasons, text, () => ({ reason: text, jobs: 0 }), (v) => { v.jobs += 1; });
+    }
+
+    /*
+     * The rows themselves, trimmed to what a screen shows: no observations, no
+     * rate card, no media refs. This is a summary, and an estimate's full
+     * working already has a route of its own.
+     */
+    if (recent.length < 60) {
+      recent.push({
+        id: String(r.id || ""),
+        createdAt: r.createdAt || null,
+        anonymous,
+        who: anonymous ? (String(r?.anonContact?.name || "").trim() || "a visitor") : email,
+        contact: anonymous ? (r?.anonContact?.phone || r?.anonContact?.email || null) : null,
+        status: String(r.status || ""),
+        zip: zip || null,
+        travelMiles: Number.isFinite(travelMiles) ? travelMiles : null,
+        travelCost,
+        outsideServiceArea: Boolean(r?.travel?.outsideServiceArea),
+        cost: {
+          low: Number(r?.cost?.low) || 0,
+          likely,
+          high: Number(r?.cost?.high) || 0,
+        },
+        cuYd: Number(r?.volumeCuYd?.likely) || 0,
+        loads: Number(r.loads) || 0,
+        labourHours: Number(r.labourHours) || 0,
+        images: Number(r?.evidence?.imageCount) || 0,
+        verified: Boolean(r?.evidence?.verifiedPass),
+        needsSiteVisit: Boolean(r.needsSiteVisit),
+        confirmationRequestedAt: r.confirmationRequestedAt || null,
+        scheduledFor: r.scheduledFor?.date
+          ? {
+            date: String(r.scheduledFor.date),
+            time: String(r.scheduledFor.time || ""),
+            who: String(r.scheduledFor.employeeName || ""),
+          }
+          : null,
+        itemCount: items.filter((i: any) => i && i.include !== false).length,
+        materials: [...seenClasses],
+        topItems: topNames,
+        refused: (Array.isArray(r.refused) ? r.refused : [])
+          .map((x: any) => String(x?.label || x?.id || "")).filter(Boolean),
+        scope: String(r.customerScope || "").slice(0, 200) || null,
+        notes: String(r.customerNotes || "").slice(0, 200) || null,
+      });
+    }
+  }
+
+  /* ── the free pricer's own counters, which no estimate record carries ─── */
+  /*
+   * `entriesByPrefix`, and not keys-then-`mget`: the day is in the key and the
+   * count is the whole of the value, and `mget` returns values with nothing
+   * left to pair them against. See the note on it in `kv_store.tsx`.
+   */
+  const dayRows = await kv.entriesByPrefix("anon_pricer:day:").catch(() => [] as { key: string; value: any }[]);
+  const anonDays = dayRows
+    .map((row) => ({ day: row.key.slice("anon_pricer:day:".length), count: Number(row.value) || 0 }))
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.day) && d.day >= since.slice(0, 10))
+    .sort((a, b) => a.day.localeCompare(b.day));
+
+  const today = dayStamp(nowIso);
+
+  /* ── the links we have handed out ─────────────────────────────────────── */
+  const linkRows = (await kv.getByPrefix(junkLinkKey("")).catch(() => [])) as any[];
+  const links = {
+    total: linkRows.length,
+    live: linkRows.filter((l) => l && !l.revokedAt
+      && String(l.expiresAt || "") > nowIso
+      && (Number(l.uses) || 0) < (Number(l.maxUses) || 0)).length,
+    uses: linkRows.reduce((n, l) => n + (Number(l?.uses) || 0), 0),
+  };
+
+  function rank<T>(m: Map<string, T>, by: (v: T) => number, limit = 12): T[] {
+    return [...m.values()].sort((a, b) => by(b) - by(a)).slice(0, limit);
+  }
+
+  return c.json({
+    success: true,
+    generatedAt: nowIso,
+    windowDays,
+    totals: {
+      ...totals,
+      avgLikely: totals.priced ? totals.likelyValue / totals.priced : 0,
+      avgCuYd: totals.priced ? totals.cuYd / totals.priced : 0,
+    },
+    byDay: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
+    anonDays,
+    ceiling: {
+      perIpDaily: ANON_PER_IP_DAILY,
+      globalDaily: ANON_GLOBAL_DAILY,
+      today,
+      todayCount: anonDays.find((d) => d.day === today)?.count || 0,
+      countedTotal: anonDays.reduce((n, d) => n + d.count, 0),
+    },
+    zips: rank(zips, (v) => v.jobs, 20),
+    materials: rank(materials, (v) => v.items),
+    disposal: rank(disposal, (v) => v.value),
+    surcharges: rank(surcharges, (v) => v.jobs),
+    refusals: rank(refusals, (v) => v.jobs),
+    visitReasons: rank(visitReasons, (v) => v.jobs, 8),
+    confidence,
+    links,
+    recent,
+  });
 });

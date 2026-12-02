@@ -1,3 +1,4 @@
+import EmployeeReceipts from './EmployeeReceipts';
 import PortalFeatureGuide from './PortalFeatureGuide';
 import { MessagesTab, MessagesBell, MessagesTabBadge, usePortalMessages } from './PortalMessagesSystem';
 import MaintenancePlanTracker from './MaintenancePlanTracker';
@@ -12,7 +13,8 @@ import {
   Briefcase, Bell, MessageSquare, Settings, Clock, Star,
   ArrowUpRight, ClipboardList, CheckCircle, Calendar,
   Target, FileText, Download, ChevronRight, Search, Filter,
-  Home, BarChart3, Award, Sparkles, DollarSign, AlertTriangle
+  Home, BarChart3, Award, Sparkles, DollarSign, AlertTriangle,
+  Receipt as ReceiptIcon
 } from 'lucide-react';
 import { ChartContainer } from '../ChartContainer';
 import { PrimaryButton } from '../ui/button/PrimaryButton';
@@ -31,7 +33,7 @@ export default function EmployeePortalView() {
   
   // Messages system
   const { unread: unreadMessages, clearUnread } = usePortalMessages('', '');
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'tasks' | 'timesheet' | 'documents' | 'plan-tracker' | 'plan-builder' | 'performance' | 'referrals' | 'investments' | 'messages' | 'guide'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'tasks' | 'timesheet' | 'documents' | 'plan-tracker' | 'plan-builder' | 'performance' | 'referrals' | 'investments' | 'messages' | 'guide' | 'receipts'>('dashboard');
   const [showPortalSettings, setShowPortalSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'account' | 'notifications'>('account');
 
@@ -483,6 +485,10 @@ export default function EmployeePortalView() {
               { id: 'schedule', label: 'Schedule', icon: Calendar },
               { id: 'tasks', label: 'Tasks', icon: ClipboardList },
               { id: 'timesheet', label: 'Timesheet', icon: Clock },
+              /* Beside the hours, because they are the two things somebody
+                 records from a job: the time they put in and the money they
+                 laid out. Eric: "as well ass add reciepts". */
+              { id: 'receipts', label: 'Receipts', icon: ReceiptIcon },
               { id: 'documents', label: 'Documents', icon: FileText },
               { id: 'plan-tracker', label: 'Hour Banking', icon: BarChart3 },
               { id: 'plan-builder', label: 'Plans & Add-ons', icon: Sparkles },
@@ -1284,6 +1290,7 @@ export default function EmployeePortalView() {
         )}
 
         {/* Performance Tab */}
+        {activeTab === 'receipts' && <EmployeeReceipts employeeId={employeeInfo.employeeId} />}
         {activeTab === 'plan-tracker' && <MaintenancePlanTracker portalRole="employee" ownerName={employeeInfo.name} />}
         {activeTab === 'plan-builder' && <PlanBuilderTab portalType="employee" ownerName={employeeInfo.name} />}
         {activeTab === 'investments' && <InvestmentTab portalType="employee" ownerName={employeeInfo.name} />}

@@ -29,6 +29,7 @@ import StoreReviews from '../components/StoreReviews';
 import UnifiedCheckout from '../components/UnifiedCheckout';
 import DigitalProductsRail from '../components/DigitalProductsRail';
 import { API_BASE_URL } from '../lib/apiConfig';
+import { CONTACT_EMAIL } from '../lib/companyContact';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -1026,7 +1027,7 @@ export default function PublicStore() {
     } else if (q.match(/water bottle|bottle|hydrat/)) {
       reply = "The Stainless Steel Water Bottle (32oz) is TOP RATED at $24.99! Double-wall vacuum insulated, keeps drinks cold 24hrs / hot 12hrs. Over 5,000 reviews! 💧";
     } else if (q.match(/contact|call|email|phone|reach/)) {
-      reply = "You can reach us at hello@theblackphoenixcompany.com or visit theblackphoenixcompany.com. We're a family-owned business and personally respond to every message! 🧡";
+      reply = `You can reach us at ${CONTACT_EMAIL} or visit theblackphoenixcompany.com. We are a family-owned business and personally respond to every message! 🧡`;
     } else if (q.match(/bundle|kit|combo|pack/)) {
       reply = "Check out our Bundle & Save section! We have Home Essentials (save 22%), Outdoor Ready Pack (save 18%), and Tech Starter Bundle (save 25%). All handpicked deals! 🎁";
     } else if (q.match(/family|owner|who are you|about/)) {
@@ -1035,7 +1036,7 @@ export default function PublicStore() {
       reply = "You can track your order right here — I'll open the tracker for you. Just enter your order number and the email you used at checkout.";
       setTimeout(() => { setShowTrackOrder(true); setTrackResult(null); setTrackError(''); }, 400);
     } else {
-      reply = "Great question! I want to make sure I give you the right answer. For anything specific, you can also email us at hello@theblackphoenixcompany.com — we reply fast! Is there anything else I can help with? 😊";
+      reply = `Great question! I want to make sure I give you the right answer. For anything specific, you can also email us at ${CONTACT_EMAIL} — we reply fast! Is there anything else I can help with? 😊`;
     }
 
     setChatTyping(false);

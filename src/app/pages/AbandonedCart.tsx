@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
 import { authedHeaders } from '../utils/authHeaders';
 import { API_BASE_URL } from '../lib/apiConfig';
+import { SENDS_FROM } from '../lib/companyContact';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -269,7 +270,7 @@ export default function AbandonedCart() {
               </div>
               {[
                 { label: 'SendGrid API Key', placeholder: 'SG.xxxxxxxxxx', type: 'password' },
-                { label: 'From Email', placeholder: 'hello@theblackphoenixcompany.com', type: 'email' },
+                { label: 'From Email', placeholder: SENDS_FROM, type: 'email' },
                 { label: 'From Name', placeholder: 'Eric at Black Phoenix', type: 'text' },
               ].map(f => (
                 <div key={f.label}>

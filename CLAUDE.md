@@ -177,3 +177,56 @@ normal. Remove it afterwards with `git worktree remove`.
 - **`npm run deploy:server` builds from the working tree, not from a commit.**
   It now refuses when server source is uncommitted; if you ever find yourself
   reaching for `DEPLOY_ALLOW_DIRTY=1`, be certain the changes are yours.
+
+## 12. THIS APP IS LIVE, AND CUSTOMERS ARE TYPING INTO IT RIGHT NOW
+
+Eric, 2026-12-01: *"we need to make sure we dont affect any data that my
+customers are entering in and i need when we are fixing the app make sure any
+of the sessions all remember its live."*
+
+This is not a staging environment with seed data. One Supabase project serves
+the real business: real customers, real quotes, real card payments, real
+employees' hours. There is no second copy to practise on.
+
+### What that means, specifically
+
+- **Never write to a customer's record to "fix" it.** Reading production to
+  diagnose something is fine and often necessary. Changing it is Eric's call,
+  every time, even when the data looks wrong — especially then. On 2026-12-01 a
+  session was one command from rebuilding the payment schedule on a signed job
+  with a $17,000 deposit paid against it. His answer: *"leave the quote it
+  doesnt need help we have an approved quote with deposit."* An arrangement you
+  do not fully understand is not a defect.
+- **Do not put a repair in a task file as an instruction either.** A later
+  session will read `tasks/found-not-fixed.md` and act on it. If an entry asks
+  for a write to live customer data, it must say explicitly that it needs
+  Eric's go-ahead, or it should not be written.
+- **A strange record is unexplained, not an incident.** Eric and his family
+  place real test orders through live Stripe. Ask who someone is before
+  calling them a harmed customer.
+- **Schema and backend changes get tested somewhere other than production
+  first.** "It is only additive" is not a reason to skip that. Propose the
+  tested path as the default and let him choose to skip it.
+- **No bulk-destructive operations**, and no UI that offers one.
+- **A deploy reaches customers immediately.** There are three targets and one
+  does not ship the others: the site by pushing `main` (Vercel builds it), the
+  server with `npm run deploy:server`, and stripe-webhooks with
+  `npm run deploy:webhooks`.
+
+### Remember it is live — the mechanics
+
+Every session reads this file, so this section is the part that always loads.
+Two things follow from that:
+
+- **Check what is actually deployed before believing a bug report.** "Still
+  broken" usually means "not deployed yet". The entry bundle's filename carries
+  its build epoch — `main-<hash>-<epoch>.js` — and the site is
+  `theblackphoenixcompany.com`. Note that a Vercel deployment URL
+  (`blackphoenixapp-<hash>-….vercel.app`) is pinned to ONE build for ever and
+  will never show a later deploy; Eric has been caught by this.
+- **Verify a feature in the running app, in the chunk that holds it.** Vite
+  splits lazily, so grepping the entry bundle gives a false negative. And on
+  2026-12-01 two features turned out never to have rendered at all, because
+  they were mounted after `UnifiedDashboard`'s `if (!classicLayout)` early
+  return — code that was committed, deployed, typechecked and unreachable.
+  Being in the bundle is not being on the screen.

@@ -324,3 +324,212 @@ test('but an empty quote reference does not count as quoted', () => {
   assert.equal(items.length, 1);
   assert.equal(items[0].kind, 'work-requests-unquoted');
 });
+
+/* ── accepted an invite, on no roster ────────────────────────────────────── */
+
+/*
+ * Eric, 2026-12-01: "codey was sent a invite to employee and he signed in so
+ * why did i get notified and his name on my employee list."
+ *
+ * Every fixture below is the real shape, read out of kv_store_57095a78 the
+ * same day. The three employee invites in production were Codey (accepted),
+ * Dylan Erb and Joshua Parson (invited, never turned up), and the roster held
+ * one row: Eric's own, with an EMPTY email field and `firstName: 'ericerb555'`.
+ * That empty email is the whole reason the matching is not a simple ===.
+ */
+const ACCESS = {
+  codey: {
+    email: 'codey.parsons@yahoo.com', portalType: 'employee', status: 'active',
+    applicantName: 'Codey Parsons',
+    applicationId: 'OWNER-INVITE-ce3b74d3-f77e-4310-87e9-aa1ae10fef8a',
+  },
+  dylan: {
+    email: 'erbdylan22@gmail.com', portalType: 'employee', status: 'onboarding',
+    applicantName: 'Dylan Erb',
+    applicationId: 'OWNER-INVITE-7d6b3cf4-b94f-460a-b98b-a424737ea9de',
+  },
+  ericSelf: {
+    email: 'ericerb555@proton.me', portalType: 'employee', status: 'active',
+    applicantName: 'Eric Erb', applicationId: 'OWNER-SELF-employee',
+  },
+  sherry: {
+    email: 'sherry_ducharme@yahoo.com', portalType: 'customer', status: 'active',
+    applicantName: 'Sherry Ducharme',
+    applicationId: 'OWNER-INVITE-ec85679b-a396-487f-8fa6-1d7008049fc3',
+  },
+};
+
+/* The one row on the roster, verbatim in the fields that matter. */
+const ERIC_ROW = { id: '1a9f3ae4', firstName: 'ericerb555', lastName: '', email: '', status: 'active' };
+
+const rosterItems = (portalAccess, employees) =>
+  attentionItems({ portalAccess, employees, payments: [], quotes: [], invoices: [], workRequests: [] })
+    .filter((i) => i.kind === 'staff-accepted-not-on-roster');
+
+test('CODEY IS FLAGGED: he accepted, and he is on no roster', () => {
+  const items = rosterItems([ACCESS.codey], [ERIC_ROW]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].count, 1);
+  assert.match(items[0].title, /Codey Parsons accepted their invite/);
+  /* The real route. 'team' is not one — HREmployeeHub owns hr_employees
+     and carries the Add Employee button. A light pointing at a 404 is
+     worse than no light. */
+  assert.equal(items[0].route, 'hr-employee-hub');
+  /* Not urgent. Nobody is losing money this minute — but it does not fix
+     itself, which is why it is on the panel at all. */
+  assert.equal(items[0].severity, 'soon');
+});
+
+test('ERIC IS NOT FLAGGED, and that is the test that matters most', () => {
+  /*
+   * A light that tells the owner to add himself to his own roster on its
+   * first day is a light with tape over it by the second. Two independent
+   * things keep him off: his application id is OWNER-SELF-, and his roster
+   * row matches on the handle even though its email field is blank.
+   */
+  assert.deepEqual(rosterItems([ACCESS.ericSelf], [ERIC_ROW]), []);
+
+  /* And even if his access record were ever written as an invite, the
+     handle match still finds him. */
+  const asInvite = { ...ACCESS.ericSelf, applicationId: 'OWNER-INVITE-96fa70f0' };
+  assert.deepEqual(rosterItems([asInvite], [ERIC_ROW]), []);
+});
+
+test('somebody who never turned up is not somebody to finish', () => {
+  // Dylan was invited to the same portal and is still profile_required.
+  assert.deepEqual(rosterItems([ACCESS.dylan], [ERIC_ROW]), []);
+});
+
+test('a customer has no roster to be missing from', () => {
+  assert.deepEqual(rosterItems([ACCESS.sherry], [ERIC_ROW]), []);
+});
+
+test('once he is on the roster the light goes out', () => {
+  const withCodey = [
+    ERIC_ROW,
+    { id: 'x', firstName: 'Codey', lastName: 'Parsons', email: 'codey.parsons@yahoo.com' },
+  ];
+  assert.deepEqual(rosterItems([ACCESS.codey], withCodey), []);
+});
+
+test('matched on the name too, for a row typed in by hand with no email', () => {
+  const byName = [ERIC_ROW, { id: 'y', firstName: 'Codey', lastName: 'Parsons', email: '' }];
+  assert.deepEqual(rosterItems([ACCESS.codey], byName), []);
+});
+
+test('two people waiting reads as two, not as one of them', () => {
+  const second = {
+    email: 'jneilparsons@gmail.com', portalType: 'employee', status: 'active',
+    applicantName: 'Joshua Parson',
+    applicationId: 'OWNER-INVITE-90a33f8a-cd4d-476c-be56-cdb74f80a7dc',
+  };
+  const items = rosterItems([ACCESS.codey, second], [ERIC_ROW]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].count, 2);
+  assert.match(items[0].title, /2 people accepted an invite/);
+});
+
+test('no access records, no roster, no crash, nothing said', () => {
+  assert.deepEqual(rosterItems(undefined, undefined), []);
+  assert.deepEqual(rosterItems([], []), []);
+  assert.deepEqual(rosterItems([null, undefined], [null]), []);
+});
+
+test('A ROSTER WE COULD NOT READ SAYS NOTHING, which is not the same as empty', () => {
+  /*
+   * The difference between the two is the difference between a light worth
+   * looking at and one with tape over it. An empty roster is a fact: nobody
+   * has been added, so Codey needs adding. An absent roster is a failed
+   * query, and reporting it as an empty team would tell Eric that everybody
+   * he employs has gone missing.
+   */
+  const empty = attentionItems({
+    portalAccess: [ACCESS.codey], employees: [],
+    payments: [], quotes: [], invoices: [], workRequests: [],
+  });
+  assert.equal(empty.filter((i) => i.kind === 'staff-accepted-not-on-roster').length, 1,
+    'an empty roster is a fact and Codey is not on it');
+
+  const couldNotRead = attentionItems({
+    portalAccess: [ACCESS.codey], employees: undefined,
+    payments: [], quotes: [], invoices: [], workRequests: [],
+  });
+  assert.deepEqual(couldNotRead.filter((i) => i.kind === 'staff-accepted-not-on-roster'), [],
+    'absent means we could not ask, so nothing is claimed');
+});
+
+/* ── working at a rate of nothing ────────────────────────────────────────── */
+
+/*
+ * Eric, 2026-12-02: "fix the pay rate thing put him at 30 an hour."
+ *
+ * Codey Parsons accepted his invite, got a timesheet record, and that record
+ * carried `payRate: null` — read out of production the same day. Payroll is
+ * `grossPay = totalHours * (emp.payRate || 0)`, so a full week would have been
+ * worth nothing, and the only sign was one log line at first punch.
+ */
+const rateItems = (timesheets) =>
+  attentionItems({ timesheets, payments: [], quotes: [], invoices: [], workRequests: [] })
+    .filter((i) => i.kind === 'employee-no-pay-rate');
+
+test('CLOCKING TIME WITH NO RATE IS URGENT', () => {
+  const items = rateItems([{
+    id: 'c5f254de', name: 'Codey Parsons', email: 'codey.parsons@yahoo.com',
+    payRate: null, status: 'clocked-in',
+  }]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].severity, 'urgent',
+    'it gets worse while nobody looks, unlike the rest of this panel');
+  assert.match(items[0].title, /Codey Parsons is clocking time with no pay rate/);
+  assert.equal(items[0].route, 'hr-employee-hub');
+});
+
+test('null, absent, zero and blank all mean nobody has set one', () => {
+  /* "Absent is not zero" in the direction that costs somebody their wages. */
+  for (const payRate of [null, undefined, 0, '', '0', 'abc', -5]) {
+    const items = rateItems([{ id: 'e1', name: 'Someone', payRate, hoursWeek: 8 }]);
+    assert.equal(items.length, 1, JSON.stringify(payRate));
+  }
+});
+
+test('a real rate says nothing — including Eric at 100', () => {
+  assert.deepEqual(rateItems([{ id: '1a9f3ae4', name: 'ericerb555', payRate: 100, hoursWeek: 169.17, status: 'clocked-out' }]), []);
+  assert.deepEqual(rateItems([{ id: 'e', name: 'Codey Parsons', payRate: 30, status: 'clocked-in', hoursWeek: 8 }]), [],
+    'and nothing once he is set to 30');
+  assert.deepEqual(rateItems([{ id: 'e', name: 'X', payRate: '30', hoursWeek: 8 }]), [],
+    'a rate stored as text is still a rate');
+});
+
+test('A BRAND-NEW RECORD WITH NO HOURS IS NOT YET A PROBLEM', () => {
+  /*
+   * The panel is only worth looking at because a quiet day is silent. A light
+   * that fires the moment somebody is created is one that gets ignored by the
+   * time it matters — and nothing is lost before the first punch.
+   */
+  assert.deepEqual(rateItems([{ id: 'new', name: 'Fresh Start', payRate: null, status: 'clocked-out' }]), []);
+});
+
+test('any evidence of work is enough: a punch, hours today, or hours this week', () => {
+  for (const working of [{ status: 'clocked-in' }, { hoursWeek: 8 }, { hoursToday: 1.5 }, { lastPunch: '2026-12-01T12:00:00Z' }]) {
+    assert.equal(rateItems([{ id: 'e', name: 'Someone', payRate: null, ...working }]).length, 1,
+      JSON.stringify(working));
+  }
+});
+
+test('two people unpaid reads as two', () => {
+  const items = rateItems([
+    { id: 'a', name: 'One', payRate: null, status: 'clocked-in' },
+    { id: 'b', name: 'Two', payRate: 0, hoursWeek: 4 },
+    { id: 'c', name: 'Paid', payRate: 30, hoursWeek: 40 },
+  ]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].count, 2);
+  assert.match(items[0].title, /2 people are clocking time with no pay rate/);
+});
+
+test('rubbish in the timesheet list is skipped, and absent says nothing', () => {
+  assert.deepEqual(rateItems([null, undefined, {}, { payRate: null }, "junk"]), [],
+    'a record with no id is not somebody');
+  assert.deepEqual(rateItems(undefined), []);
+  assert.deepEqual(rateItems([]), []);
+});

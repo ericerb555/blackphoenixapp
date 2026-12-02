@@ -100,6 +100,18 @@ import shippingLabelsRouter from "./shipping-labels.tsx";
 import townPermitsRouter from "./town-permits.tsx";
 import houseCaptureRouter from "./house-capture.tsx";
 import { trashEstimatorRouter } from "./trash-estimator.tsx";
+/*
+ * The service radius, shared rather than private.
+ *
+ * Both of these were local helpers here until the junk pricer needed the same
+ * two facts to charge for a drive. One definition — see `serviceArea.ts` on
+ * why a radius that reads 50 on one screen and 25 on another is worse than
+ * either number.
+ */
+import {
+  SERVICE_AREA_RADIUS_FALLBACK_MILES as SHARED_RADIUS_FALLBACK,
+  configuredRadiusMiles as sharedConfiguredRadiusMiles,
+} from "./serviceArea.ts";
 import { crewFromJob, readTipAmount, tipRecord } from "./tips.ts";
 import { normalisePhone } from "./staffSms.ts";
 import { signMediaValues } from "./mediaSigning.ts";
@@ -108,6 +120,8 @@ import { quoteDepositPrice } from "./quoteDepositPrice.ts";
 import { buildQuoteLinkEmail, buildQuoteLinkSms, buildPaymentRequestEmail, buildPaymentRequestSms } from "./quoteLinkEmail.ts";
 import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentReceiptEmail.ts";
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
+import { acceptanceStampOf, withAcceptanceStamp, stampAlreadyApplied } from "./acceptanceMirror.ts";
+import { activationNotice } from "./inviteAccepted.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
 import {
@@ -444,9 +458,26 @@ import { workRequestActor, ownsWorkRequest, readWorkRequests, persistWorkRequest
    enforces it, and the crew booking below uses the same copy — a fourth
    reading of "can this person work on Thursday" would be the one that drifts. */
 import { availabilityOn } from "./availability.ts";
+import { subscriptionRows, subscriptionTotals } from "./subscriptionsView.ts";
+import {
+  DEFAULT_SUBSCRIPTION_SETTINGS,
+  SUBSCRIPTION_SETTINGS_KEY,
+  forgetCachedSubscriptionSettings,
+  sanitiseSubscriptionSettings,
+  settingPaths,
+  settingStatus,
+} from "./subscriptionSettings.ts";
+import {
+  appointmentsForJob,
+  boardJobView,
+  boardOrder,
+  dayBookings,
+  jobNeedsCrew,
+} from "./scheduleBoard.ts";
 import { pipelineItemFrom } from "./pipelineHandoff.ts";
 import { afterResponse } from "./afterResponse.ts";
 import { deckSurveyRouter } from "./deck-survey.tsx";
+import { jobReceiptsRouter } from "./jobReceipts.tsx";
 import {
   type StripeAccount, STRIPE_KEY_ENVS, stripeAccountLabel, stripeAccountBrand, STRIPE_TEST_KEY_ENV,
   stripeTestKey, stripeKeyMode, stripeTestAccountEmail, isStripeTestAccount,
@@ -2348,6 +2379,7 @@ app.route("/make-server-3eae23a6/email-center", emailCenterRouter);
  * them here as well would charge twice for one call."
  */
 app.route("/", deckSurveyRouter);
+app.route("/", jobReceiptsRouter);
 app.route("/make-server-3eae23a6/store-content", storeContentRouter);
 app.route("/", flashSalesRouter);
 app.route("/", storeBoostersRouter);
@@ -3064,7 +3096,7 @@ app.get('/make-server-3eae23a6/public/branding', async (c) => {
  * Service Area Settings screen, it saves a radius, and a number in the source
  * would have silently outranked whatever he typed there.
  */
-const SERVICE_AREA_RADIUS_FALLBACK_MILES = 50;
+const SERVICE_AREA_RADIUS_FALLBACK_MILES = SHARED_RADIUS_FALLBACK;
 
 /**
  * The radius the owner actually set, from the screen that sets it.
@@ -3088,26 +3120,12 @@ const SERVICE_AREA_RADIUS_FALLBACK_MILES = 50;
  * what an operator would expect: the last thing you saved is the thing that
  * applies.
  */
-async function configuredRadiusMiles(): Promise<number> {
-  try {
-    const { data } = await supabase
-      .from('kv_store_57095a78')
-      .select('value')
-      .like('key', 'service_area_settings%');
-
-    let best: { radius: number; at: string } | null = null;
-    for (const row of data || []) {
-      const v = (row as any)?.value || {};
-      const radius = Number(v.service_area_radius);
-      if (!Number.isFinite(radius) || radius <= 0) continue;
-      const at = String(v.updated_at || '');
-      if (!best || at > best.at) best = { radius, at };
-    }
-    return best ? best.radius : SERVICE_AREA_RADIUS_FALLBACK_MILES;
-  } catch {
-    return SERVICE_AREA_RADIUS_FALLBACK_MILES;
-  }
-}
+/*
+ * Moved to `serviceArea.ts`, which the junk pricer reads too. The rule and the
+ * reasoning are unchanged and now live next to the implementation; this stays
+ * as the name the route below calls.
+ */
+const configuredRadiusMiles = sharedConfiguredRadiusMiles;
 
 app.get('/make-server-3eae23a6/public/service-area', async (c) => {
   try {
@@ -14442,21 +14460,43 @@ app.post('/make-server-3eae23a6/intake/set-password', async (c) => {
     step = 'burn-token';
     await kv.set(`invite_token:${token}`, { ...record, used: true, usedAt: new Date().toISOString() });
 
-    // An invited applicant just activated their portal login — same thing the
-    // team wants to hear about as a self-serve sign-up.
-    notifyStaffInBackground('signup', {
-      subject: `Portal activated: ${email}`,
-      heading: '\ud83d\udc64 Portal account activated',
-      rows: [
-        ['Email', email],
-        ['Portal', record.portalType || '\u2014'],
-        ['Application ID', record.applicationId || '\u2014'],
-        ['Activated', new Date().toLocaleString('en-US')],
-      ],
-      ctaLabel: 'View in User Management',
-      ctaPath: '/user-management',
-      dedupeKey: `signup_activation:${email}`,
-    });
+    /**
+     * AN INVITE COMING BACK ACCEPTED IS NOT A STRANGER SIGNING UP.
+     *
+     * This said "Portal activated", under a comment claiming it was "the same
+     * thing the team wants to hear about as a self-serve sign-up". It is not.
+     * Eric, 2026-12-01, having sent Codey Parsons an employee invite and
+     * watched him accept it: "it should say accepted and it should pop up on
+     * the unified dash."
+     *
+     * The wording lives in `inviteAccepted.ts`, which keeps the self-serve
+     * sentence byte for byte and rewords only the one an owner started. The
+     * EVENT NAME STAYS `signup` on purpose — see the note there: it is the
+     * closed set staff subscribe to individually, and a new member of it is a
+     * member nobody has opted into, so the first "invite accepted" would have
+     * gone to an empty recipient list and looked exactly like the silence
+     * being fixed.
+     *
+     * The invite record knows the portal and the application id but not who
+     * sent it or what they are called, so those come from the provisioning
+     * record — guarded, because a missing name is worth losing and a
+     * notification is not worth failing a password set over.
+     */
+    let invitedBy = '';
+    let invitedName = '';
+    try {
+      const provision = await kv.get(`owner_provision:${record.applicationId}`) as any;
+      invitedBy = String(provision?.provisionedBy || provision?.invitedBy || '').trim();
+      invitedName = String(provision?.name || '').trim();
+    } catch (_) { /* better sent without them than not sent */ }
+
+    notifyStaffInBackground('signup', activationNotice({
+      email,
+      portalType: record.portalType,
+      applicationId: record.applicationId,
+      invitedBy,
+      name: invitedName,
+    }));
 
     return c.json({ success: true, email });
   } catch (error: any) {
@@ -16733,8 +16773,23 @@ async function settleQuotePayment(payment: any): Promise<{ accepted: boolean; dr
           ...row,
           quote: {
             ...row.quote,
+            /*
+             * THE WHOLE AGREEMENT, not just the status.
+             *
+             * This carried `approvalStatus` and the schedule and left
+             * `agreedTotal`, `agreedAt`, `agreedDiscount` and the signature
+             * behind — so a quote accepted by paying its deposit showed the
+             * office copy as approved with no figure attached to the
+             * approval. Same rules as the signing route, same tested module
+             * (`acceptanceMirror.ts`).
+             *
+             * The mirror comes BEFORE the schedule: it returns the whole
+             * quote plus the stamp, so spreading it afterwards would put
+             * back the old `paymentSchedule` and undo the draw just marked
+             * paid.
+             */
+            ...withAcceptanceStamp(row.quote, acceptanceStampOf({ ...quote, ...(stamp || {}) })),
             ...(paidSchedule ? { paymentSchedule: paidSchedule } : {}),
-            ...(stamp ? { approvalStatus: stamp.approvalStatus } : {}),
           },
           lastModified: paidAt,
           updatedAt: paidAt,
@@ -16989,14 +17044,35 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       try { return await load(); } catch { return fallback; }
     };
 
-    const [payments, quotes, invoices, workRequests, mailCache] = await Promise.all([
+    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets] = await Promise.all([
       safe(() => kv.getByPrefix('payment:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('quote:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('invoice:') as Promise<any[]>, []),
       /* It builds its own client — see workRequests.ts. */
       safe(() => readWorkRequests() as Promise<any[]>, []),
       safe(() => kv.get(DOMAIN_STATUS_KEY) as Promise<any>, null),
+      safe(() => kv.getByPrefix('portal_access:') as Promise<any[]>, []),
+      /*
+       * NULL ON FAILURE, not []. The rule reads an empty roster as "nobody
+       * has been added" and says so; it reads absent as "we could not ask"
+       * and says nothing. One timed-out query must not report that everybody
+       * on the payroll is missing from the team.
+       */
+      safe(() => kv.getByPrefix('hr_employees_') as Promise<any[] | null>, null),
+      /* Where the pay rate payroll multiplies by actually lives. */
+      safe(() => kv.getByPrefix('time_employee:') as Promise<any[]>, []),
     ]);
+
+    /**
+     * The roster, flattened here rather than in the rule.
+     *
+     * `hr_employees_<id>` stores an ARRAY under each key, so a prefix read
+     * gives arrays of arrays. The shape is this layer's problem; a rule that
+     * knew about it would break the day the storage changed.
+     */
+    const employees = rosters === null
+      ? undefined
+      : (rosters as any[]).flatMap((r: any) => (Array.isArray(r) ? r : [r])).filter(Boolean);
 
     const items = attentionItems({
       payments: payments || [],
@@ -17004,6 +17080,9 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       invoices: invoices || [],
       workRequests: workRequests || [],
       mail: (mailCache as any)?.verdict ?? null,
+      portalAccess: access || [],
+      employees,
+      timesheets: timesheets || [],
       now: new Date(),
     });
 
@@ -17769,6 +17848,53 @@ async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean;
     } catch (err) {
       console.log(`[jobs] could not stamp job ${jobId}: ${err}`);
     }
+  }
+
+  /**
+   * AND THE BOARD ERIC ACTUALLY WORKS FROM.
+   *
+   * Eric, 2026-12-01: *"why in micheals job not active jobs i need to add
+   * employees"*. The deposit moved `wr:` to `approved`, which is what the
+   * dashboard's Active jobs counts — but the pipeline keeps its own stage on
+   * `pipeline_<id>`, and that was still `quote-sent`. So the job was active on
+   * the dashboard and sitting in the Quotes Sent column on the pipeline, which
+   * is the screen somebody opens to put a crew on it.
+   *
+   * Two records, two opinions, the same shape as D2 of the subscriptions audit
+   * and the reason this codebase already warns that "the quote editor reads the
+   * pipeline record".
+   *
+   * FORWARD ONLY, and never past where it already is. A deposit means the
+   * customer said yes, which is `quote-approved`; a job already at contract,
+   * invoice or payment is further along and must not be dragged back by a
+   * later draw. An unreadable or absent pipeline record is skipped rather than
+   * created — the pipeline builds its own rows, and inventing one here would
+   * put a card on the board with nothing behind it.
+   */
+  try {
+    const stageOrder = ['quote-draft', 'quote-sent', 'quote-approved', 'contract', 'invoice', 'payment'];
+    const pipelineKey = `pipeline_${workRequestId}`;
+    const item = await kv.get(pipelineKey).catch(() => null) as any;
+    if (item?.id) {
+      const at = stageOrder.indexOf(String(item.stage || ''));
+      const target = stageOrder.indexOf('quote-approved');
+      if (at < target) {
+        await kv.set(pipelineKey, {
+          ...item,
+          stage: 'quote-approved',
+          depositPaidAt: item.depositPaidAt || now,
+          stageMovedBy: 'deposit',
+          updatedAt: now,
+          lastModified: now,
+        });
+        console.log(`[jobs] pipeline ${workRequestId}: ${item.stage || 'no stage'} —> quote-approved (deposit)`);
+      }
+    }
+  } catch (err) {
+    /* The work request is the job, and it is already saved. A pipeline card
+       that did not move is a display problem, not a reason to fail a
+       settled payment. */
+    console.log(`[jobs] could not advance the pipeline card for ${workRequestId}: ${err}`);
   }
 
   console.log(`[jobs] ${workRequestId} is active: deposit paid on quote ${quoteId}`);
@@ -18921,6 +19047,156 @@ function appointmentKey(id: string) { return `appointment:${id}`; }
  * refused, naming who and why. A partial crew booked silently is worse than a
  * refusal: the office believes three people are coming and two turn up.
  */
+/**
+ * GET /schedule/board?date=YYYY-MM-DD — every job, every person, one day.
+ *
+ * Eric, 2026-12-01: *"we need to make a scheduling work page where i can see
+ * all the jobs and all the employees"*.
+ *
+ * WHY ONE ENDPOINT RATHER THAN FOUR FETCHES ON THE PAGE
+ *
+ * `MasterScheduling` already loads the roster, the time off and the
+ * appointments — and that is exactly why it could not answer this question. It
+ * shows BOOKINGS. A job with no appointment on it appears nowhere, which is
+ * how Michael's paid job came to be invisible on every scheduling screen while
+ * reading "active" on the dashboard.
+ *
+ * The board's value is the join: a job needs a crew only in relation to the
+ * appointments, and a person is free only in relation to the appointments, the
+ * time off AND their working pattern. That last rule is `availabilityOn`,
+ * deliberately the only copy of itself in this codebase. A browser cannot
+ * import it, so a page working out "free" for itself would be a fourth copy,
+ * drifting quietly. The join therefore happens here, and the page renders what
+ * it is told.
+ *
+ * Staff only. It is every customer, every address and every employee's day in
+ * one answer.
+ */
+app.get('/make-server-3eae23a6/schedule/board', async (c) => {
+  try {
+    if (!(await isAdminRequest(c))) {
+      return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+    }
+
+    /* The day being looked at, defaulting to today in LOCAL time — UTC calls a
+       New Hampshire evening tomorrow, which would open the board on the wrong
+       day for five hours of every day. */
+    const asked = String(c.req.query('date') || '').trim();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : (() => {
+      const n = new Date();
+      return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+    })();
+
+    const [requests, roster, appointments, unavailability] = await Promise.all([
+      readWorkRequests().catch(() => []),
+      kv.getByPrefix('time_employee:').catch(() => []),
+      kv.getByPrefix('appointment:').catch(() => []),
+      kv.getByPrefix('unavailability:').catch(() => []),
+    ]);
+
+    const appts = (appointments as any[]) || [];
+
+    /* Bookings in the shape `availabilityOn` reads, built once rather than per
+       person: it is the same list for everybody. */
+    const bookings = appts
+      .filter((a: any) => a && String(a.status || '').toLowerCase() !== 'cancelled')
+      .map((a: any) => ({
+        employeeId: String(a.employeeId || ''),
+        date: String(a.date || ''),
+        hours: Number(a.estimatedHours) || Number(a.hours) || 0,
+      }));
+
+    const jobs = ((requests as any[]) || [])
+      .map((wr: any) => {
+        const job = boardJobView(wr);
+        const mine = appointmentsForJob(appts, job.id).map((a: any) => ({
+          id: String(a.id || ''),
+          employeeId: String(a.employeeId || ''),
+          date: String(a.date || ''),
+          time: String(a.time || ''),
+          hours: Number(a.estimatedHours) || null,
+          crewSize: Number(a.crewSize) || 1,
+          crewBookingId: String(a.crewBookingId || ''),
+          recordedAfterTheFact: Boolean(a.recordedAfterTheFact),
+          /* A day held against a job nobody has bought yet. */
+          provisional: Boolean(a.provisional),
+        }));
+        return {
+          job,
+          appointments: mine.sort((x, y) => (x.date + x.time).localeCompare(y.date + y.time)),
+          needsCrew: jobNeedsCrew(job, appts, date),
+          onThisDay: mine.some((a) => a.date === date),
+        };
+      })
+      .filter((row) => !row.job.closed)
+      .sort(boardOrder);
+
+    const employees = ((roster as any[]) || [])
+      .filter((e: any) => e?.id)
+      .map((tech: any) => {
+        const verdict = availabilityOn(
+          {
+            id: String(tech.id),
+            name: String(tech.name || tech.email || 'Technician'),
+            trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
+            workingDays: Array.isArray(tech.workingDays) ? tech.workingDays.map(Number) : undefined,
+            workingHours: tech.workingHours,
+            active: tech.active,
+          },
+          date,
+          (unavailability as any[]) || [],
+          bookings,
+        );
+        const booked = dayBookings(appts, String(tech.id), date).map((a: any) => {
+          const jobId = String(a.workRequestId || a.estimateId || '');
+          const match = jobs.find((row) => row.job.id === jobId);
+          return {
+            appointmentId: String(a.id || ''),
+            workRequestId: jobId,
+            title: match?.job.title || jobId || 'A job',
+            customer: match?.job.customer || '',
+            time: String(a.time || ''),
+            hours: Number(a.estimatedHours) || null,
+            address: String(a.address || match?.job.location || ''),
+          };
+        });
+        return {
+          id: String(tech.id),
+          name: String(tech.name || tech.email || 'Technician'),
+          role: String(tech.role || ''),
+          trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
+          status: String(tech.status || ''),
+          available: verdict.available,
+          hoursFree: verdict.hoursFree,
+          /* Said plainly, because "not available" with no reason is the thing
+             that makes somebody ring the office to ask. */
+          reason: verdict.reason,
+          booked,
+          hoursBooked: booked.reduce((sum, b) => sum + (Number(b.hours) || 0), 0),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return c.json({
+      success: true,
+      date,
+      jobs,
+      employees,
+      counts: {
+        jobs: jobs.length,
+        active: jobs.filter((r) => r.job.active).length,
+        needingCrew: jobs.filter((r) => r.needsCrew).length,
+        onThisDay: jobs.filter((r) => r.onThisDay).length,
+        employees: employees.length,
+        freeThisDay: employees.filter((e) => e.available).length,
+      },
+    });
+  } catch (error: any) {
+    console.log('[schedule] board failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not build the board.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
   try {
     const { user, admin } = await financialActor(c);
@@ -18982,6 +19258,27 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
       return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
     })();
     const recordingThePast = date < todayLocal;
+
+    /*
+     * IS THIS JOB SOLD YET?
+     *
+     * Eric, 2026-12-01: *"can we add the work board link to the quote editor so
+     * we can plan works ahead of time?"*. Yes — and planning a day for a quote
+     * that has not been accepted must not say the work has started.
+     *
+     * Booking a crew used to set `in-progress` unconditionally, which is right
+     * for a job somebody has bought and wrong for one still being quoted: the
+     * dashboard's Active jobs would count it, the pipeline would move it past
+     * the quote it is waiting on, and a customer who said no would leave a job
+     * on the board that was never sold.
+     *
+     * So a booking on an unsold job is PROVISIONAL. The day is held, the
+     * availability rule still applies in full — nobody gets double-booked by a
+     * plan — and the job's status is left exactly where the sale left it.
+     */
+    const soldStatuses = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
+    const sold = soldStatuses.includes(String(wr.status || '').trim().toLowerCase());
+    const provisional = !sold && !recordingThePast;
 
     /*
      * Everybody is checked BEFORE anybody is booked, so a refusal leaves no
@@ -19050,6 +19347,12 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
         crewSize: going.length,
         /* So the diary can tell a plan from a record of what happened. */
         recordedAfterTheFact: recordingThePast,
+        /*
+         * A day held against a job nobody has bought yet. Real in the diary and
+         * real to the availability rule; not a commitment anybody has made to a
+         * customer.
+         */
+        provisional,
         customerEmail: String(wr.client_email || wr.customerEmail || '').toLowerCase(),
         address: wr.site_address || wr.siteAddress || '',
         notes: note,
@@ -19076,17 +19379,28 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
      */
     const updated = recordingThePast
       ? { ...wr, crewAssignedAt: now, crewBookingId, updated_at: now }
-      : { ...wr, status: 'in-progress', crewAssignedAt: now, crewBookingId, updated_at: now };
+      : provisional
+        /*
+         * Planned, not started. `crewPlannedAt` rather than `crewAssignedAt`
+         * so the two can never be read as the same thing, and the status is
+         * untouched: this job is still waiting on the customer.
+         */
+        ? { ...wr, crewPlannedAt: now, crewBookingId, updated_at: now }
+        : { ...wr, status: 'in-progress', crewAssignedAt: now, crewBookingId, updated_at: now };
     await persistWorkRequest(updated);
 
     try {
       notifyStaffInBackground('work_request', {
         subject: recordingThePast
           ? `Crew recorded — ${going.length} were on site ${date}`
-          : `Crew booked — ${going.length} on site ${date}`,
+          : provisional
+            ? `Crew pencilled in — ${going.length} held for ${date}`
+            : `Crew booked — ${going.length} on site ${date}`,
         heading: recordingThePast
           ? 'A day that has already happened was written up'
-          : 'A job has a crew and a day',
+          : provisional
+            ? 'A day is held for a job that is not sold yet'
+            : 'A job has a crew and a day',
         rows: [
           ['Customer', wr.client_name || wr.customerName || updated.customerEmail || '—'],
           ['When', `${date} at ${time}`],
@@ -19594,6 +19908,86 @@ app.get('/make-server-3eae23a6/maintenance-plans/:id/invoices', async (c) => {
     return c.json({ success: true, invoices });
   } catch (error: any) {
     return c.json({ error: error.message || 'Unable to load plan invoices.' }, 500);
+  }
+});
+
+/**
+ * Subscription policy: read it, and change it.
+ *
+ * D7 of tasks/subscriptions-audit-2026-11-30.md. The settings screen behind
+ * this saved to `localStorage` and said "Settings saved successfully!" — so
+ * an administrator setting a dunning window was told the work had been done,
+ * on a screen nothing on the server could read.
+ *
+ * Administrator only, both ways. This is billing policy, and one field of it
+ * now decides when a paying customer loses their portal.
+ *
+ * The GET answers with the status of every field as well as its value, so the
+ * screen can say which settings are live and which are only recorded. That
+ * list lives in `subscriptionSettings.ts` beside the code, not in the
+ * component, because a second copy would be wrong within a month.
+ */
+app.get('/make-server-3eae23a6/subscription-settings', async (c) => {
+  if (!(await isAdminRequest(c))) {
+    return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+  }
+  try {
+    const stored = await kv.get(SUBSCRIPTION_SETTINGS_KEY);
+    const settings = stored ? sanitiseSubscriptionSettings(stored) : DEFAULT_SUBSCRIPTION_SETTINGS;
+    const fields = settingPaths().map((path) => ({ path, ...settingStatus(path) }));
+    return c.json({
+      success: true,
+      settings,
+      /* Never saved yet, so the screen can say "these are the defaults" rather
+         than implying somebody chose them. */
+      saved: Boolean(stored),
+      savedAt: (stored as any)?.updatedAt || null,
+      savedBy: (stored as any)?.updatedBy || null,
+      fields,
+      inForce: fields.filter((f) => f.inForce).map((f) => f.path),
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Could not read the subscription settings.' }, 500);
+  }
+});
+
+app.put('/make-server-3eae23a6/subscription-settings', async (c) => {
+  if (!(await isAdminRequest(c))) {
+    return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+  }
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const settings = sanitiseSubscriptionSettings((body as any)?.settings ?? body);
+    const actor = await intakeActor(c).catch(() => null);
+    const now = new Date().toISOString();
+
+    await kv.set(SUBSCRIPTION_SETTINGS_KEY, {
+      ...settings,
+      updatedAt: now,
+      updatedBy: String((actor as any)?.email || '').toLowerCase(),
+    });
+    /* So the saver's next request reads their own change rather than the
+       minute-old cache. */
+    forgetCachedSubscriptionSettings();
+
+    const fields = settingPaths().map((path) => ({ path, ...settingStatus(path) }));
+    const live = fields.filter((f) => f.inForce).length;
+    console.log(`[Subscriptions] policy saved by ${(actor as any)?.email || 'an administrator'} — grace ${settings.billing.grace_period_days}d`);
+    return c.json({
+      success: true,
+      settings,
+      savedAt: now,
+      /*
+       * What was actually DONE, said in the response rather than left to the
+       * screen to imply. The old screen's "saved successfully" was true of the
+       * browser and false of everything else.
+       */
+      stored: fields.length,
+      inForce: live,
+      recordedOnly: fields.length - live,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Could not save the subscription settings.' }, 500);
   }
 });
 
@@ -20670,24 +21064,169 @@ app.get('/make-server-3eae23a6/me/upgrade-options', async (c) => {
   }
 });
 
+/**
+ * POST /subscriptions/checkout — A ONE-OFF SALE, WHICH IS WHAT IT HAS ALWAYS
+ * BEEN.
+ *
+ * D1 of tasks/subscriptions-audit-2026-11-30.md, half of it. This route runs
+ * `mode: 'payment'`, so it bills ONCE, and it used to write a record carrying
+ * `autoRenew: true` and a `renewalDate` thirty days out. Nothing renews those.
+ * So a customer who upgraded from their portal paid once, got a record that
+ * read as a healthy monthly subscription on every screen that lists it, and
+ * was never billed again. Nobody was told.
+ *
+ * The reverse failure is the worse one, and it is why this could not be left:
+ * if somebody later wires a renewal job to these records, it starts billing
+ * cards that were charged once, months ago, with no mandate for anything else.
+ *
+ * TWO CHANGES, NEITHER OF WHICH NEEDED A DECISION FROM ANYBODY
+ *
+ * 1. THE $49 "PREMIUM" PLAN IS REFUSED. The customer portal posted
+ *    `{plan:'premium', amount:49}` against a special case written into this
+ *    route — not a catalogue tier, and not even a row in
+ *    PORTAL_UPGRADE_PRICES, which has customer pro at 29 and customer premium
+ *    at 79. It was a price that existed nowhere except in a button and an `if`.
+ *    Taking $49 for it was taking money for a plan this platform does not sell.
+ *
+ * 2. A REAL SUBSCRIPTION CANNOT BE SOLD HERE. If the catalogue holds a
+ *    purchasable tier under the posted name, this refuses and names
+ *    `/plan-checkout`, which opens a true Stripe subscription and whose
+ *    webhook writes the entitlement. One route billing once while another
+ *    bills monthly for the same product is how a customer ends up with both.
+ *
+ * WHAT IT STILL DOES, because it is a real sale: the legacy maintenance rows
+ * in PORTAL_UPGRADE_PRICES are a separate product that has always been sold
+ * this way, and removing the only path to buying one would be a regression
+ * rather than a fix. The record it writes now says what it is — `oneOff`,
+ * `recurs: false`, `autoRenew: false`, and `coversUntil` instead of
+ * `renewalDate`, because "what this payment covers" is a fact and "when we
+ * will charge again" was not.
+ */
 app.post('/make-server-3eae23a6/subscriptions/checkout', async (c) => {
   try {
     const { user } = await financialActor(c); if (!user?.email) return c.json({ success: false, error: 'Sign in before starting a subscription.' }, 401);
-    const body = await c.req.json(); const plan = String(body.plan || 'premium').slice(0, 120); const amount = money(body.amount ?? 49); const requestedType = String(body.type || '').slice(0, 80); const subscriptionType = requestedType || 'customer';
+    const body = await c.req.json(); const plan = String(body.plan || '').slice(0, 120); const amount = money(body.amount ?? 0); const requestedType = String(body.type || '').slice(0, 80); const subscriptionType = requestedType || 'customer';
     if (!plan || amount <= 0) return c.json({ success: false, error: 'A valid paid plan is required.' }, 400);
-    if (requestedType) { const catalogAmount = PORTAL_UPGRADE_PRICES[`${requestedType}:${plan.toLowerCase()}`]; if (catalogAmount === undefined || money(catalogAmount) !== amount) return c.json({ success: false, error: 'The selected portal plan or price is invalid.' }, 400); }
-    else if (plan !== 'premium' || amount !== 49) return c.json({ success: false, error: 'A valid paid plan is required.' }, 400);
+
+    /*
+     * The price has to exist somewhere other than in the request. No
+     * `type` means no map entry can be looked up, which used to fall through
+     * to the premium/49 special case; now it is simply refused.
+     */
+    const catalogAmount = requestedType ? PORTAL_UPGRADE_PRICES[`${requestedType}:${plan.toLowerCase()}`] : undefined;
+    if (catalogAmount === undefined || money(catalogAmount) !== amount) {
+      return c.json({
+        success: false,
+        error: 'That plan and price are not one this platform sells. If you were offered it, tell the office — nothing has been charged.',
+      }, 400);
+    }
+
+    /*
+     * And if it is a genuine subscription, it is not bought here. Checked
+     * against the catalogue in both the live and test mode the caller could be
+     * in, because a tier purchasable in one and not the other is still a tier.
+     */
+    const asTier = (await kv.get(`plan_tier:${requestedType}:${plan.toLowerCase()}`).catch(() => null)) as any;
+    if (asTier && asTier.active !== false && (isPurchasable(asTier, 'live') || isPurchasable(asTier, 'test'))) {
+      return c.json({
+        success: false,
+        error: 'That plan is a subscription. It is bought through the plan checkout, which bills it monthly — this route only takes single payments.',
+        useInstead: '/plan-checkout',
+      }, 409);
+    }
+
     const now = new Date().toISOString(); const subscriptionId = `SUB-${crypto.randomUUID()}`;
-    const subscription = { id: subscriptionId, type: 'customer', stakeholderId: user.id || user.email, stakeholderName: String(body.name || user.user_metadata?.full_name || user.email.split('@')[0]), stakeholderEmail: user.email, plan, status: 'pending_payment', billingCycle: body.billingCycle === 'annual' ? 'annual' : 'monthly', amount, startDate: now, renewalDate: new Date(Date.now() + (body.billingCycle === 'annual' ? 365 : 30) * 86400000).toISOString(), hoursIncluded: Number(body.hoursIncluded || 0), hoursUsed: 0, hoursRollover: 0, hoursGifted: 0, autoRenew: true, paymentMethod: 'stripe', createdAt: now, updatedAt: now, createdBy: user.email };
+    const months = body.billingCycle === 'annual' ? 12 : 1;
+    const subscription = {
+      id: subscriptionId, type: 'customer', portalType: subscriptionType,
+      stakeholderId: user.id || user.email,
+      stakeholderName: String(body.name || user.user_metadata?.full_name || user.email.split('@')[0]),
+      stakeholderEmail: user.email, plan, status: 'pending_payment',
+      billingCycle: body.billingCycle === 'annual' ? 'annual' : 'monthly', amount,
+      startDate: now,
+      /*
+       * WHAT THIS PAYMENT COVERS, not when we will charge again. A single
+       * payment for a month of something ends after that month; saying so is
+       * the honest version of the `renewalDate` that used to sit here, and the
+       * office can see what has lapsed instead of reading a renewal that is
+       * never going to happen.
+       */
+      coversUntil: new Date(Date.now() + months * 30 * 86400000).toISOString(),
+      oneOff: true,
+      recurs: false,
+      autoRenew: false,
+      renewsHow: 'Not automatically. This was a single payment; another is needed to extend it.',
+      hoursIncluded: Number(body.hoursIncluded || 0), hoursUsed: 0, hoursRollover: 0, hoursGifted: 0,
+      paymentMethod: 'stripe', createdAt: now, updatedAt: now, createdBy: user.email,
+    };
     const paymentId = crypto.randomUUID(); const appUrl = APP_URL;
-    const session = await stripeCheckoutSession(new URLSearchParams({ 'payment_method_types[]': 'card', mode: 'payment', success_url: `${appUrl}/customer-portal-app?tab=dashboard&payment_id=${paymentId}&session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${appUrl}/customer-portal-app?tab=dashboard&subscription=cancelled`, 'line_items[0][price_data][currency]': 'usd', 'line_items[0][price_data][product_data][name]': `Black Phoenix ${plan} subscription`, 'line_items[0][price_data][unit_amount]': String(Math.round(amount * 100)), 'line_items[0][quantity]': '1', customer_email: user.email, 'metadata[payment_id]': paymentId, 'metadata[subscription_id]': subscriptionId }));
+    const session = await stripeCheckoutSession(new URLSearchParams({ 'payment_method_types[]': 'card', mode: 'payment', success_url: `${appUrl}/customer-portal-app?tab=dashboard&payment_id=${paymentId}&session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${appUrl}/customer-portal-app?tab=dashboard&subscription=cancelled`, 'line_items[0][price_data][currency]': 'usd', 'line_items[0][price_data][product_data][name]': `Black Phoenix ${plan} — single payment`, 'line_items[0][price_data][unit_amount]': String(Math.round(amount * 100)), 'line_items[0][quantity]': '1', customer_email: user.email, 'metadata[payment_id]': paymentId, 'metadata[subscription_id]': subscriptionId }));
     const payment = { id: paymentId, subscriptionId, amount, status: 'pending_confirmation', customerEmail: user.email, stripeCheckoutSessionId: session.id, createdAt: now, updatedAt: now };
     await kv.set(subscriptionKey(subscriptionId), subscription); await kv.set(`payment:${paymentId}`, payment);
-    return c.json({ success: true, subscription, paymentId, checkoutUrl: session.url }, 201);
+    console.log(`[Subscriptions] ${user.email} buying ${plan} as a SINGLE payment of $${amount} (one-off, does not renew)`);
+    return c.json({ success: true, subscription, paymentId, checkoutUrl: session.url, oneOff: true }, 201);
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to start subscription checkout.' }, 500); }
 });
 
-app.get('/make-server-3eae23a6/subscriptions', async (c) => { try { const { user, admin } = await financialActor(c); if (!user?.email) return c.json({ error: 'Sign in required.' }, 401); const records = (await kv.getByPrefix('subscription:')) || []; return c.json({ success: true, subscriptions: admin ? records : records.filter((r: any) => ownsSubscription(r, user.email)) }); } catch (error: any) { return c.json({ error: error.message }, 500); } });
+/**
+ * GET /subscriptions — everybody, from both stores, each row saying which.
+ *
+ * D2 of tasks/subscriptions-audit-2026-11-30.md. This read `subscription:` and
+ * nothing else, while entitlements, limits, the portal freeze and
+ * `holdsOnCallFeature` all read `feature_grant:`. So it showed two closed demo
+ * rows with no Stripe behind them, and the one real subscriber on the platform
+ * did not appear on it at all.
+ *
+ * `feature_grant:` is the truth — Stripe drives it and it decides access — so
+ * the legacy records become a KIND of row rather than a rival answer. Every row
+ * carries a `source`: a Stripe subscription, a trial granted by hand, access
+ * granted by hand, or a single payment that covers one period and stops. See
+ * subscriptionsView.ts for why they are projected rather than migrated.
+ *
+ * The totals come from the same place, because "how many subscribers do we
+ * have" was answerable three different ways before this.
+ */
+app.get('/make-server-3eae23a6/subscriptions', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ error: 'Sign in required.' }, 401);
+    const mine = String(user.email).toLowerCase();
+
+    const [grants, legacy] = await Promise.all([
+      kv.getByPrefix('feature_grant:').catch(() => []),
+      kv.getByPrefix('subscription:').catch(() => []),
+    ]);
+
+    /*
+     * The tier behind a Stripe grant, for its price and its name. Read once per
+     * distinct tier rather than once per row, and a tier that cannot be found
+     * leaves the amount null rather than zero — an unknown price is not a free
+     * subscription.
+     */
+    const tiers = new Map<string, any>();
+    for (const g of (grants as any[]) || []) {
+      const key = `plan_tier:${String(g?.portalType || '')}:${String(g?.tierId || '')}`;
+      if (!g?.tierId || tiers.has(key)) continue;
+      tiers.set(key, await kv.get(key).catch(() => null));
+    }
+
+    const rows = subscriptionRows(
+      ((grants as any[]) || []).filter((g) => admin || String(g?.email || '').toLowerCase() === mine),
+      ((legacy as any[]) || []).filter((r) => admin || ownsSubscription(r, user.email)),
+      (g: any) => tiers.get(`plan_tier:${String(g?.portalType || '')}:${String(g?.tierId || '')}`) || null,
+    );
+
+    return c.json({
+      success: true,
+      subscriptions: rows,
+      totals: subscriptionTotals(rows),
+      /* Said plainly, so a short list is not read as a short customer base. */
+      scope: admin ? 'all' : 'mine',
+    });
+  } catch (error: any) {
+    return c.json({ error: error.message }, 500);
+  }
+});
 app.post('/make-server-3eae23a6/subscriptions/:id/checkout', async (c) => {
   try {
     const { user, admin } = await financialActor(c); if (!user?.email) return c.json({ success: false, error: 'Sign in before starting checkout.' }, 401);
@@ -22064,6 +22603,49 @@ app.post('/make-server-3eae23a6/quotes/by-token/:token/sign', async (c) => {
      */
     const updated = { ...quote, ...agreed, status: decision, approvalStatus: decision, signature: { signerName: body.signerName || quote.customerName || 'Customer', signatureData: body.signatureData || null, signedAt: now, decision }, updatedAt: now };
     await kv.set(`quote:${quote.id}`, updated);
+
+    /**
+     * AND THE COPY THE EDITOR READS, which this route used to leave behind.
+     *
+     * The quote lives twice — `quote:<id>` here, and
+     * `pipeline_<workRequestId>.quote`, which the editor and the PDF read.
+     * Signing wrote only this one, so the office copy never learned what the
+     * customer agreed to. Measured on Michael Saverse: agreedTotal 51,269.18
+     * on one copy and 0 on the other, on a quote he had already paid a
+     * $17,000 deposit against. The editor therefore re-resolved his discount
+     * from the live grant every time it drew his schedule — the one thing
+     * `contractTotalOf` says must never happen: "a grant that expires next
+     * month must not change the price of a job somebody already agreed to."
+     *
+     * Only the ACCEPTANCE travels: the decision, the signature and the
+     * agreed figures. Never the pricing — copying a quote wholesale between
+     * these two records is how a sent quote once got overwritten by a
+     * cached draft.
+     *
+     * Matched on the quote id rather than on `workRequestId`, which is not
+     * always set; the deposit path already proved this way round. A failure
+     * must not fail the signature — their decision is recorded above, and a
+     * log line is how we find out.
+     */
+    try {
+      const agreement = acceptanceStampOf(updated);
+      if (agreement) {
+        const rows = (await kv.getByPrefix(`pipeline_`)) as any[] || [];
+        for (const row of rows) {
+          if (!row?.id || String(row?.quote?.id || "") !== String(quote.id)) continue;
+          if (stampAlreadyApplied(row.quote, agreement)) continue;
+          await kv.set(`pipeline_${row.id}`, {
+            ...row,
+            quote: withAcceptanceStamp(row.quote, agreement),
+            updatedAt: now,
+            lastModified: now,
+          });
+          console.log(`[sign] pipeline ${row.id} learned the agreement on ${quote.id}`);
+        }
+      }
+    } catch (err: any) {
+      console.error(`[sign] could not mirror the agreement on ${quote.id}:`, err?.message || err);
+    }
     if (decision === 'approved' && quote.landlordEmail) {
       notifyRecipient(String(quote.landlordEmail), 'lease_signed', {
         subject: `Quote ${quote.quoteNumber || quote.id} approved`,
