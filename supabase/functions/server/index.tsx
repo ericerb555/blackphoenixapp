@@ -17044,7 +17044,7 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       try { return await load(); } catch { return fallback; }
     };
 
-    const [payments, quotes, invoices, workRequests, mailCache, access, rosters] = await Promise.all([
+    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets] = await Promise.all([
       safe(() => kv.getByPrefix('payment:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('quote:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('invoice:') as Promise<any[]>, []),
@@ -17059,6 +17059,8 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
        * on the payroll is missing from the team.
        */
       safe(() => kv.getByPrefix('hr_employees_') as Promise<any[] | null>, null),
+      /* Where the pay rate payroll multiplies by actually lives. */
+      safe(() => kv.getByPrefix('time_employee:') as Promise<any[]>, []),
     ]);
 
     /**
@@ -17080,6 +17082,7 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       mail: (mailCache as any)?.verdict ?? null,
       portalAccess: access || [],
       employees,
+      timesheets: timesheets || [],
       now: new Date(),
     });
 

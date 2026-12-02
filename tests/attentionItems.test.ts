@@ -457,3 +457,79 @@ test('A ROSTER WE COULD NOT READ SAYS NOTHING, which is not the same as empty', 
   assert.deepEqual(couldNotRead.filter((i) => i.kind === 'staff-accepted-not-on-roster'), [],
     'absent means we could not ask, so nothing is claimed');
 });
+
+/* ── working at a rate of nothing ────────────────────────────────────────── */
+
+/*
+ * Eric, 2026-12-02: "fix the pay rate thing put him at 30 an hour."
+ *
+ * Codey Parsons accepted his invite, got a timesheet record, and that record
+ * carried `payRate: null` — read out of production the same day. Payroll is
+ * `grossPay = totalHours * (emp.payRate || 0)`, so a full week would have been
+ * worth nothing, and the only sign was one log line at first punch.
+ */
+const rateItems = (timesheets) =>
+  attentionItems({ timesheets, payments: [], quotes: [], invoices: [], workRequests: [] })
+    .filter((i) => i.kind === 'employee-no-pay-rate');
+
+test('CLOCKING TIME WITH NO RATE IS URGENT', () => {
+  const items = rateItems([{
+    id: 'c5f254de', name: 'Codey Parsons', email: 'codey.parsons@yahoo.com',
+    payRate: null, status: 'clocked-in',
+  }]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].severity, 'urgent',
+    'it gets worse while nobody looks, unlike the rest of this panel');
+  assert.match(items[0].title, /Codey Parsons is clocking time with no pay rate/);
+  assert.equal(items[0].route, 'hr-employee-hub');
+});
+
+test('null, absent, zero and blank all mean nobody has set one', () => {
+  /* "Absent is not zero" in the direction that costs somebody their wages. */
+  for (const payRate of [null, undefined, 0, '', '0', 'abc', -5]) {
+    const items = rateItems([{ id: 'e1', name: 'Someone', payRate, hoursWeek: 8 }]);
+    assert.equal(items.length, 1, JSON.stringify(payRate));
+  }
+});
+
+test('a real rate says nothing — including Eric at 100', () => {
+  assert.deepEqual(rateItems([{ id: '1a9f3ae4', name: 'ericerb555', payRate: 100, hoursWeek: 169.17, status: 'clocked-out' }]), []);
+  assert.deepEqual(rateItems([{ id: 'e', name: 'Codey Parsons', payRate: 30, status: 'clocked-in', hoursWeek: 8 }]), [],
+    'and nothing once he is set to 30');
+  assert.deepEqual(rateItems([{ id: 'e', name: 'X', payRate: '30', hoursWeek: 8 }]), [],
+    'a rate stored as text is still a rate');
+});
+
+test('A BRAND-NEW RECORD WITH NO HOURS IS NOT YET A PROBLEM', () => {
+  /*
+   * The panel is only worth looking at because a quiet day is silent. A light
+   * that fires the moment somebody is created is one that gets ignored by the
+   * time it matters — and nothing is lost before the first punch.
+   */
+  assert.deepEqual(rateItems([{ id: 'new', name: 'Fresh Start', payRate: null, status: 'clocked-out' }]), []);
+});
+
+test('any evidence of work is enough: a punch, hours today, or hours this week', () => {
+  for (const working of [{ status: 'clocked-in' }, { hoursWeek: 8 }, { hoursToday: 1.5 }, { lastPunch: '2026-12-01T12:00:00Z' }]) {
+    assert.equal(rateItems([{ id: 'e', name: 'Someone', payRate: null, ...working }]).length, 1,
+      JSON.stringify(working));
+  }
+});
+
+test('two people unpaid reads as two', () => {
+  const items = rateItems([
+    { id: 'a', name: 'One', payRate: null, status: 'clocked-in' },
+    { id: 'b', name: 'Two', payRate: 0, hoursWeek: 4 },
+    { id: 'c', name: 'Paid', payRate: 30, hoursWeek: 40 },
+  ]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].count, 2);
+  assert.match(items[0].title, /2 people are clocking time with no pay rate/);
+});
+
+test('rubbish in the timesheet list is skipped, and absent says nothing', () => {
+  assert.deepEqual(rateItems([null, undefined, {}, { payRate: null }, "junk"]), [],
+    'a record with no id is not somebody');
+  assert.deepEqual(rateItems(undefined), []);
+  assert.deepEqual(rateItems([]), []);
+});

@@ -101,6 +101,13 @@ export interface AttentionInput {
    * convention as `mail` above: absent, so nothing is claimed.
    */
   employees?: any[];
+  /**
+   * The `time_employee:` records — where the pay rate payroll multiplies by
+   * actually lives. Separate from `employees` above, which is the HR roster:
+   * somebody can be on one and not the other, and it is the timesheet record
+   * that decides what a shift is worth.
+   */
+  timesheets?: any[];
   /** For the age calculations. Passed in so this stays pure and testable. */
   now?: Date;
 }
@@ -336,6 +343,52 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
       detail: 'They can sign in, but cannot be scheduled, assigned to a job, clocked in or paid.',
       /* NOT 'team' — there is no such route. HREmployeeHub owns hr_employees
          and carries the Add Employee button, which is the actual next step. */
+      route: 'hr-employee-hub',
+    });
+  }
+
+  /* ── somebody is working at a rate of nothing ──────────────────────────── */
+  /**
+   * Eric, 2026-12-02: "fix the pay rate thing put him at 30 an hour."
+   *
+   * Codey Parsons accepted his invite, got a timesheet record on sight, and
+   * that record carried `payRate: null`. Payroll is
+   * `grossPay = totalHours * (emp.payRate || 0)`, so he could have clocked a
+   * full week and been owed nothing — and the only sign of it was one log
+   * line at first punch, `"pay rate not set"`, in a log nobody reads.
+   *
+   * FLAGGED ONLY WHEN THERE IS EVIDENCE OF WORK: clocked in now, hours on the
+   * week, or a punch on the record. A brand-new timesheet with no rate and no
+   * hours is not yet a problem, and a light that fires the moment somebody is
+   * created is a light that gets ignored by the time it matters. The first
+   * punch is the earliest honest moment.
+   *
+   * Urgent, because unlike the other items here it is getting worse while
+   * nobody looks: every hour worked at an unknown rate is an hour that has to
+   * be reconstructed later from somebody's memory.
+   */
+  const unpaid = (input.timesheets || []).filter((e: any) => {
+    if (!e || !str(e.id)) return false;
+    /* A real rate is a number above zero. Null, absent, 0 and '' all mean
+       nobody has set one — "absent is not zero" in the direction that costs
+       somebody their wages. */
+    if (money(e.payRate) > 0) return false;
+    const working = str(e.status).toLowerCase() === 'clocked-in'
+      || money(e.hoursWeek) > 0
+      || money(e.hoursToday) > 0
+      || Boolean(str(e.lastPunch));
+    return working;
+  });
+  if (unpaid.length) {
+    const names = unpaid.map((e: any) => str(e.name) || str(e.email)).filter(Boolean);
+    items.push({
+      kind: 'employee-no-pay-rate',
+      severity: 'urgent',
+      count: unpaid.length,
+      title: unpaid.length === 1
+        ? `${names[0] || 'Someone'} is clocking time with no pay rate set`
+        : `${unpaid.length} people are clocking time with no pay rate set`,
+      detail: 'Their hours are worth $0.00 until a rate is set, so payroll and job costing are both wrong.',
       route: 'hr-employee-hub',
     });
   }
