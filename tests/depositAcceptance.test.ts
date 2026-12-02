@@ -30,6 +30,17 @@ test('A PAID DEPOSIT APPROVES THE QUOTE', () => {
   assert.equal(stamp?.acceptedByDepositAt, NOW);
 });
 
+test('and it answers in BOTH fields the quote keeps', () => {
+  // `status` and `approvalStatus` are two fields for one question. The editor
+  // reads approvalStatus in eleven places and status in none, so a stamp that
+  // set only status left a paid quote looking unapproved on the one screen the
+  // office works from. Measured on Michael's: status approved, approvalStatus
+  // null, job already active.
+  const stamp = acceptanceFromDeposit(quote(), payment(), 10, NOW);
+  assert.equal(stamp?.status, 'approved');
+  assert.equal(stamp?.approvalStatus, 'approved');
+});
+
 test('and the record says it was accepted by PAYING, not by signing', () => {
   // A year later this has to say what happened, rather than implying somebody
   // drew a signature that nobody has.

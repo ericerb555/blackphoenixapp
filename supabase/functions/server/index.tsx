@@ -16734,7 +16734,7 @@ async function settleQuotePayment(payment: any): Promise<{ accepted: boolean; dr
           quote: {
             ...row.quote,
             ...(paidSchedule ? { paymentSchedule: paidSchedule } : {}),
-            ...(stamp?.status ? { approvalStatus: stamp.status === 'approved' ? 'approved' : row.quote.approvalStatus } : {}),
+            ...(stamp ? { approvalStatus: stamp.approvalStatus } : {}),
           },
           lastModified: paidAt,
           updatedAt: paidAt,
@@ -17656,6 +17656,48 @@ async function inviteToCustomerPortal(opts: {
 const ACTIVE_OR_LATER = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
 
 /**
+ * A deposit is an approval, and the quote has to say so.
+ *
+ * Eric, 2026-12-01: *"why is micheals job still in quote editor why isnt in as
+ * an approved qoute and active job? as soon as i get a deposit this should be
+ * triggered"*.
+ *
+ * MEASURED ON MICHAEL'S OWN RECORD. `wr:wr_1795195448482_1wag8` was
+ * `approved`, activated from his deposit, and the quote beside it —
+ * `quote:qt-wr_1795195448482_1wag8` — carried `status: 'approved'` with
+ * `approvalStatus: null`. The quote editor reads `approvalStatus` in eleven
+ * places and `status` in none of them, so the job was active everywhere except
+ * the screen Eric works on, which still showed it waiting to be approved.
+ *
+ * Two fields answering one question is the bug; this closes it from the side
+ * that can be closed without a migration. A deposit is a stronger approval
+ * signal than the button, so it stamps the same field the button does.
+ *
+ * NEVER OVER A REJECTION. `rejected` is somebody's decision about the work. A
+ * payment arriving afterwards is a conversation to have, not a reason for the
+ * record to change its mind — and `pipelineHandoff.quoteIsSomebodysWork`
+ * already treats any non-pending approval as real work.
+ */
+async function approveQuoteOnActivation(
+  quoteId: string,
+  quote: any,
+  now: string,
+  by: string,
+): Promise<boolean> {
+  if (!quoteId || !quote?.id) return false;
+  const approval = String(quote.approvalStatus || '').trim().toLowerCase();
+  if (approval === 'approved' || approval === 'rejected') return false;
+  await kv.set(`quote:${quoteId}`, {
+    ...quote,
+    approvalStatus: 'approved',
+    approvedAt: quote.approvedAt || now,
+    approvedBy: quote.approvedBy || by,
+    updatedAt: now,
+  });
+  return true;
+}
+
+/**
  * A PAID DEPOSIT MAKES THE JOB ACTIVE.
  *
  * Eric, 2026-12-01: *"micheals needs to got active si when we get a
@@ -17884,6 +17926,26 @@ app.post('/make-server-3eae23a6/work-requests/:id/activate', async (c) => {
       activationReason: reason || null,
       updated_at: now,
     });
+
+    /*
+     * And the quote beside it, so the editor agrees with the dashboard.
+     *
+     * A work request carries no quote id — the link runs the other way — so
+     * this uses the id `pipelineHandoff` mints (`qt-<work request id>`) and
+     * CHECKS IT POINTS BACK before writing. A quote created by some other
+     * path has a different id, and the activation is not failed over it: the
+     * job is active either way, and a wrong quote stamped approved would be
+     * worse than one left alone.
+     */
+    try {
+      const quoteId = `qt-${wr.id}`;
+      const quote = await kv.get(`quote:${quoteId}`).catch(() => null) as any;
+      if (quote?.id && String(quote.workRequestId || '') === String(wr.id)) {
+        await approveQuoteOnActivation(quoteId, quote, now, user.email);
+      }
+    } catch (err) {
+      console.log(`[jobs] could not stamp quote for ${wr.id}: ${err}`);
+    }
 
     /* Provenance on the stub, the same stamp the deposit path leaves. */
     const jobId = String(wr.jobId || '').trim();
@@ -21993,7 +22055,14 @@ app.post('/make-server-3eae23a6/quotes/by-token/:token/sign', async (c) => {
       }
     }
 
-    const updated = { ...quote, ...agreed, status: decision, signature: { signerName: body.signerName || quote.customerName || 'Customer', signatureData: body.signatureData || null, signedAt: now, decision }, updatedAt: now };
+    /*
+     * BOTH FIELDS, for the reason `depositAcceptance.ts` states at length: the
+     * quote editor reads `approvalStatus` and this wrote only `status`.
+     * Measured 2026-12-01 across every quote in production — two carried a
+     * real signature and NONE carried `approvalStatus`, so the eleven places
+     * the editor gates on it had never once been true.
+     */
+    const updated = { ...quote, ...agreed, status: decision, approvalStatus: decision, signature: { signerName: body.signerName || quote.customerName || 'Customer', signatureData: body.signatureData || null, signedAt: now, decision }, updatedAt: now };
     await kv.set(`quote:${quote.id}`, updated);
     if (decision === 'approved' && quote.landlordEmail) {
       notifyRecipient(String(quote.landlordEmail), 'lease_signed', {

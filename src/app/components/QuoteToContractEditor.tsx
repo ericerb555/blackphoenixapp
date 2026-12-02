@@ -7784,7 +7784,11 @@ export function QuoteToContractEditor({
                     )}
                     <div>
                       <div className="text-2xl font-bold text-white capitalize">
-                        {currentQuote.approvalStatus.replace('-', ' ')}
+                        {/* Null until somebody approves or a deposit lands, and this
+                            threw on it: Michael's quote carried approvalStatus: null
+                            while his job was active. Reads as 'pending', which is
+                            what an unanswered approval is. */}
+                        {(currentQuote.approvalStatus || 'pending').replace('-', ' ')}
                       </div>
                       {currentQuote.approvedAt && (
                         <div className="text-sm text-gray-400">
