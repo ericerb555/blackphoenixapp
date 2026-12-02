@@ -477,6 +477,7 @@ import {
 import { pipelineItemFrom } from "./pipelineHandoff.ts";
 import { afterResponse } from "./afterResponse.ts";
 import { deckSurveyRouter } from "./deck-survey.tsx";
+import { jobReceiptsRouter } from "./jobReceipts.tsx";
 import {
   type StripeAccount, STRIPE_KEY_ENVS, stripeAccountLabel, stripeAccountBrand, STRIPE_TEST_KEY_ENV,
   stripeTestKey, stripeKeyMode, stripeTestAccountEmail, isStripeTestAccount,
@@ -2378,6 +2379,7 @@ app.route("/make-server-3eae23a6/email-center", emailCenterRouter);
  * them here as well would charge twice for one call."
  */
 app.route("/", deckSurveyRouter);
+app.route("/", jobReceiptsRouter);
 app.route("/make-server-3eae23a6/store-content", storeContentRouter);
 app.route("/", flashSalesRouter);
 app.route("/", storeBoostersRouter);

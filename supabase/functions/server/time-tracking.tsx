@@ -4,6 +4,7 @@
  */
 
 import { Hono } from "npm:hono@4.13.19";
+import { mayUseJob } from "./jobAccess.ts";
 import { normaliseTrades, sanitiseTrades } from "./employeeTrades.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
@@ -192,7 +193,8 @@ function requireAdmin(c: any) {
  * somewhere to bill hours would be offering to bill time to a photograph.
  * Completed requests are dropped for that reason.
  */
-async function allWorkRequests(): Promise<any[]> {
+/** Shared with the receipts route: four stores, derived in one place. */
+export async function allWorkRequests(): Promise<any[]> {
   const buckets = await Promise.all([
     kv.get("all_work_requests"),
     kv.get("work_requests"),
@@ -266,7 +268,8 @@ function localDayStamp(when: Date = new Date()): string {
   return `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, "0")}-${String(when.getDate()).padStart(2, "0")}`;
 }
 
-function assignedToEmployee(request: any, employee: any, user: any): boolean {
+/** Shared with the receipts route — six field spellings, copied nowhere. */
+export function assignedToEmployee(request: any, employee: any, user: any): boolean {
   const email = String(user?.email || employee?.email || "").toLowerCase();
   const name = String(employee?.name || "").trim().toLowerCase();
 
@@ -674,11 +677,17 @@ timeTrackingRouter.post("/punch-in", async (c) => {
           .filter(Boolean),
       );
       const job = (await allWorkRequests()).find((r: any) => String(r.id) === askedForJob);
-      const allowed = Boolean(job) && (
-        c.get("admin")
-        || booked.has(askedForJob)
-        || assignedToEmployee(job, employeeForCheck, c.get("actor"))
-      );
+      /*
+       * THE RULE LIVES IN `jobAccess.ts` NOW, because receipts needed the same
+       * answer and the note below about a fourth copy applies to this one too.
+       * The decision is identical; only its home changed.
+       */
+      const allowed = mayUseJob({
+        jobExists: Boolean(job),
+        isAdmin: Boolean(c.get("admin")),
+        booked: booked.has(askedForJob),
+        assigned: assignedToEmployee(job, employeeForCheck, c.get("actor")),
+      });
       /*
        * Refused here rather than at the end of the day. The allocation route
        * would refuse it anyway, and finding that out at five o'clock leaves
