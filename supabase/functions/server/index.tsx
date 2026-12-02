@@ -121,6 +121,7 @@ import { buildQuoteLinkEmail, buildQuoteLinkSms, buildPaymentRequestEmail, build
 import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentReceiptEmail.ts";
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
 import { acceptanceStampOf, withAcceptanceStamp, stampAlreadyApplied } from "./acceptanceMirror.ts";
+import { requirementsFor, requirementsComplete, portalIsGated, capabilitiesFor } from "./portalRequirements.ts";
 import { activationNotice } from "./inviteAccepted.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
@@ -3757,21 +3758,23 @@ app.get('/make-server-3eae23a6/portal-access', async (c) => {
   }
 });
 
-function intakeTasks(portalType: string, application?: any) {
-  const base = [{ id: 'identity', label: 'Government-issued photo ID', required: true, status: 'pending' }];
-  const contractorRequest = application?.taxClassification?.requestedPath === 'independent_contractor_1099';
-  if (['employee', 'subcontractor', 'vendor'].includes(portalType)) base.push({ id: 'w9_or_tax', label: contractorRequest ? 'W-9 / 1099 contractor documentation (pending classification approval)' : portalType === 'employee' ? 'Employment tax forms (W-4 path)' : 'W-9 / tax documentation', required: true, status: 'pending' });
-  if (['subcontractor', 'vendor', 'property_manager'].includes(portalType)) base.push({ id: 'insurance', label: 'Certificate of insurance', required: true, status: 'pending' });
-  if (portalType === 'employee') base.push({ id: 'background', label: 'Background-check authorization', required: true, status: 'pending' });
-  return base;
-}
+/*
+ * `intakeTasks` lived here and is now `portalRequirements.ts`, with tests.
+ *
+ * It knew four portal types of twelve and only ever produced document
+ * uploads, and the owner-invite path did not call it at all — every one of
+ * the ten people Eric had invited got an empty checklist. The replacement
+ * keeps its task ids exactly (`identity`, `w9_or_tax`, `insurance`,
+ * `background`) so existing intakes map one to one and nothing anybody
+ * already uploaded is reset.
+ */
 
 async function ensureIntake(application: any) {
   const key = `intake:onboarding:${application.id}`;
   const existing = await kv.get(key) as any;
   if (existing) return existing;
   const now = new Date().toISOString();
-  const intake = { id: application.id, applicationId: application.id, applicantEmail: String(application.email || '').toLowerCase(), applicantName: application.name || 'Applicant', portalType: intakePortalType(application), taxClassification: application.taxClassification || null, status: 'pending_documents', requiredTasks: intakeTasks(intakePortalType(application), application), documents: [], createdAt: now, updatedAt: now };
+  const intake = { id: application.id, applicationId: application.id, applicantEmail: String(application.email || '').toLowerCase(), applicantName: application.name || 'Applicant', portalType: intakePortalType(application), taxClassification: application.taxClassification || null, status: 'pending_documents', requiredTasks: requirementsFor(intakePortalType(application), application), documents: [], createdAt: now, updatedAt: now };
   await kv.set(key, intake);
   await kv.set(`intake:email:${intake.applicantEmail}`, intake.applicationId);
   return intake;
@@ -13906,7 +13909,7 @@ app.post('/make-server-3eae23a6/owner-provisioning/invites', async (c) => {
     const priorProv = isResend ? (await kv.get(`owner_provision:${applicationId}`)) as any : null;
     const intake = existingIntake
       ? { ...existingIntake, applicantEmail: email, applicantName: name, applicantPhone: phone, portalType, updatedAt: now }
-      : { id: applicationId, applicationId, applicantEmail: email, applicantName: name, applicantPhone: phone, portalType, status: 'profile_required', ownerProvisioned: true, provisionedBy: actor.user.email, provisionedAt: now, requiredTasks: [], documents: [], profile: { fullName: name, email, phone, completed: false }, planInterest: 'not_selected', createdAt: now, updatedAt: now };
+      : { id: applicationId, applicationId, applicantEmail: email, applicantName: name, applicantPhone: phone, portalType, status: 'profile_required', ownerProvisioned: true, provisionedBy: actor.user.email, provisionedAt: now, requiredTasks: requirementsFor(portalType), documents: [], profile: { fullName: name, email, phone, completed: false }, planInterest: 'not_selected', createdAt: now, updatedAt: now };
     const access = { id: `ACCESS-${crypto.randomUUID()}`, applicationId, email, portalType, applicantName: name, status: 'onboarding', onboardingStatus: intake.status, freeProvisioned: true, provisionedBy: actor.user.email, createdAt: now, updatedAt: now };
     await kv.set(`intake:onboarding:${applicationId}`, intake); await kv.set(`intake:email:${email}`, applicationId); await kv.set(`portal_access:${email}:${portalType}`, access); await kv.set(`owner_provision:${applicationId}`, { ...intake, inviteStatus: 'pending' });
     /*
@@ -14522,7 +14525,20 @@ app.get('/make-server-3eae23a6/intake/my-onboarding', async (c) => {
     }
     if (!applicationId) return c.json({ success: true, intake: null, access: null });
     const intake = await kv.get(`intake:onboarding:${applicationId}`);
-    return c.json({ success: true, intake, access: intake ? { applicationId, portalType: intake.portalType, status: intake.status } : null });
+    /*
+     * WHAT THIS PORTAL IS FOR, sent alongside what they still owe us.
+     *
+     * Eric: "they should give the new person to get the portal full
+     * functioning and offer them what they can do". A checklist on its own
+     * says what somebody must hand over and never what they get for it, which
+     * is the wrong first impression of a tool they are being asked to use.
+     *
+     * Every line is taken from a tab that exists in that portal's own view —
+     * see portalRequirements.ts. A welcome list promising something that is
+     * not there is worse than none.
+     */
+    const can = capabilitiesFor(intake?.portalType);
+    return c.json({ success: true, intake, capabilities: can, gated: portalIsGated(intake?.portalType), access: intake ? { applicationId, portalType: intake.portalType, status: intake.status } : null });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to load onboarding.' }, 500); }
 });
 
@@ -14558,17 +14574,39 @@ app.post('/make-server-3eae23a6/intake/my-onboarding/profile', async (c) => {
       [intake.portalType, ...invitedAccess.map((a: any) => a?.portalType)].filter(Boolean),
     ));
     let access: any = null;
+    /* Per portal inside the loop; this is the one the PAGE is about, which is
+       what decides where it sends them next. */
+    let holdForDocuments = false;
     for (const portalType of portalTypes) {
       const accessKey = `portal_access:${emailLc}:${portalType}`;
       const prior = await kv.get(accessKey) as any;
-      const updated = { ...(prior || {}), applicationId, email: emailLc, portalType, applicantName: fullName, status: 'active', onboardingStatus: 'active', freeProvisioned: Boolean(intake.ownerProvisioned), updatedAt: now, createdAt: prior?.createdAt || now };
+      /**
+       * A FINISHED PROFILE IS NOT A FINISHED ONBOARDING, on a gated portal.
+       *
+       * Eric, asked whether to hold everybody at the checklist or nobody:
+       * "Gate only where it matters." It matters where the paperwork is what
+       * makes the work lawful or insured — an employee must not be taking
+       * shifts before a background authorisation, a subcontractor must not be
+       * on a site before a certificate of insurance. It does not matter for a
+       * customer invited to read a quote.
+       *
+       * Nothing here strands anybody: the document review route already flips
+       * the intake to 'active' once every required task is approved, and
+       * `syncPortalAccess` carries that to the access record. This only stops
+       * the profile step ALONE opening a gated portal.
+       */
+      const outstanding = portalIsGated(portalType) && !requirementsComplete(intake.requiredTasks);
+      const reached = outstanding ? 'onboarding' : 'active';
+      const updated = { ...(prior || {}), applicationId, email: emailLc, portalType, applicantName: fullName, status: reached, onboardingStatus: outstanding ? (intake.status || 'pending_documents') : 'active', freeProvisioned: Boolean(intake.ownerProvisioned), updatedAt: now, createdAt: prior?.createdAt || now };
       await kv.set(accessKey, updated);
       // The response keeps returning the intake's own portal so existing
       // callers (which redirect using `access.portalType`) are unchanged.
-      if (portalType === intake.portalType) access = updated;
+      if (portalType === intake.portalType) { access = updated; holdForDocuments = outstanding; }
     }
     if (['subscription', 'maintenance', 'both'].includes(planInterest)) await kv.set(`plan_interest:${String(user.email).toLowerCase()}`, { email: String(user.email).toLowerCase(), name: fullName, phone, company, address, portalType: intake.portalType, planInterest, source: 'owner-provisioned-onboarding', status: 'requested', applicationId, requestedAt: now });
-    return c.json({ success: true, intake: stripBase64(intake), access, next: 'portal' });
+    /* 'documents' rather than 'portal' when the checklist is still open, so
+       the page lands them on the thing they have left to do. */
+    return c.json({ success: true, intake: stripBase64(intake), access, next: holdForDocuments ? 'documents' : 'portal' });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to save your profile.' }, 500); }
 });
 
