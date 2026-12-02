@@ -17645,6 +17645,17 @@ async function inviteToCustomerPortal(opts: {
  * distrust the next one.
  */
 /**
+ * Already active, or further along than active.
+ *
+ * Two things advance a job now — a settled deposit and the office saying so
+ * by hand — and both must be forward-only for the same reason: a second
+ * deposit, or a mis-click on a job already underway, must never drag it back
+ * to `approved`. One list, so the two triggers cannot drift apart on what
+ * "already active" means.
+ */
+const ACTIVE_OR_LATER = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
+
+/**
  * A PAID DEPOSIT MAKES THE JOB ACTIVE.
  *
  * Eric, 2026-12-01: *"micheals needs to got active si when we get a
@@ -17686,7 +17697,7 @@ async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean;
 
   const status = String(wr.status || '').trim().toLowerCase();
   /* Already active, or further along. Forward only. */
-  if (['approved', 'assigned', 'in-progress', 'completed', 'closed'].includes(status)) {
+  if (ACTIVE_OR_LATER.includes(status)) {
     return { moved: false, to: status, workRequestId };
   }
 
@@ -17809,6 +17820,90 @@ app.post('/make-server-3eae23a6/customers/invite-portal', async (c) => {
   }
 });
 
+
+/**
+ * POST /work-requests/:id/activate — the office accepting the job by hand.
+ *
+ * Eric, 2026-12-01: *"i want to add a button in the quote editor to accept as
+ * an active job so i can push something into the system and schedule it out"*.
+ *
+ * WHY A SECOND DOOR TO THE SAME TRANSITION
+ *
+ * `markJobActiveFromDeposit` moves a job the moment Stripe settles a deposit,
+ * and that covers the case where the customer pays online. It covers nothing
+ * else. A cheque, a bank transfer, cash, or a customer who simply says yes on
+ * the phone produces no Stripe event, so the job sat at `pending` — off the
+ * active count, and with no crew bookable against it — until somebody invented
+ * a payment that had not happened.
+ *
+ * This is the same transition with a different trigger, deliberately NOT a
+ * second definition of it: both read `ACTIVE_OR_LATER`, so neither can drift
+ * on what "already active" means.
+ *
+ * ADMINISTRATORS ONLY. Making a job active commits crew time and puts it in
+ * front of the scheduler; it is the office's decision, not an employee's.
+ *
+ * IDEMPOTENT, AND SAYS SO. Pressing it twice is not an error — the second
+ * press answers `moved: false` with the status it is already at. A button
+ * that reports failure for a job that is already active teaches the office to
+ * press it again harder.
+ *
+ * APPROVED, NOT IN-PROGRESS, for the reason the deposit path gives: the work
+ * is real but nobody is due on site yet. `in-progress` is what booking a crew
+ * sets, and that distinction is what the diary screens read.
+ *
+ * IT RECORDS WHY. `activationReason` is free text from whoever pressed it —
+ * "cheque deposit", "verbal go-ahead" — because the one question asked later
+ * about a job that is active with no money against it is why it is active.
+ */
+app.post('/make-server-3eae23a6/work-requests/:id/activate', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const id = String(c.req.param('id') || '').trim();
+    const wr = await kv.get(`wr:${id}`).catch(() => null) as any;
+    if (!wr?.id) return c.json({ success: false, error: 'No such work request.' }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    const reason = String((body as any)?.reason || '').slice(0, 500);
+
+    const status = String(wr.status || '').trim().toLowerCase();
+    if (ACTIVE_OR_LATER.includes(status)) {
+      return c.json({ success: true, moved: false, status, workRequestId: wr.id });
+    }
+
+    const now = new Date().toISOString();
+    await persistWorkRequest({
+      ...wr,
+      status: 'approved',
+      activatedBy: 'office',
+      activatedByEmail: user.email,
+      activatedAt: now,
+      activationReason: reason || null,
+      updated_at: now,
+    });
+
+    /* Provenance on the stub, the same stamp the deposit path leaves. */
+    const jobId = String(wr.jobId || '').trim();
+    if (jobId) {
+      try {
+        const job = await kv.get(`job:${jobId}`).catch(() => null) as any;
+        if (job?.id) {
+          await kv.set(`job:${jobId}`, { ...job, activatedAt: job.activatedAt || now, updatedAt: now });
+        }
+      } catch (err) {
+        console.log(`[jobs] could not stamp job ${jobId}: ${err}`);
+      }
+    }
+
+    console.log(`[jobs] ${wr.id} is active: accepted by ${user.email}`);
+    return c.json({ success: true, moved: true, status: 'approved', workRequestId: wr.id });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Could not activate that job.' }, 500);
+  }
+});
 
 app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
   try {
