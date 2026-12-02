@@ -8,6 +8,7 @@ import { authedHeaders } from '../utils/authHeaders';
 import { fetchAccountContacts, type CrmContact } from '../utils/crmContactsApi';
 import { materialsHubService, type Material } from '../lib/services/materialsHubService';
 import { generateDemoQuote } from '../lib/demoQuoteGenerator';
+import { CONTACT_EMAIL } from '../lib/companyContact';
 import { CompanyDatabaseService } from '../lib/services/companyDatabaseService';
 import { pickMainAppCompany, setActiveCompanyInfo } from '../lib/config/companyInfo';
 import { DEFAULT_TECH_TIERS } from '../components/TierPicker';
@@ -1481,7 +1482,7 @@ export default function InvoiceBuilder({ onNavigate }: { onNavigate?: (page: str
                 <img src={companyLogo} alt="Black Phoenix" className="h-12 w-auto object-contain mb-2"
                   style={{ filter: 'none' }} />
                 <p className="text-xs text-gray-500 font-medium">Black Phoenix Company</p>
-                <p className="text-xs text-gray-400">hello@theblackphoenixcompany.com</p>
+                <p className="text-xs text-gray-400">{CONTACT_EMAIL}</p>
                 <p className="text-xs text-gray-400">theblackphoenixcompany.com</p>
               </div>
               <div className="text-right">
