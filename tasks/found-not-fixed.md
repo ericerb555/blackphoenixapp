@@ -1573,6 +1573,32 @@ route on the money path, and Eric was mid-incident. It should be done deliberate
 rather than at the end of a diagnosis — and the webhook should be fixed first, so
 the sweep is a safety net rather than the primary mechanism.
 
+### DONE — verified running, 2026-12-02
+
+Built by another session on Eric's "build the tick", and measured here rather
+than taken on trust:
+
+- `cron.job` holds `payments-reconcile-tick`, `*/5 * * * *`, active.
+- `cron.job_run_details` for it: **36 runs in the last three hours, all
+  succeeded** — which is exactly every five minutes with none missed.
+- But pg_cron reports success merely for QUEUEING an async `net.http_post`,
+  which is the trap recorded against the storage backup above. So the
+  responses were checked too: `net._http_response` holds **249 replies in
+  three hours and every one is 200**, no failures at all.
+- One body reads `{"success":true,"verdict":"alive","minutesSince":6.96}` —
+  so the webhook that had been dead for 21 hours is delivering again.
+
+The route is `/payments/cron-reconcile`, gated on `X-Payments-Cron-Secret`
+against `private_cron_config` and on the public allowlist, which is the shape
+this entry asked for.
+
+LEFT AS-IS deliberately: `/payments/reconcile-pending` is still
+admin-only and still the right thing for a person pressing a button. The tick
+is the safety net, not its replacement.
+
+**Do not build this again.** The entry above is kept because the reasoning is
+worth reading, not because the work is outstanding.
+
 
 ---
 
