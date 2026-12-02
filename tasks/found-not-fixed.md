@@ -1818,3 +1818,54 @@ writing the literal "1099" silently files a contractor as a W-2 employee.
 **Why it is not fixed here:** it is a rewrite of how an existing screen
 persists, on live employee records, and Eric had asked for one person's rates
 rather than a refactor.
+## Invite emails are sent through a path that records nothing
+
+Found 2026-12-02, chasing why Joshua Parson could not sign in. He was invited
+three times — 30 Nov, and twice on 2 Dec — and `invite_token:` shows all three
+tokens still unused. Nothing anywhere said whether a single one of those
+emails arrived.
+
+**Why there is no log.** `email_log:` is written by exactly one thing:
+`email-center.tsx`, for sends made through the Email Center's own endpoint.
+The owner-invite route in `index.tsx` does not use it. It calls
+`fetch('https://api.resend.com/emails', …)` directly and, on success, records
+only this:
+
+    invitationSent = true; emailProvider = 'resend';
+
+**And it throws away the one thing that could close the loop.** The success
+path never reads `res.json()`, so Resend's message id is discarded. The
+delivery webhook matches events to sends BY message id, so an invite can never
+be matched to a `delivered` or a `bounced` — not now, and not after the
+webhook is wired up. The failure path reads the body; the success path does
+not.
+
+So `owner_provision:…` for Josh says `inviteStatus: "sent"`, `provider:
+"resend"`, `inviteNotice: ""` — and all that means is that Resend's API
+answered 2xx. The comment on the webhook handler already says what that is
+worth: *"there, accepted, with a message id, and looks identical to one that
+bounced."*
+
+**The delivery webhook has never recorded anything, for any path.** 73
+`staff_notification_log:` rows, ZERO with a `delivery` block. The plumbing is
+built and works — `resend-webhooks` is deployed with `verify_jwt = false`,
+verifies the Svix signature and forwards inward (probed live: it answers its
+own `{"received":false}` 401 rather than the gateway's
+`UNAUTHORIZED_NO_AUTH_HEADER`, so the hard part is done). What is missing is
+the endpoint being registered in Resend:
+
+    https://plzsvzwwcdopnawtiwzm.supabase.co/functions/v1/resend-webhooks
+
+**What it needs, in the order that pays:**
+
+1. Register that URL in Resend (Eric's action, dashboard). Staff notifications
+   immediately start carrying real delivery outcomes.
+2. Make the invite path record its send the way `staff-notifications` does —
+   read the message id off the Resend response and write a row the webhook
+   scans. Without this, step 1 still leaves invites invisible, which is the
+   case that actually cost somebody a week.
+3. Worth considering: the inner route only scans `staff_notification_log:`. A
+   second prefix, or one shared log, would cover the Email Center's rows too.
+
+**Not a live-data task.** Step 2 is a backend change on a live sending path, so
+it wants a branch first per §12. Step 1 writes no customer data.
