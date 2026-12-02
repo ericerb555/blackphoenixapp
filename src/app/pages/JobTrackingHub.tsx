@@ -40,28 +40,9 @@ export default function JobTrackingHub() {
   useEffect(() => {
     (async () => {
       await jobFinancialService.hydrateFromServer();
-      // Populate the Active Jobs list from the server-synced financial service.
-      const summaries = jobFinancialService.getAllJobs();
-      setJobs(summaries.map((s) => ({
-        id: s.jobId,
-        name: s.jobName ? `${s.jobNumber} - ${s.jobName}` : s.jobNumber,
-        status: s.status,
-        budget: s.budgetedAmount || s.contractAmount || 0,
-        spent: s.totalCosts || 0,
-        progress: s.percentComplete || 0,
-      })));
-      /*
-       * The FIRST REAL JOB, not `job_1`.
-       *
-       * This loaded financials for the literal string `job_1` — an id no
-       * record has ever carried; real ones are `job_<uuid>`. So the Financials
-       * tab always opened on nothing, and every figure on it was about a job
-       * that does not exist. J2 of `tasks/job-tracker-hours-and-receipts.md`.
-       *
-       * When there are no jobs the selection stays empty, which renders as the
-       * empty state rather than as a job with no hours against it.
-       */
-      const first = summaries[0]?.jobId || '';
+      const list = await loadJobs();
+      setJobs(list);
+      const first = list[0]?.id || '';
       setSelectedJobId(first);
       if (first) loadFinancialData(first);
       loadChangeOrders();
@@ -99,6 +80,7 @@ export default function JobTrackingHub() {
     }
   }, []);
 
+  const [stageFilter, setStageFilter] = useState<string>('all');
   const [showHoursForm, setShowHoursForm] = useState(false);
   const EMPTY_HOURS = {
     employeeName: '', date: new Date().toISOString().slice(0, 10),
@@ -139,6 +121,70 @@ export default function JobTrackingHub() {
     setShowHoursForm(false);
     toast.success(`${hours} h logged.`);
   };
+
+  /**
+   * THE JOBS ARE WORK REQUESTS, AND ONLY THE ONES THAT WENT ACTIVE.
+   *
+   * Eric, 2026-12-02: *"yes only jobs that go active"*.
+   *
+   * The tracker used to keep its own list — `jobfin:job_financials` — which
+   * meant hours could be logged against a job that nothing else in the system
+   * had heard of. Three id spaces for one thing: the tracker's own, the
+   * `job:<uuid>` stubs that carry no status and are read by nothing, and the
+   * work request, which is what the dashboard counts, the crew books against
+   * and the quote belongs to.
+   *
+   * So the work request IS the job here. `ACTIVE` mirrors the server's own
+   * `ACTIVE_OR_LATER` — the list a deposit, a crew booking and the Accept as
+   * active job button all move a request into. A pending enquiry is not a job
+   * to log hours against; one click of Accept makes it one.
+   *
+   * Hours and purchases key on the work request id with no change to
+   * `jobFinancialService`, which was always generic in its `jobId`.
+   */
+  const ACTIVE = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
+
+  const loadJobs = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/work-requests`, {
+        headers: await authedHeaders(),
+      });
+      if (!res.ok) throw new Error(`work-requests ${res.status}`);
+      const all = await res.json();
+      const rows = Array.isArray(all) ? all : (all.workRequests || all.records || []);
+      const active = rows.filter((w: any) =>
+        ACTIVE.includes(String(w?.status || '').trim().toLowerCase()));
+
+      return active.map((w: any) => {
+        /* Spent is what has actually been logged. Budget is only claimed when
+           a summary exists for this job — a zero budget rendered as $0 reads
+           as "no money on this job" rather than "nobody has said yet". */
+        const entries = jobFinancialService.getTimeEntries(w.id);
+        const bought = jobFinancialService.getPurchases(w.id);
+        const spent = entries.reduce((n: number, e: any) => n + (Number(e.total) || 0), 0)
+          + bought.reduce((n: number, b: any) => n + (Number(b.totalCost) || 0), 0);
+        const summary = jobFinancialService.getJob(w.id);
+        const customer = w.client_name || w.clientName || w.customer_name || '';
+        const title = w.project_name || w.projectName || w.title || w.serviceType || 'Job';
+        return {
+          id: String(w.id),
+          name: customer ? `${title} — ${customer}` : String(title),
+          status: String(w.status || ''),
+          budget: Number(summary?.budgetedAmount || summary?.contractAmount || 0),
+          spent: Math.round(spent * 100) / 100,
+          progress: Number(summary?.percentComplete || 0),
+        };
+      });
+    } catch (err) {
+      console.error('[JobTrackingHub] could not load work requests:', err);
+      return [];
+    }
+  };
+
+  /* What the stage filter leaves. Derived, never a second copy of the list. */
+  const shownJobs = stageFilter === 'all'
+    ? jobs
+    : jobs.filter((j) => String(j.status || '').toLowerCase() === stageFilter);
 
   const loadFinancialData = (jobId: string) => {
     const timeData = jobFinancialService.getTimeEntries(jobId);
@@ -200,25 +246,59 @@ export default function JobTrackingHub() {
         {/* Tab Content */}
         {activeTab === 'active-jobs' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-4 flex-wrap">
               <h2 className="text-2xl font-bold">Active Jobs</h2>
-              <button className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-lg font-semibold flex items-center gap-2">
-                <Plus className="w-4 h-4" />
-                New Job
-              </button>
+              {/*
+                SEEING A JOB AT ANY STAGE — Eric, 2026-12-02: *"we should also
+                have a tab on our side to see the job tracker at any stage it
+                is in"*. These are the work request's own statuses, the ones a
+                deposit, a crew booking and the Accept button already move. No
+                fifth status field, and nothing to keep in sync.
+              */}
+              <select
+                value={stageFilter}
+                onChange={(e) => setStageFilter(e.target.value)}
+                className="bg-[#0A0A0A] border border-zinc-700 text-white rounded-lg px-3 py-2 text-sm"
+              >
+                <option value="all">Every stage</option>
+                <option value="approved">Approved — not started</option>
+                <option value="assigned">Assigned</option>
+                <option value="in-progress">In progress</option>
+                <option value="completed">Completed</option>
+                <option value="closed">Closed</option>
+              </select>
             </div>
 
             <div className="grid gap-4">
-              {jobs.map((job) => (
+              {shownJobs.length === 0 && (
+                <p className="text-sm text-zinc-400">
+                  {jobs.length === 0
+                    ? 'No active jobs yet. A job appears here once a deposit lands or somebody accepts it as active.'
+                    : 'No jobs at that stage.'}
+                </p>
+              )}
+              {shownJobs.map((job) => (
                 <div key={job.id} className="bg-[#1A1A1A] border border-zinc-800 rounded-lg p-6 hover:border-orange-500/30 transition-all">
                   <div className="flex items-start justify-between mb-4">
                     <div className="flex-1">
                       <h3 className="text-lg font-bold mb-1">{job.name}</h3>
                       <div className="flex items-center gap-2">
+                        {/* The work request's own status, named. It used to read
+                            "Planning" for everything that was not in-progress,
+                            so approved, assigned, completed and closed jobs all
+                            claimed the same stage. */}
                         <span className={`px-2 py-1 rounded text-sm font-semibold ${
-                          job.status === 'in-progress' ? 'bg-blue-600/20 text-blue-400' : 'bg-yellow-600/20 text-yellow-400'
+                          job.status === 'in-progress' ? 'bg-blue-600/20 text-blue-400'
+                          : job.status === 'completed' || job.status === 'closed' ? 'bg-emerald-600/20 text-emerald-400'
+                          : job.status === 'assigned' ? 'bg-purple-600/20 text-purple-400'
+                          : 'bg-yellow-600/20 text-yellow-400'
                         }`}>
-                          {job.status === 'in-progress' ? 'In Progress' : 'Planning'}
+                          {job.status === 'in-progress' ? 'In progress'
+                            : job.status === 'assigned' ? 'Assigned'
+                            : job.status === 'completed' ? 'Completed'
+                            : job.status === 'closed' ? 'Closed'
+                            : job.status === 'approved' ? 'Approved — not started'
+                            : job.status || 'Unknown'}
                         </span>
                       </div>
                     </div>
