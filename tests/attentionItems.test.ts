@@ -371,7 +371,10 @@ test('CODEY IS FLAGGED: he accepted, and he is on no roster', () => {
   assert.equal(items.length, 1);
   assert.equal(items[0].count, 1);
   assert.match(items[0].title, /Codey Parsons accepted their invite/);
-  assert.equal(items[0].route, 'team');
+  /* The real route. 'team' is not one — HREmployeeHub owns hr_employees
+     and carries the Add Employee button. A light pointing at a 404 is
+     worse than no light. */
+  assert.equal(items[0].route, 'hr-employee-hub');
   /* Not urgent. Nobody is losing money this minute — but it does not fix
      itself, which is why it is on the panel at all. */
   assert.equal(items[0].severity, 'soon');

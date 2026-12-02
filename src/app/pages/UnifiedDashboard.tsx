@@ -895,6 +895,34 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
   if (!classicLayout) {
     return (
       <>
+        {/*
+          THE SECTION THAT NEEDS YOU, ON THE SCREEN THIS PAGE ACTUALLY SHOWS.
+
+          Eric, 2026-12-01: "i still dont see anything on the unified dash
+          that updates every 30 seconds to alert someone that things need
+          attention it just gets lost in the app" — then, with a link to
+          /unified-dashboard: "this is the unified dash where i was
+          notification every 30 seconds updated".
+
+          He could not see it because it was not there. Both panels were
+          mounted in the CLASSIC layout further down this file, which sits
+          AFTER the `if (!classicLayout)` return above — so unless you append
+          ?classic=1 they never rendered at all. Two days of work on a panel
+          that was never on screen.
+
+          This file already carries the same lesson about the quote button:
+          "reachable ONLY from the classic layout... Eric found that the way
+          anybody would: 'i dont have that button?'". Same early return, same
+          invisible feature, five hundred lines apart. Anything added to the
+          classic layout below has to be added here too, or it does not exist.
+
+          Padded, because CommandCenterHome brings its own gutters and a
+          full-bleed panel above it would sit flush to the window edge.
+        */}
+        <div className="px-4 pt-4 sm:px-6 sm:pt-6">
+          <NeedsYouPanel onNavigate={(route) => handleNavigation(route)} />
+          <UnconfirmedPaymentsBanner />
+        </div>
         <CommandCenterHome
           tabCategories={tabCategories}
           companyName={companyName}

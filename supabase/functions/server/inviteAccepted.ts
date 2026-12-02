@@ -155,7 +155,7 @@ export function activationNotice(ctx: InviteContext): StaffNotice {
       ? 'Add to the team'
       : 'View in User Management',
     ctaPath: str(ctx.portalType).toLowerCase() === 'employee'
-      ? '/team'
+      ? '/hr-employee-hub'
       : '/user-management',
     /*
      * Keyed the same way as before, so an acceptance that somehow fires twice

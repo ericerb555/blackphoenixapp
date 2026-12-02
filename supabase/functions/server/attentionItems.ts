@@ -161,7 +161,11 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
        */
       detail: [input.mail.summary, input.mail.action].filter(Boolean).join(' ')
         || `Mail from ${input.mail.domain || 'this domain'} is being refused. Quotes and receipts are failing silently.`,
-      route: 'email-center',
+      /* NOT 'email-center' — that is the SERVER route prefix, not a page.
+         EnterpriseEmailManagement is where the sending domain is managed, and
+         a light pointing at a 404 is worse than no light. Caught by
+         dashboardPanelsAreOnScreen, which reads routes.tsx. */
+      route: 'enterprise-email',
     });
   }
 
@@ -330,7 +334,9 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
         ? `${names[0] || 'Someone'} accepted their invite and is not on the team`
         : `${unrostered.length} people accepted an invite and are not on the team`,
       detail: 'They can sign in, but cannot be scheduled, assigned to a job, clocked in or paid.',
-      route: 'team',
+      /* NOT 'team' — there is no such route. HREmployeeHub owns hr_employees
+         and carries the Add Employee button, which is the actual next step. */
+      route: 'hr-employee-hub',
     });
   }
 

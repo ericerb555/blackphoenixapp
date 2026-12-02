@@ -105,7 +105,7 @@ test("CODEY'S NOTIFICATION, the one Eric should have got", () => {
 
   // And the button goes where the work is, not where the record is.
   assert.equal(notice.ctaLabel, 'Add to the team');
-  assert.equal(notice.ctaPath, '/team');
+  assert.equal(notice.ctaPath, '/hr-employee-hub');
 });
 
 test('the dedupe key does not change, so his email cannot send twice', () => {
