@@ -1679,40 +1679,88 @@ somebody controls the phone number on a business listing, already routed as
 write on every send path. It should go in when somebody is actually watching
 texts — which is the day the registration is approved.
 
-## A Supabase preview branch cannot test any route that touches the database
+## Production's `service_role` grants are not in the migrations
 
-Found 2026-12-02, while doing what §12 of CLAUDE.md now asks for: testing a
-backend change somewhere other than production first.
+Found 2026-12-02, doing what §12 of CLAUDE.md asks for — testing a backend
+change somewhere other than production first.
 
-**What happens:** create a branch, deploy `make-server-3eae23a6` to it, call
-any route that reads the store, and every table read comes back
-`permission denied for table kv_store_57095a78`. The function is healthy,
-`/health` answers with the right commit, and the failure is silent on the
-routes themselves because `kv.get(...).catch(() => null)` turns it into "no
-such record" — a 404 that looks like missing data rather than a broken client.
+**What happens:** create a Supabase branch, deploy `make-server-3eae23a6` to
+it, and every route that touches the store answers as though the store were
+empty. `/public/service-area` returns `origin: null` with a company row
+sitting in the table. `POST /trash-estimator/confirm-anonymous` answers
+`{"success":false,"error":"No such estimate."}` with the estimate right there.
+Nothing is logged, because `kv.get(...).catch(() => null)` turns a refused
+read into "no such record" — a 404 that reads like missing data rather than a
+broken client.
 
-**Why:** the branch injects `SUPABASE_SERVICE_ROLE_KEY` in the modern format
-(`sb_secret_…`, 41 characters, not a JWT). The server pins
-`@supabase/supabase-js@2.39.7`, which does not resolve that format to
-`service_role` — so PostgREST runs the request as `anon`, and
-`20261110236000_revoke_anon_grants_on_service_only_tables.sql` has quite
-correctly taken anon's grants away. Production is unaffected: its
-`SUPABASE_SERVICE_ROLE_KEY` is the legacy JWT, which that version handles.
+**The actual cause**, measured rather than guessed at. On the branch:
 
-**Why it cannot be worked around at the edges:** `supabase secrets set`
-refuses any name beginning with `SUPABASE_`, so the injected key cannot be
-replaced with the branch's own legacy JWT (which the API does still issue, and
-`supabase projects api-keys --project-ref <branch>` will print). The only way
-through on the day was `grant … to public` on the two tables **on the branch**,
-which is fine for a disposable branch holding nothing but seeded rows and is
-not something to carry anywhere near production.
+    service_role  REFERENCES,TRIGGER,TRUNCATE          <- no DML
 
-**What it needs:** upgrade `@supabase/supabase-js` on the server to a version
-that accepts `sb_secret_…` keys, then re-run the same probe. Worth doing
-before the next backend change needs a tested path, because right now that
-path works for pure functions and tests and stops at anything with a store
-behind it.
+On production, the same query:
 
-**Not a live-data task.** The fix is a dependency bump plus a redeploy; it
-writes nothing to any customer record. The verification is a throwaway branch
-and seeded rows, as above.
+    service_role  DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE
+
+And the default privileges for tables created by `postgres` in `public`:
+
+    production  {postgres=arwdDxtm/postgres, service_role=arwdDxtm/postgres}
+    branch      {postgres=arwdDxtm/postgres, anon=Dxtm/postgres,
+                 authenticated=Dxtm/postgres, service_role=Dxtm/postgres}
+
+Production is the correct one. `20261110236000_revoke_anon_grants_on_service_only_tables.sql`
+says in its own comments that *"`service_role` is untouched"*, and on
+production that is true — but only because something granted `service_role`
+its DML and set that default ACL **outside** `supabase/migrations`. Replay the
+migrations onto an empty database and the revoke lands on a different
+baseline: `service_role` comes out with no DML at all, and so does every table
+a future migration creates.
+
+Granting it back on the branch — `grant all on table public.kv_store_57095a78
+to service_role` — was the only thing needed. `/public/service-area` then
+returned the Salem origin and the confirm route returned 200. Nothing else was
+wrong; the supabase-js version is a red herring (checked: the role arrives as
+`service_role` on both 2.39.7 and 2.120.0, so the key format is fine).
+
+**What it needs:** a migration that states the intent the database already
+holds —
+
+    alter default privileges in schema public grant all on tables to service_role;
+    grant all on all tables in schema public to service_role;
+
+That is a no-op on production, which already has exactly this (verified above,
+so it can be applied without changing a single effective privilege there), and
+it repairs any branch built from the migrations. Worth doing before the next
+backend change needs a tested path, and worth doing anyway: right now the
+schema in `supabase/migrations` is not the schema that is running.
+
+**Needs Eric's go-ahead even so.** It is a permissions migration against the
+live database. It writes no customer data and changes no effective privilege
+on production, but it is not the kind of thing to apply unasked — and the way
+to prove the claim first is a branch, which is where it was measured.
+
+## `ad-studio` hangs the smoke run, intermittently
+
+Noticed 2026-12-02 while running `npm run precommit` three times over the same
+afternoon. Two runs out of three ended:
+
+    [FAIL] smoke    389 rendered, 1 did not report, 0 threw
+
+and `node_modules/.smoke/last-run.json` named it:
+
+    { "name": "ad-studio", "status": "hung", "error": "never reported, even alone" }
+
+The third run was a clean 390. So it is not a page that cannot render — it is
+one that sometimes never finishes, and the harness's own retry-alone does not
+settle it. `ad-studio` maps to `EnterpriseContentCenter` (`routes.tsx:788`).
+
+**Why it matters more than a flake normally would:** it fails the one gate
+everybody is told to run before committing, so the next person either waits
+out a re-run or learns to commit through a red check. The second habit is the
+expensive one.
+
+**Not investigated here.** It is unrelated to the change that found it (a
+comment move and a markdown file), and chasing a hang in a page nobody asked
+about was not the task. Starting point for whoever picks it up: whatever the
+page does on mount that can wait forever — a fetch with no timeout, or an
+effect that never settles — since "never reported" means the harness got no
+result rather than an error.
