@@ -937,6 +937,8 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
       'subscription-hub',
       'cohort-management',
       'pricing-and-packages',
+      'job-tracking-hub',
+      'job-financial-tracker',
       'investment-management',
       'module-manager',
       'settings',

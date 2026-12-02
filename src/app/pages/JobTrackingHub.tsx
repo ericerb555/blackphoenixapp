@@ -11,6 +11,7 @@ import {
   Edit2, Cloud, Plus, Search, Filter, TrendingUp, AlertTriangle,
   CheckCircle, XCircle, RefreshCw, Download, Eye, MapPin, Receipt, FileText
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { PageHeader } from '../components/PageHeader';
 import { authedHeaders } from '../utils/authHeaders';
 import { API_BASE_URL } from '../lib/apiConfig';
@@ -23,7 +24,7 @@ export default function JobTrackingHub() {
   const [searchQuery, setSearchQuery] = useState('');
   const [timeEntries, setTimeEntries] = useState<TimeEntry[]>([]);
   const [purchases, setPurchases] = useState<PurchaseEntry[]>([]);
-  const [selectedJobId, setSelectedJobId] = useState<string>('job_1');
+  const [selectedJobId, setSelectedJobId] = useState<string>('');
   const [jobs, setJobs] = useState<Array<{ id: string; name: string; status: string; budget: number; spent: number; progress: number }>>([]);
   const [changeOrders, setChangeOrders] = useState<Array<{ id: string; job: string; description: string; amount: number; status: string }>>([]);
 
@@ -39,10 +40,9 @@ export default function JobTrackingHub() {
   useEffect(() => {
     (async () => {
       await jobFinancialService.hydrateFromServer();
-      // Load the data
-      loadFinancialData('job_1');
       // Populate the Active Jobs list from the server-synced financial service.
-      setJobs(jobFinancialService.getAllJobs().map((s) => ({
+      const summaries = jobFinancialService.getAllJobs();
+      setJobs(summaries.map((s) => ({
         id: s.jobId,
         name: s.jobName ? `${s.jobNumber} - ${s.jobName}` : s.jobNumber,
         status: s.status,
@@ -50,6 +50,20 @@ export default function JobTrackingHub() {
         spent: s.totalCosts || 0,
         progress: s.percentComplete || 0,
       })));
+      /*
+       * The FIRST REAL JOB, not `job_1`.
+       *
+       * This loaded financials for the literal string `job_1` — an id no
+       * record has ever carried; real ones are `job_<uuid>`. So the Financials
+       * tab always opened on nothing, and every figure on it was about a job
+       * that does not exist. J2 of `tasks/job-tracker-hours-and-receipts.md`.
+       *
+       * When there are no jobs the selection stays empty, which renders as the
+       * empty state rather than as a job with no hours against it.
+       */
+      const first = summaries[0]?.jobId || '';
+      setSelectedJobId(first);
+      if (first) loadFinancialData(first);
       loadChangeOrders();
     })();
   }, []);
@@ -84,6 +98,47 @@ export default function JobTrackingHub() {
       setActiveTab(tab);
     }
   }, []);
+
+  const [showHoursForm, setShowHoursForm] = useState(false);
+  const EMPTY_HOURS = {
+    employeeName: '', date: new Date().toISOString().slice(0, 10),
+    hours: '', rate: '', category: 'labor' as TimeEntry['category'], description: '',
+  };
+  const [hoursForm, setHoursForm] = useState({ ...EMPTY_HOURS });
+
+  /**
+   * Write the entry, then re-read from the service rather than pushing onto
+   * local state — the service recalculates the job's totals on write, and a
+   * screen that trusted its own optimistic copy would show hours that the
+   * budget figures beside them did not include.
+   */
+  const saveHours = () => {
+    const hours = Number(hoursForm.hours) || 0;
+    const rate = Number(hoursForm.rate) || 0;
+    if (!selectedJobId) { toast.error('Pick a job first.'); return; }
+    if (!hoursForm.employeeName.trim()) { toast.error('Say who worked.'); return; }
+    if (hours <= 0) { toast.error('Hours must be more than zero.'); return; }
+    jobFinancialService.addTimeEntry({
+      jobId: selectedJobId,
+      employeeId: '',
+      employeeName: hoursForm.employeeName.trim(),
+      date: hoursForm.date,
+      startTime: '',
+      endTime: '',
+      hours,
+      rate,
+      total: Math.round(hours * rate * 100) / 100,
+      description: hoursForm.description.trim(),
+      category: hoursForm.category,
+      /* Entered, not yet approved. TimeEntry carries approvedBy/approvedAt,
+         so logging hours and signing them off are deliberately two acts. */
+      approved: false,
+    });
+    loadFinancialData(selectedJobId);
+    setHoursForm({ ...EMPTY_HOURS });
+    setShowHoursForm(false);
+    toast.success(`${hours} h logged.`);
+  };
 
   const loadFinancialData = (jobId: string) => {
     const timeData = jobFinancialService.getTimeEntries(jobId);
@@ -282,12 +337,107 @@ export default function JobTrackingHub() {
               <div className="px-6 py-4 bg-[#0F0F0F] border-b border-zinc-800">
                 <h3 className="text-xl font-bold flex items-center gap-2">
                   <Receipt className="w-6 h-6 text-orange-400" />
-                  Demo: ABC Corp Office Renovation - Hours & Receipts
+                  {jobs.find((j) => j.id === selectedJobId)?.name || 'Hours & Receipts'}
                 </h3>
-                <p className="text-sm text-zinc-400 mt-1">Detailed financial tracking with time entries and purchase receipts</p>
+                <p className="text-sm text-zinc-400 mt-1">Time entries and purchase receipts for this job</p>
+                {/* Which job these figures are about. It used to say "Demo: ABC
+                    Corp Office Renovation" above whatever the service returned. */}
+                <select
+                  value={selectedJobId}
+                  onChange={(e) => { setSelectedJobId(e.target.value); loadFinancialData(e.target.value); }}
+                  className="mt-3 bg-[#0A0A0A] border border-zinc-700 text-white rounded-lg px-3 py-2 text-sm"
+                >
+                  {jobs.length === 0 && <option value="">No jobs yet</option>}
+                  {jobs.map((j) => <option key={j.id} value={j.id}>{j.name}</option>)}
+                </select>
               </div>
 
               <div className="p-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/*
+                  ADDING HOURS, which is the thing this screen could not do.
+
+                  Eric, 2026-12-01: *"is there a place that i can pull up a job
+                  tracker and add hours and reciepts?"*. `addTimeEntry` has
+                  existed in `jobFinancialService` all along with ZERO callers
+                  anywhere — both job screens rendered entries that nothing
+                  could enter. J1 of `tasks/job-tracker-hours-and-receipts.md`.
+
+                  The service writes through to the server (`/job-financials/kv`)
+                  and both screens hydrate from it, so an entry made here is on
+                  the server, not in one browser.
+                */}
+                <div className="lg:col-span-2 bg-[#0A0A0A] border border-zinc-800 rounded-lg p-4">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-semibold text-white">Log hours</h4>
+                    <button
+                      onClick={() => setShowHoursForm((v) => !v)}
+                      disabled={!selectedJobId}
+                      className="px-3 py-1.5 rounded-lg bg-[#ea580c] hover:bg-[#f97316] disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium"
+                    >
+                      {showHoursForm ? 'Cancel' : 'Add hours'}
+                    </button>
+                  </div>
+                  {!selectedJobId && (
+                    <p className="text-xs text-zinc-500 mt-2">Pick a job first.</p>
+                  )}
+                  {showHoursForm && selectedJobId && (
+                    <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <input
+                        value={hoursForm.employeeName}
+                        onChange={(e) => setHoursForm({ ...hoursForm, employeeName: e.target.value })}
+                        placeholder="Who worked"
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <input
+                        type="date"
+                        value={hoursForm.date}
+                        onChange={(e) => setHoursForm({ ...hoursForm, date: e.target.value })}
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <input
+                        type="number" min="0" step="0.25"
+                        value={hoursForm.hours}
+                        onChange={(e) => setHoursForm({ ...hoursForm, hours: e.target.value })}
+                        placeholder="Hours"
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <input
+                        type="number" min="0" step="0.01"
+                        value={hoursForm.rate}
+                        onChange={(e) => setHoursForm({ ...hoursForm, rate: e.target.value })}
+                        placeholder="Rate per hour"
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <select
+                        value={hoursForm.category}
+                        onChange={(e) => setHoursForm({ ...hoursForm, category: e.target.value as TimeEntry['category'] })}
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      >
+                        <option value="labor">Labor</option>
+                        <option value="overtime">Overtime</option>
+                        <option value="travel">Travel</option>
+                      </select>
+                      <input
+                        value={hoursForm.description}
+                        onChange={(e) => setHoursForm({ ...hoursForm, description: e.target.value })}
+                        placeholder="What was done"
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <div className="sm:col-span-2 flex items-center justify-between">
+                        <span className="text-sm text-zinc-400">
+                          Total: ${((Number(hoursForm.hours) || 0) * (Number(hoursForm.rate) || 0)).toFixed(2)}
+                        </span>
+                        <button
+                          onClick={saveHours}
+                          className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
+                        >
+                          Save hours
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* Time Entries */}
                 <div className="space-y-4">
                   <h4 className="text-lg font-semibold text-white flex items-center gap-2">

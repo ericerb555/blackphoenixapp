@@ -126,3 +126,34 @@ which is credentials, consent, and a vendor). Manual is a week of nobody's
 banking being at risk; a feed is a different conversation. Nothing here should
 start until the hours and receipts above actually work, because a reconciliation
 against an empty ledger proves nothing.
+
+## J7 — seeing a job at ANY stage, which is why J5 moves up the list
+
+Eric, 2026-12-01: *"we should also have a tab on our side to see the job tracker
+at any stage it is in"*.
+
+The hub's Active Jobs tab lists whatever `jobFinancialService.getAllJobs()`
+returns, with a `status` of `active | completed | on-hold | cancelled`. That is
+the tracker's own four-state field, and it is not where a job's stage actually
+lives.
+
+The stages the office thinks in are on two other records:
+
+- `wr:<id>.status` — `pending`, `approved`, `assigned`, `in-progress`,
+  `completed`, `closed`. This is the one the dashboard's "active jobs" figure
+  counts and the one a deposit and a crew booking move.
+- `pipeline_<wr>.stage` — `quote-draft`, `quote-approved`, and the rest of the
+  pipeline's own vocabulary. Michael's reads `quote-approved`.
+
+So a stage filter built over the tracker's list today would filter a list that
+does not contain the jobs Eric means, by a field that is not the stage he is
+asking about. **This is J5 wearing a different hat**: until hours and receipts
+key on the work request, "show me every job at any stage" has nothing to read.
+
+**The order this implies.** J5 stops being last. Once the tracker keys on the
+work request, the stage filter is a `<select>` over statuses that already exist
+and already move on their own — no new state, no new vocabulary.
+
+**What not to do:** add a fifth status field to the tracker and sync it. Three
+answers to "what stage is this job at" is the shape of the two-field approval
+bug fixed on the quote this same day.
