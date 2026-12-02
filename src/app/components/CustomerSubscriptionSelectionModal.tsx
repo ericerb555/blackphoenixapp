@@ -5,11 +5,44 @@
 
 import { X, Check, Sparkles, Star, Zap, Shield, Clock, HeadphonesIcon } from 'lucide-react';
 
+/**
+ * THE PAID PLAN IS WHATEVER THE CATALOGUE SAYS, OR NOTHING.
+ *
+ * D1 of tasks/subscriptions-audit-2026-11-30.md. This modal advertised
+ * "$49/month", "Save 20% with annual billing" and "14-day free trial — No
+ * credit card required", and its button went straight to a Stripe checkout
+ * that took $49 ONCE, with a card, immediately. Every one of those four
+ * statements was untrue:
+ *
+ *   — $49 is in no catalogue and no price map (customer pro is 29, customer
+ *     premium 79). It existed in this file and in one `if` on the server.
+ *   — it did not recur, so it was not per month
+ *   — there is no annual option, so there is no 20% to save
+ *   — there is no trial, and it asked for a card at once
+ *
+ * So the price, the interval and whether it can be bought at all now come from
+ * the server. When nothing is purchasable the card says so plainly rather than
+ * offering a button that cannot work — a customer told "ask the office" has
+ * been treated better than one charged for a plan that does not exist.
+ */
+export interface SelectablePaidPlan {
+  /** The catalogue tier id, posted to the checkout. */
+  plan: string;
+  /** Its audience, which the checkout validates the price against. */
+  type: string;
+  label: string;
+  amount: number;
+  interval: string;
+  features?: string[];
+}
+
 interface CustomerSubscriptionSelectionModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelectFree: () => void;
   onSelectPaid: () => void;
+  /** Undefined while it is still being read; null when there is nothing to sell. */
+  paidPlan?: SelectablePaidPlan | null;
 }
 
 export default function CustomerSubscriptionSelectionModal({
@@ -17,8 +50,12 @@ export default function CustomerSubscriptionSelectionModal({
   onClose,
   onSelectFree,
   onSelectPaid,
+  paidPlan,
 }: CustomerSubscriptionSelectionModalProps) {
   if (!isOpen) return null;
+
+  const stillReading = paidPlan === undefined;
+  const onSale = Boolean(paidPlan);
 
   const freePlanFeatures = [
     'Submit basic work requests',
@@ -121,13 +158,31 @@ export default function CustomerSubscriptionSelectionModal({
                 <p className="text-gray-400 text-sm mb-4">
                   For property managers and businesses requiring advanced features
                 </p>
-                <div className="flex items-baseline gap-2">
-                  <span className="text-4xl font-bold text-white">$49</span>
-                  <span className="text-gray-400">/month</span>
-                </div>
-                <p className="text-xs text-[#ea580c] mt-2 font-medium">
-                  Save 20% with annual billing
-                </p>
+                {onSale ? (
+                  <>
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-4xl font-bold text-white">${paidPlan!.amount}</span>
+                      <span className="text-gray-400">/{paidPlan!.interval || 'month'}</span>
+                    </div>
+                    <p className="text-xs text-gray-400 mt-2">
+                      Billed {paidPlan!.interval === 'annual' ? 'yearly' : 'monthly'} until you cancel it.
+                      You can stop it from this portal at any time.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-2xl font-bold text-gray-400">
+                        {stillReading ? 'Checking…' : 'Not on sale yet'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-400 mt-2">
+                      {stillReading
+                        ? 'Reading the current price.'
+                        : 'This plan has no price set, so it cannot be bought here yet. Ask the office and they will set it up with you.'}
+                    </p>
+                  </>
+                )}
               </div>
 
               <div className="flex-1 mb-6">
@@ -144,13 +199,18 @@ export default function CustomerSubscriptionSelectionModal({
 
               <button
                 onClick={onSelectPaid}
-                className="w-full px-6 py-3 bg-gradient-to-r from-[#ea580c] to-[#c2410c] hover:from-[#c2410c] hover:to-[#9a3412] text-white rounded-lg font-medium transition flex items-center justify-center gap-2 shadow-lg shadow-[#ea580c]/20"
+                disabled={!onSale}
+                className="w-full px-6 py-3 bg-gradient-to-r from-[#ea580c] to-[#c2410c] hover:from-[#c2410c] hover:to-[#9a3412] text-white rounded-lg font-medium transition flex items-center justify-center gap-2 shadow-lg shadow-[#ea580c]/20 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Star className="w-4 h-4" />
-                Start Premium Trial
+                {onSale ? `Subscribe — $${paidPlan!.amount}/${paidPlan!.interval || 'month'}` : 'Not available yet'}
               </button>
+              {/* No trial is offered and a card IS required, so neither is
+                  claimed. The old copy promised both. */}
               <p className="text-xs text-gray-400 text-center mt-2">
-                14-day free trial • No credit card required
+                {onSale
+                  ? 'Card details are taken at checkout. Cancel from your portal whenever you like.'
+                  : 'Nothing is charged and no card is asked for.'}
               </p>
             </div>
           </div>

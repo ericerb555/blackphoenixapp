@@ -337,6 +337,22 @@ export default function PortalUpgradeModal({
                 Unlock <span className="text-orange-400 font-semibold">{lockedFeature}</span> with a premium plan
               </p>
             )}
+            {/*
+              SAID AT THE POINT OF SALE, because the prices below read as
+              monthly and the checkout behind them takes a SINGLE payment.
+
+              These ladders are hardcoded in this file and sold through
+              /subscriptions/checkout, which runs Stripe in payment mode — see
+              D1 and D4 of tasks/subscriptions-audit-2026-11-30.md. The record
+              it writes now says so, and so does this. It stops being necessary
+              when the catalogue carries these tiers with recurring Stripe
+              prices, which is what D4 is for.
+            */}
+            <p className="text-xs text-amber-300/80 mt-2">
+              These are single payments covering one period, not an automatic subscription.
+              Nothing recurs until we move these plans onto recurring billing — the office will
+              tell you when that happens.
+            </p>
           </div>
           <button
             onClick={onClose}

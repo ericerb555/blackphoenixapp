@@ -711,6 +711,33 @@ export default function CustomerPortalView() {
   }>>([]);
   const [showQuoteBuilder, setShowQuoteBuilder] = useState(false);
   const [showSubscriptionModal, setShowSubscriptionModal] = useState(false);
+  /**
+   * WHAT IS ACTUALLY FOR SALE, read from the catalogue when the modal opens.
+   *
+   * `undefined` while reading, `null` when there is nothing to sell. The
+   * modal shows "Not on sale yet" for null rather than a button that cannot
+   * work — see D1 of tasks/subscriptions-audit-2026-11-30.md, where this
+   * screen's hard-coded $49 took a single payment and called it monthly.
+   */
+  const [paidPlan, setPaidPlan] = useState<any>(undefined);
+  useEffect(() => {
+    if (!showSubscriptionModal || !user?.email) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/me/upgrade-options`, { headers: await authedHeaders() });
+        const json = await res.json().catch(() => ({}));
+        const rows: any[] = Array.isArray(json?.plans) ? json.plans : [];
+        /* Only a catalogue tier can be billed monthly; a legacy price-map row
+           is a single payment and must not be sold as a subscription. */
+        const sellable = rows.find((r) => r?.source === 'catalogue' && Number(r.amount) > 0);
+        if (alive) setPaidPlan(sellable || null);
+      } catch {
+        if (alive) setPaidPlan(null);
+      }
+    })();
+    return () => { alive = false; };
+  }, [showSubscriptionModal, user?.email]);
   const [submittingQuoteRequest, setSubmittingQuoteRequest] = useState(false);
 
   // NEW: Reel playback state
@@ -2352,13 +2379,27 @@ export default function CustomerPortalView() {
           toast.info('You are already on a free plan');
           setShowSubscriptionModal(false);
         }}
+        paidPlan={paidPlan}
         onSelectPaid={async () => {
           if (!user?.email) { toast.error('Sign in before selecting a subscription.'); return; }
+          if (!paidPlan) { toast.error('There is no customer plan on sale yet. The office can set one up with you.'); return; }
           try {
-            const { data: { session } } = await supabase.auth.getSession();
-            const response = await fetch(`${API_BASE_URL}/make-server-3eae23a6/subscriptions/checkout`, { method: 'POST', headers: await authedHeaders(), body: JSON.stringify({ plan: 'premium', amount: 49, billingCycle: 'monthly', name: displayName || user.user_metadata?.full_name || user.email.split('@')[0] }) });
-            const data = await response.json(); if (!response.ok || !data.success || !data.checkoutUrl) throw new Error(data.error || 'Could not start secure checkout.');
-            window.location.assign(data.checkoutUrl);
+            /*
+             * A REAL SUBSCRIPTION GOES THROUGH /plan-checkout.
+             *
+             * This posted `{plan:'premium', amount:49}` to
+             * /subscriptions/checkout, which bills ONCE and wrote a record
+             * saying it renewed monthly. See D1 of the subscriptions audit.
+             * The tier and its price now come from the catalogue, and the
+             * route that bills it monthly is the one that gets asked.
+             */
+            const response = await fetch(`${API_BASE_URL}/make-server-3eae23a6/plan-checkout`, {
+              method: 'POST',
+              headers: await authedHeaders(),
+              body: JSON.stringify({ tierId: paidPlan.plan, audience: paidPlan.type, interval: paidPlan.interval }),
+            });
+            const data = await response.json(); if (!response.ok || !data.success || !(data.checkoutUrl || data.url)) throw new Error(data.error || 'Could not start secure checkout.');
+            window.location.assign(data.checkoutUrl || data.url);
           } catch (error: any) { toast.error(error.message || 'Could not start secure checkout.'); }
         }}
       />

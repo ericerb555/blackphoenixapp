@@ -20803,20 +20803,107 @@ app.get('/make-server-3eae23a6/me/upgrade-options', async (c) => {
   }
 });
 
+/**
+ * POST /subscriptions/checkout — A ONE-OFF SALE, WHICH IS WHAT IT HAS ALWAYS
+ * BEEN.
+ *
+ * D1 of tasks/subscriptions-audit-2026-11-30.md, half of it. This route runs
+ * `mode: 'payment'`, so it bills ONCE, and it used to write a record carrying
+ * `autoRenew: true` and a `renewalDate` thirty days out. Nothing renews those.
+ * So a customer who upgraded from their portal paid once, got a record that
+ * read as a healthy monthly subscription on every screen that lists it, and
+ * was never billed again. Nobody was told.
+ *
+ * The reverse failure is the worse one, and it is why this could not be left:
+ * if somebody later wires a renewal job to these records, it starts billing
+ * cards that were charged once, months ago, with no mandate for anything else.
+ *
+ * TWO CHANGES, NEITHER OF WHICH NEEDED A DECISION FROM ANYBODY
+ *
+ * 1. THE $49 "PREMIUM" PLAN IS REFUSED. The customer portal posted
+ *    `{plan:'premium', amount:49}` against a special case written into this
+ *    route — not a catalogue tier, and not even a row in
+ *    PORTAL_UPGRADE_PRICES, which has customer pro at 29 and customer premium
+ *    at 79. It was a price that existed nowhere except in a button and an `if`.
+ *    Taking $49 for it was taking money for a plan this platform does not sell.
+ *
+ * 2. A REAL SUBSCRIPTION CANNOT BE SOLD HERE. If the catalogue holds a
+ *    purchasable tier under the posted name, this refuses and names
+ *    `/plan-checkout`, which opens a true Stripe subscription and whose
+ *    webhook writes the entitlement. One route billing once while another
+ *    bills monthly for the same product is how a customer ends up with both.
+ *
+ * WHAT IT STILL DOES, because it is a real sale: the legacy maintenance rows
+ * in PORTAL_UPGRADE_PRICES are a separate product that has always been sold
+ * this way, and removing the only path to buying one would be a regression
+ * rather than a fix. The record it writes now says what it is — `oneOff`,
+ * `recurs: false`, `autoRenew: false`, and `coversUntil` instead of
+ * `renewalDate`, because "what this payment covers" is a fact and "when we
+ * will charge again" was not.
+ */
 app.post('/make-server-3eae23a6/subscriptions/checkout', async (c) => {
   try {
     const { user } = await financialActor(c); if (!user?.email) return c.json({ success: false, error: 'Sign in before starting a subscription.' }, 401);
-    const body = await c.req.json(); const plan = String(body.plan || 'premium').slice(0, 120); const amount = money(body.amount ?? 49); const requestedType = String(body.type || '').slice(0, 80); const subscriptionType = requestedType || 'customer';
+    const body = await c.req.json(); const plan = String(body.plan || '').slice(0, 120); const amount = money(body.amount ?? 0); const requestedType = String(body.type || '').slice(0, 80); const subscriptionType = requestedType || 'customer';
     if (!plan || amount <= 0) return c.json({ success: false, error: 'A valid paid plan is required.' }, 400);
-    if (requestedType) { const catalogAmount = PORTAL_UPGRADE_PRICES[`${requestedType}:${plan.toLowerCase()}`]; if (catalogAmount === undefined || money(catalogAmount) !== amount) return c.json({ success: false, error: 'The selected portal plan or price is invalid.' }, 400); }
-    else if (plan !== 'premium' || amount !== 49) return c.json({ success: false, error: 'A valid paid plan is required.' }, 400);
+
+    /*
+     * The price has to exist somewhere other than in the request. No
+     * `type` means no map entry can be looked up, which used to fall through
+     * to the premium/49 special case; now it is simply refused.
+     */
+    const catalogAmount = requestedType ? PORTAL_UPGRADE_PRICES[`${requestedType}:${plan.toLowerCase()}`] : undefined;
+    if (catalogAmount === undefined || money(catalogAmount) !== amount) {
+      return c.json({
+        success: false,
+        error: 'That plan and price are not one this platform sells. If you were offered it, tell the office — nothing has been charged.',
+      }, 400);
+    }
+
+    /*
+     * And if it is a genuine subscription, it is not bought here. Checked
+     * against the catalogue in both the live and test mode the caller could be
+     * in, because a tier purchasable in one and not the other is still a tier.
+     */
+    const asTier = (await kv.get(`plan_tier:${requestedType}:${plan.toLowerCase()}`).catch(() => null)) as any;
+    if (asTier && asTier.active !== false && (isPurchasable(asTier, 'live') || isPurchasable(asTier, 'test'))) {
+      return c.json({
+        success: false,
+        error: 'That plan is a subscription. It is bought through the plan checkout, which bills it monthly — this route only takes single payments.',
+        useInstead: '/plan-checkout',
+      }, 409);
+    }
+
     const now = new Date().toISOString(); const subscriptionId = `SUB-${crypto.randomUUID()}`;
-    const subscription = { id: subscriptionId, type: 'customer', stakeholderId: user.id || user.email, stakeholderName: String(body.name || user.user_metadata?.full_name || user.email.split('@')[0]), stakeholderEmail: user.email, plan, status: 'pending_payment', billingCycle: body.billingCycle === 'annual' ? 'annual' : 'monthly', amount, startDate: now, renewalDate: new Date(Date.now() + (body.billingCycle === 'annual' ? 365 : 30) * 86400000).toISOString(), hoursIncluded: Number(body.hoursIncluded || 0), hoursUsed: 0, hoursRollover: 0, hoursGifted: 0, autoRenew: true, paymentMethod: 'stripe', createdAt: now, updatedAt: now, createdBy: user.email };
+    const months = body.billingCycle === 'annual' ? 12 : 1;
+    const subscription = {
+      id: subscriptionId, type: 'customer', portalType: subscriptionType,
+      stakeholderId: user.id || user.email,
+      stakeholderName: String(body.name || user.user_metadata?.full_name || user.email.split('@')[0]),
+      stakeholderEmail: user.email, plan, status: 'pending_payment',
+      billingCycle: body.billingCycle === 'annual' ? 'annual' : 'monthly', amount,
+      startDate: now,
+      /*
+       * WHAT THIS PAYMENT COVERS, not when we will charge again. A single
+       * payment for a month of something ends after that month; saying so is
+       * the honest version of the `renewalDate` that used to sit here, and the
+       * office can see what has lapsed instead of reading a renewal that is
+       * never going to happen.
+       */
+      coversUntil: new Date(Date.now() + months * 30 * 86400000).toISOString(),
+      oneOff: true,
+      recurs: false,
+      autoRenew: false,
+      renewsHow: 'Not automatically. This was a single payment; another is needed to extend it.',
+      hoursIncluded: Number(body.hoursIncluded || 0), hoursUsed: 0, hoursRollover: 0, hoursGifted: 0,
+      paymentMethod: 'stripe', createdAt: now, updatedAt: now, createdBy: user.email,
+    };
     const paymentId = crypto.randomUUID(); const appUrl = APP_URL;
-    const session = await stripeCheckoutSession(new URLSearchParams({ 'payment_method_types[]': 'card', mode: 'payment', success_url: `${appUrl}/customer-portal-app?tab=dashboard&payment_id=${paymentId}&session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${appUrl}/customer-portal-app?tab=dashboard&subscription=cancelled`, 'line_items[0][price_data][currency]': 'usd', 'line_items[0][price_data][product_data][name]': `Black Phoenix ${plan} subscription`, 'line_items[0][price_data][unit_amount]': String(Math.round(amount * 100)), 'line_items[0][quantity]': '1', customer_email: user.email, 'metadata[payment_id]': paymentId, 'metadata[subscription_id]': subscriptionId }));
+    const session = await stripeCheckoutSession(new URLSearchParams({ 'payment_method_types[]': 'card', mode: 'payment', success_url: `${appUrl}/customer-portal-app?tab=dashboard&payment_id=${paymentId}&session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${appUrl}/customer-portal-app?tab=dashboard&subscription=cancelled`, 'line_items[0][price_data][currency]': 'usd', 'line_items[0][price_data][product_data][name]': `Black Phoenix ${plan} — single payment`, 'line_items[0][price_data][unit_amount]': String(Math.round(amount * 100)), 'line_items[0][quantity]': '1', customer_email: user.email, 'metadata[payment_id]': paymentId, 'metadata[subscription_id]': subscriptionId }));
     const payment = { id: paymentId, subscriptionId, amount, status: 'pending_confirmation', customerEmail: user.email, stripeCheckoutSessionId: session.id, createdAt: now, updatedAt: now };
     await kv.set(subscriptionKey(subscriptionId), subscription); await kv.set(`payment:${paymentId}`, payment);
-    return c.json({ success: true, subscription, paymentId, checkoutUrl: session.url }, 201);
+    console.log(`[Subscriptions] ${user.email} buying ${plan} as a SINGLE payment of $${amount} (one-off, does not renew)`);
+    return c.json({ success: true, subscription, paymentId, checkoutUrl: session.url, oneOff: true }, 201);
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to start subscription checkout.' }, 500); }
 });
 
