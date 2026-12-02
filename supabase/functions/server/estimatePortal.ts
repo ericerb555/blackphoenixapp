@@ -143,6 +143,17 @@ export function customerEstimateView(estimate: any): Record<string, unknown> | n
     access: estimate.customerNotes ?? null,
     message: estimate.customerMessage ?? null,
     name: estimate.anonContact?.name ?? null,
+    /*
+     * The postcode they gave, read back with the rest of what they told us.
+     *
+     * Named here because this projection is an ALLOWLIST: a field that is not
+     * listed is silently absent, and the lesson from the quote projections is
+     * that the absence looks like a bug in the screen rather than a missing
+     * line here. The travel charge names the postcode in its own wording, but
+     * only when a per-mile rate is set — so without this there is no way for
+     * somebody to check we have the right one.
+     */
+    zip: estimate.zip ?? null,
 
     /* The price, as already shown to them. */
     cost: estimate.cost ?? null,

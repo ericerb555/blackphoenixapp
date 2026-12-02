@@ -53,6 +53,10 @@ interface Estimate {
   customerMessage?: string | null;
   address?: string;
   serviceAddress?: string;
+  /** The postcode the pricer asked for, when it got one. */
+  zip?: string | null;
+  /** What the drive worked out to, and whether it is further than we serve. */
+  travel?: { miles?: number; outsideServiceArea?: boolean } | null;
   needsSiteVisit?: boolean;
   cost?: { low?: number; likely?: number; high?: number };
   volumeCuYd?: { likely?: number };
@@ -301,9 +305,29 @@ export default function JunkEstimatesPanel() {
               </div>
             </div>
 
-            {(e.address || e.serviceAddress) && (
+            {/*
+              Where it is, and how far.
+
+              This is the screen somebody books a crew from, so the drive
+              belongs on it — Eric's reason for asking for a postcode at all:
+              *"ask for zip do to traveling range"*. The address line is kept
+              ahead of the postcode because a work-request-linked estimate has
+              the real thing; the ZIP is what the pricer itself collects.
+
+              An estimate with neither shows nothing rather than a placeholder.
+              It predates the pricer asking, and inventing "location unknown"
+              on a row the office is about to ring adds no information.
+            */}
+            {(e.address || e.serviceAddress || e.zip) && (
               <p className="mt-2 flex items-center gap-1 text-xs text-gray-400">
-                <MapPin className="h-3 w-3" /> {e.address || e.serviceAddress}
+                <MapPin className="h-3 w-3" />
+                {e.address || e.serviceAddress || e.zip}
+                {e.travel?.miles
+                  ? ` · about ${e.travel.miles} miles out`
+                  : ''}
+                {e.travel?.outsideServiceArea
+                  ? ' · outside the area we normally serve'
+                  : ''}
               </p>
             )}
             {e.needsSiteVisit && (

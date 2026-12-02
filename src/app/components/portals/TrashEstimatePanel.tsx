@@ -376,6 +376,7 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
           estimateId: estimate.id,
           name: anonName,
           phone: anonPhone,
+          zip: zip.trim() || undefined,
           message: notes,
         }),
       });
@@ -410,7 +411,7 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
       const res = await fetch(`${SERVER}/trash-estimator/estimates/${estimate.id}/ask-us-to-confirm`, {
         method: 'POST',
         headers: await authedHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ message: notes }),
+        body: JSON.stringify({ message: notes, zip: zip.trim() || undefined }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) throw new Error(data?.error || `That did not send (${res.status}).`);
@@ -727,6 +728,34 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
                     className="flex-1 rounded-xl text-base text-white"
                     style={{ background: '#0a0a0a', border: '1px solid #2a2a2a', padding: '12px 14px' }}
                   />
+                  {/*
+                    Asked a second time, and ONLY if the price was produced
+                    without one.
+
+                    This is the last moment anybody learns where a lead is
+                    before the office rings it. Somebody who skipped the field
+                    on the capture screen is about to become a job on a
+                    schedule, and a lead with no location cannot be judged for
+                    the drive — which is the whole reason Eric asked for a
+                    postcode. Asking twice for something optional beats
+                    dispatching blind.
+
+                    It does not re-price anything. The server records it and
+                    leaves the figure alone; changing the number at the moment
+                    somebody agrees to it is the one thing this flow must not
+                    do.
+                  */}
+                  {!estimate.zip && (
+                    <input
+                      value={zip}
+                      onChange={(e) => setZip(e.target.value.replace(/[^\d-]/g, '').slice(0, 10))}
+                      placeholder="ZIP"
+                      inputMode="numeric"
+                      autoComplete="postal-code"
+                      className="w-full rounded-xl text-base text-white sm:w-28"
+                      style={{ background: '#0a0a0a', border: '1px solid #2a2a2a', padding: '12px 14px' }}
+                    />
+                  )}
                 </div>
                 <button
                   onClick={() => void askWithoutAccount()}
