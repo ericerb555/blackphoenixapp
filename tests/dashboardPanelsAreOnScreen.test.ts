@@ -89,3 +89,43 @@ test('every route the attention panel can send someone to is a real page', async
     );
   }
 });
+
+/* ── a portal tab needs three things, or it is unreachable ───────────────── */
+
+test('THE RECEIPTS TAB IS REACHABLE — union, nav and content', () => {
+  /*
+   * Three separate places have to agree before a tab exists, and this file
+   * already carries two cases of something being built and never rendered.
+   * `EmployeePortalView` has its own version of the trap: the `messages` tab
+   * was "rendered and unreachable — the case existed, the state allowed it,
+   * and nothing ever set it", so an employee had no way to reach the office
+   * at all. Same shape, so the same kind of assertion.
+   */
+  const portal = readFileSync('src/app/components/portals/EmployeePortalView.tsx', 'utf8')
+    .split('\r\n').join('\n');
+
+  assert.match(portal, /'messages' \| 'guide' \| 'receipts'>/,
+    'the activeTab union has to allow it');
+  assert.match(portal, /\{ id: 'receipts', label: 'Receipts', icon: ReceiptIcon \},/,
+    'the nav has to offer it');
+  assert.match(portal, /\{activeTab === 'receipts' && <EmployeeReceipts /,
+    'and something has to render when it is chosen');
+
+  /* The icon it names must actually be imported, or the nav throws. */
+  assert.match(portal, /Receipt as ReceiptIcon/);
+});
+
+test('the receipts panel asks the server for the amount rather than computing it', () => {
+  /*
+   * Same rule as the store checkout: "an item that cannot be priced is
+   * refused rather than sold at the price the browser suggested." The phone
+   * sends what was typed; the server validates and returns the figure.
+   */
+  const panel = readFileSync('src/app/components/portals/EmployeeReceipts.tsx', 'utf8');
+  assert.match(panel, /totalCost: amount\.trim\(\)/, 'it sends the text, not a number it worked out');
+  assert.ok(!/totalCost:\s*Number\(/.test(panel), 'the browser must not decide the amount');
+
+  /* And the camera opens on the receipt, not the photo library. */
+  assert.match(panel, /capture="environment"/);
+  assert.match(panel, /inputMode="decimal"/, 'the number pad for an amount');
+});
