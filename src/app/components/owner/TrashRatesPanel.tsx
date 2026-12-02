@@ -41,6 +41,22 @@ const JOB_FIELDS: Array<{ key: string; label: string; unit: string; hint: string
   { key: 'truckCuYd', label: 'Truck capacity', unit: 'cubic yards', hint: 'Usable capacity. Decides when a job becomes two trips.' },
   { key: 'perTrip', label: 'Per trip', unit: '$', hint: 'Fuel, drive time and the queue at the transfer station.' },
   { key: 'minimum', label: 'Minimum charge', unit: '$', hint: 'Nothing is quoted below this, however small.' },
+  /*
+   * The drive. Eric, 2026-12-01: *"ask for zip do to traveling range and we
+   * can add another fee for range"*.
+   *
+   * Included miles are ONE WAY, because that is how anybody describes a
+   * service area. The per-mile charge is ROUND TRIP, because the truck comes
+   * back — the hints say both, since a rate whose meaning has to be guessed is
+   * a rate that gets set wrong once.
+   *
+   * At $0 per mile there is no travel line on any estimate and prices are
+   * exactly what they are today. The pricer asks for a postcode either way,
+   * so turning this on starts working immediately on jobs already priced
+   * from then on.
+   */
+  { key: 'travelIncludedMiles', label: 'Travel included', unit: 'miles from the yard, one way', hint: 'Nothing extra inside this radius. Straight-line miles, which run about a tenth short of the road — leave room for that here.' },
+  { key: 'travelPerMile', label: 'Travel beyond that', unit: '$ per mile, there and back', hint: 'Charged on round-trip miles outside the radius above. Leave at 0 and no travel is ever charged.' },
 ];
 
 const CLASS_LABELS: Record<string, string> = {

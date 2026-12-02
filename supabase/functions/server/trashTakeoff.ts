@@ -110,7 +110,23 @@ export interface Observations {
 
 /* ── what comes out ───────────────────────────────────────────────────────── */
 
-export type LineKind = "labour" | "disposal" | "trip" | "surcharge" | "demolition" | "minimum";
+export type LineKind = "labour" | "disposal" | "trip" | "surcharge" | "demolition" | "travel" | "minimum";
+
+/**
+ * How far the truck is driving, when a postcode was given.
+ *
+ * Optional, and null is the normal answer for every estimate priced before
+ * this existed, for anybody who did not give a ZIP, and for a postcode the
+ * geocoder could not place. In all three cases no travel is priced — see
+ * `junkTravel.ts` on why an unprovable distance must never become a charge.
+ */
+export interface TravelInput {
+  zip: string;
+  /** One way, great-circle, from the yard to the postcode centre. */
+  miles: number;
+  outsideServiceArea: boolean;
+  serviceRadiusMiles: number;
+}
 
 export interface TakeoffLine {
   kind: LineKind;
@@ -282,7 +298,11 @@ const totalOf = (byClass: Record<MaterialClass, ClassVolume>, band: keyof ClassV
  * Pure: same observations and the same rates give the same number, on a laptop
  * with `node --test` and on the edge function. No clock, no network, no model.
  */
-export function trashTakeoff(observations: Observations, rates: TrashRates): TrashTakeoff {
+export function trashTakeoff(
+  observations: Observations,
+  rates: TrashRates,
+  travel: TravelInput | null = null,
+): TrashTakeoff {
   const notes: string[] = [];
   const refused: RefusedItem[] = [];
   const siteVisitReasons: string[] = [];
@@ -477,6 +497,27 @@ export function trashTakeoff(observations: Observations, rates: TrashRates): Tra
   const fixedSurcharges = [...surchargeHits.values()]
     .reduce((sum, hit) => sum + hit.count * eachFor(hit.rule), 0);
 
+  /*
+   * What the drive adds, if a postcode was given and a rate is set.
+   *
+   * ROUND TRIP, AND THE LINE SAYS SO. The truck comes back. Charging one way
+   * would mean the per-mile figure on the rate card is not the per-mile cost
+   * of anything — it would be half of it — and the first time somebody
+   * reconciled a long haul against fuel it would look like the estimator was
+   * wrong rather than that the number meant something else. The included
+   * radius is stated one way, because that is how anybody describes a service
+   * area: "we don't charge inside fifteen miles".
+   *
+   * FLAT ACROSS ALL THREE BANDS. The low, likely and high of an estimate are
+   * three readings of how much stuff there is. The distance to the job is not
+   * uncertain in that way — it is the one figure here that is simply known —
+   * so widening it would be inventing doubt to look careful.
+   */
+  const travelMilesCharged = travel && rates.travelPerMile > 0
+    ? round2(Math.max(0, travel.miles - Math.max(0, rates.travelIncludedMiles)) * 2)
+    : 0;
+  const travelCost = round2(travelMilesCharged * rates.travelPerMile);
+
   /** Everything that scales with volume, priced at one band. */
   const priceAt = (band: keyof ClassVolume, structuralFactor: number): number => {
     const haulVolume = totalOf(byClass, band);
@@ -499,7 +540,19 @@ export function trashTakeoff(observations: Observations, rates: TrashRates): Tra
     const trips = loads * rates.perTrip;
 
     const total = labour + disposal + trips + fixedSurcharges;
-    return Math.max(total, total > 0 ? rates.minimum : 0);
+    /*
+     * Travel rides OUTSIDE the minimum, and only when there is a job.
+     *
+     * Outside, because the minimum is what the smallest job is worth to turn
+     * up for — letting a long drive be swallowed by it would mean the first
+     * forty miles were free on every small job and charged on every large
+     * one. Only when there is a job, because an empty pile is nothing to
+     * drive to: `total > 0` is "the reader found something to haul", and
+     * charging mileage for a photograph of an empty garage is a bill for
+     * nothing.
+     */
+    if (total <= 0) return 0;
+    return Math.max(total, rates.minimum) + travelCost;
   };
 
   const cost: Band<number> = {
@@ -639,6 +692,47 @@ export function trashTakeoff(observations: Observations, rates: TrashRates): Tra
       assumed: false,
       source: rates.source,
     });
+  }
+
+  /*
+   * The drive, last, and AFTER the minimum line for the same reason it sits
+   * outside the clamp above: `itemised` is what the job is worth before
+   * travel, and pushing this first would let a long drive top a small job up
+   * to the minimum all by itself.
+   */
+  if (itemised > 0 && travelCost > 0 && travel) {
+    lines.push({
+      kind: "travel",
+      label: "Travel beyond our area",
+      quantity: travelMilesCharged,
+      unit: "miles round trip",
+      unitCost: rates.travelPerMile,
+      cost: travelCost,
+      /*
+       * The whole arithmetic, in words, because this is the line a customer
+       * queries. "Why am I paying $34 for travel" has one good answer and it
+       * is this sentence.
+       */
+      from: `${travel.zip} is about ${travel.miles} miles out; the first `
+        + `${rates.travelIncludedMiles} are included, so `
+        + `${travelMilesCharged} miles are charged there and back`,
+      assumed: false,
+      source: rates.source,
+    });
+  }
+
+  /*
+   * Further out than we serve.
+   *
+   * Not a refusal — Eric takes the call and decides. It is a reason the price
+   * must not be presented as firm, which is exactly what `needsSiteVisit`
+   * means everywhere else in this file.
+   */
+  if (travel?.outsideServiceArea && itemised > 0) {
+    siteVisitReasons.push(
+      `${travel.zip} is about ${travel.miles} miles out, past the `
+      + `${travel.serviceRadiusMiles}-mile area we normally serve — worth a call before we commit to it`,
+    );
   }
 
   /* ── when a number must not be presented as firm ────────────────────────── */

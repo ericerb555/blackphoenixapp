@@ -397,3 +397,90 @@ test("a job where everything is excluded prices nothing, and says why", () => {
   assert.equal(t.excluded.length, 1);
   assert.ok(t.notes.some((n) => /asked us to leave/.test(n)));
 });
+
+/* ── the drive ───────────────────────────────────────────────────────────── */
+
+const travel = (over: Record<string, any> = {}) => ({
+  zip: '01970', miles: 25, outsideServiceArea: false, serviceRadiusMiles: 50,
+  ...over,
+});
+
+/*
+ * Eric, 2026-12-01: *"ask for zip do to traveling range and we can add another
+ * fee for range"*. These pin the half of that which is money.
+ */
+
+test('no travel is charged while the per-mile rate is zero', () => {
+  const t = trashTakeoff(obs(), { ...rates, travelPerMile: 0 }, travel({ miles: 200 }));
+  assert.equal(lineOf(t, 'travel'), undefined);
+  assert.equal(sum(t), t.cost.likely);
+});
+
+test('no travel is charged without a postcode, however far anybody drove', () => {
+  const t = trashTakeoff(obs(), { ...rates, travelPerMile: 3 }, null);
+  assert.equal(lineOf(t, 'travel'), undefined);
+});
+
+test('travel is charged round trip on the miles beyond the included radius', () => {
+  const paid = { ...rates, travelIncludedMiles: 15, travelPerMile: 2 };
+  const t = trashTakeoff(obs(), paid, travel({ miles: 25 }));
+  const line = lineOf(t, 'travel');
+  // 25 out, 15 included, 10 each way -> 20 round-trip miles at $2.
+  assert.equal(line.quantity, 20);
+  assert.equal(line.cost, 40);
+  assert.equal(sum(t), t.cost.likely);
+});
+
+test('a job inside the included radius carries no travel line', () => {
+  const paid = { ...rates, travelIncludedMiles: 15, travelPerMile: 2 };
+  const t = trashTakeoff(obs(), paid, travel({ miles: 9 }));
+  assert.equal(lineOf(t, 'travel'), undefined);
+});
+
+/*
+ * The one that matters commercially. If travel were inside the clamp, the
+ * first N dollars of a drive would be free on every small job — paid for out
+ * of the minimum — and charged in full on every large one.
+ */
+test('travel sits outside the minimum rather than being swallowed by it', () => {
+  const paid = { ...rates, travelIncludedMiles: 0, travelPerMile: 1, minimum: 500 };
+  const t = trashTakeoff(obs(), paid, travel({ miles: 10 }));
+  assert.equal(lineOf(t, 'travel').cost, 20);
+  assert.equal(t.cost.likely, 520);
+  assert.equal(sum(t), t.cost.likely);
+});
+
+test('an empty pile is not a drive — nothing to haul, nothing to charge', () => {
+  const paid = { ...rates, travelIncludedMiles: 0, travelPerMile: 5 };
+  const t = trashTakeoff({ items: [] }, paid, travel({ miles: 60 }));
+  assert.equal(t.cost.likely, 0);
+  assert.equal(lineOf(t, 'travel'), undefined);
+});
+
+/*
+ * Flat across the three bands. The low/likely/high of an estimate say how
+ * uncertain the VOLUME is; the distance to the job is simply known.
+ */
+test('the same travel charge applies at every band', () => {
+  const paid = { ...rates, travelIncludedMiles: 0, travelPerMile: 1 };
+  const near = trashTakeoff(obs(), paid, null);
+  const far = trashTakeoff(obs(), paid, travel({ miles: 10 }));
+  assert.equal(far.cost.low - near.cost.low, 20);
+  assert.equal(far.cost.likely - near.cost.likely, 20);
+  assert.equal(far.cost.high - near.cost.high, 20);
+});
+
+test('further out than we serve asks for a call instead of refusing', () => {
+  const t = trashTakeoff(obs(), rates, travel({
+    miles: 80, outsideServiceArea: true, serviceRadiusMiles: 50,
+  }));
+  assert.equal(t.needsSiteVisit, true);
+  assert.ok(t.siteVisitReasons.some((r: string) => r.includes('50-mile')));
+});
+
+test('a saved travel rate overrides the standard card and says so', () => {
+  const resolved = resolveTrashRates({ travelPerMile: 2.5, travelIncludedMiles: 10 });
+  assert.equal(resolved.travelPerMile, 2.5);
+  assert.equal(resolved.travelIncludedMiles, 10);
+  assert.equal(resolved.source, 'your-rate');
+});

@@ -128,6 +128,8 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
   const [notes, setNotes] = useState('');
   /** 'Everything but the bed.' The only typed text that changes what is priced. */
   const [scope, setScope] = useState('');
+  /** Where the job is, for the drive. Five digits or nothing — see the field. */
+  const [zip, setZip] = useState('');
   const [agreed, setAgreed] = useState(false);
   const [signedName, setSignedName] = useState(customerName || '');
   const [busy, setBusy] = useState(false);
@@ -299,6 +301,7 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
         headers: await authedHeadersOrAnon(publicAnonKey, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           images, notes, scope, mediaRefs,
+          zip: zip.trim() || undefined,
           linkToken: linkToken || undefined,
           agreedToAttestation: true,
           signedName: signedName.trim(),
@@ -871,6 +874,42 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
             value={scope} onChange={(e) => setScope(e.target.value)} rows={2}
             placeholder="e.g. everything but the bed · only the stuff on the right · leave the washer and dryer"
             className="mt-2 w-full rounded-xl text-base text-white bg-transparent"
+            style={{ border: '1px solid rgba(234,88,12,0.35)', padding: '12px' }}
+          />
+        </label>
+
+        {/*
+          Where it is, to the postcode and no further.
+
+          Eric, 2026-12-01: *"ask for zip do to traveling range and we can add
+          another fee for range"*.
+
+          A POSTCODE AND NOT AN ADDRESS, AND NOT REQUIRED
+
+          The question being asked is how far the truck is driving, and a
+          postcode answers it to within a couple of miles. A street address is
+          the field people abandon a form over, and this form's whole promise
+          is a number without signing up — so it stays optional: no postcode
+          means no travel line, exactly as it was before this existed. The
+          exact address is collected later, when there is a job to dispatch.
+
+          `inputMode="numeric"` brings up the number pad on a phone, which is
+          most of who uses this. `text-base`, like everything else focusable
+          here — see the note at the top of this file on iOS zoom.
+        */}
+        <label className="block pt-2">
+          <span className="text-sm font-black text-white">What ZIP code is it in?</span>
+          <span className="block text-xs text-gray-400">
+            So we can work out the drive. Leave it blank if you would rather not say — we will
+            price the pile and sort the travel out when we talk.
+          </span>
+          <input
+            value={zip}
+            onChange={(e) => setZip(e.target.value.replace(/[^\d-]/g, '').slice(0, 10))}
+            inputMode="numeric"
+            autoComplete="postal-code"
+            placeholder="03079"
+            className="mt-2 w-40 rounded-xl text-base text-white bg-transparent"
             style={{ border: '1px solid rgba(234,88,12,0.35)', padding: '12px' }}
           />
         </label>

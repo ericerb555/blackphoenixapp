@@ -97,6 +97,25 @@ export interface TrashRates {
   /** Nothing is cheaper than this. `quoteDisposal.ts` already sets it at 125. */
   minimum: number;
   /**
+   * Miles from the yard that cost nothing extra.
+   *
+   * Stated ONE WAY, because that is how anybody describes a service area —
+   * "we don't charge inside fifteen miles". The charge beyond it is round
+   * trip; see `travelCharge` in `junkTravel.ts` for why.
+   */
+  travelIncludedMiles: number;
+  /**
+   * Dollars per round-trip mile beyond the included radius.
+   *
+   * Zero by default, and that is deliberate rather than lazy. Eric asked for
+   * the capability — *"we can add another fee for range"* — and a default
+   * above zero would start charging customers for travel at a figure nobody
+   * chose. At zero there is no travel line at all and prices are exactly what
+   * they were; the moment a rate is set on the junk tab it appears, itemised,
+   * on every estimate with a postcode.
+   */
+  travelPerMile: number;
+  /**
    * What each hazard surcharge costs, by rule id, overriding `hazardRules.ts`.
    *
    * The published figures in that file are a starting point, not Eric's prices
@@ -142,6 +161,14 @@ export const STANDARD_TRASH_RATES: TrashRates = {
   truckCuYd: 15,
   perTrip: 85,
   minimum: 125,
+  /*
+   * Fifteen miles out, nothing extra — Salem reaches Nashua, Derry, Haverhill
+   * and Lawrence inside that. Great-circle miles run about a tenth short of
+   * the road, and this radius is where that slack is meant to be absorbed.
+   */
+  travelIncludedMiles: 15,
+  /** Nothing until Eric sets one. See the field note above. */
+  travelPerMile: 0,
   /** Empty: `hazardRules.ts` supplies the published figure until Eric sets one. */
   surcharges: {},
   source: "standard",
@@ -190,6 +217,8 @@ export function resolveTrashRates(saved: any): TrashRates {
     truckCuYd: num(saved.truckCuYd, base.truckCuYd) || base.truckCuYd,
     perTrip: num(saved.perTrip, base.perTrip),
     minimum: num(saved.minimum, base.minimum),
+    travelIncludedMiles: num(saved.travelIncludedMiles, base.travelIncludedMiles),
+    travelPerMile: num(saved.travelPerMile, base.travelPerMile),
     source: "standard",
   };
 
@@ -206,7 +235,9 @@ export function resolveTrashRates(saved: any): TrashRates {
     rates.cuYdPerCrewHour !== base.cuYdPerCrewHour ||
     rates.truckCuYd !== base.truckCuYd ||
     rates.perTrip !== base.perTrip ||
-    rates.minimum !== base.minimum;
+    rates.minimum !== base.minimum ||
+    rates.travelIncludedMiles !== base.travelIncludedMiles ||
+    rates.travelPerMile !== base.travelPerMile;
 
   return { ...rates, source: overridden ? "your-rate" : "standard" };
 }
