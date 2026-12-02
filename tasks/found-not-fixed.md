@@ -1625,3 +1625,45 @@ here, and only the `> 0` test keeps it harmless.
 which is the most consequential route in the app and wants its own tests; the
 second is a write to a customer's live payment schedule on a job with money
 already on it, which is Eric's call to make and not mine.
+
+
+---
+
+## No text this platform sends is recorded anywhere
+
+Found 2026-12-01, looking at the SMS layer after Eric sent Bird's templated
+OTP snippet. He parked the template itself — "wait for the 10dlc i guess" —
+and that is the right call: the sender registration is the blocker, and a
+template does not move it. But the parking exposed something else.
+
+**There is no `sms_log`.** Email has one — `email_log:`, and the standing
+rule is to read it before trusting a "sent". SMS has nothing. A send either
+returns `{ ok: true, id }` to whatever called it, or writes one
+`console.log` line that ages out of the edge logs. So:
+
+- Nothing can answer "did Michael get the text about his draw?"
+- When A2P 10DLC is approved, nothing will show that sends STARTED working.
+  The only way to find out is to make one happen and watch a phone.
+- `/sms/status` is gated on `SMS_TEST_SECRET`, so the config cannot be
+  checked by anybody who does not hold that secret — which during a cutover
+  is the point, and afterwards is a blind spot.
+
+**What it needs:** `sendTextMessage` is already the single door every text
+leaves through (`sendSms.ts` exists for exactly that reason), so one write
+there covers every caller — the recipient, the category, Bird's message id,
+and the error when there is one. Same shape as `email_log:`. The consent
+refusals want recording too: "we did not text them because they asked us not
+to" is the line that answers a complaint.
+
+**The Bird template, when 10DLC clears:** `sendBirdSms` posts
+`{ to, from, text, category }`. A template send is the same fetch with
+`template: { slug, parameters }` in place of `text` — no SDK. `bird.ts`
+is dependency-free on purpose; that is why it is unit-testable and why it
+survives the flat server build. The one caller with a code to put in a
+template is `exchangeClaimRoutes.tsx:147`, the six-digit code proving
+somebody controls the phone number on a business listing, already routed as
+`category: 'authentication'`.
+
+**Why it is not fixed here:** Eric parked the SMS work, and a log is a new
+write on every send path. It should go in when somebody is actually watching
+texts — which is the day the registration is approved.
