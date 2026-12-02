@@ -18898,6 +18898,8 @@ app.get('/make-server-3eae23a6/schedule/board', async (c) => {
           crewSize: Number(a.crewSize) || 1,
           crewBookingId: String(a.crewBookingId || ''),
           recordedAfterTheFact: Boolean(a.recordedAfterTheFact),
+          /* A day held against a job nobody has bought yet. */
+          provisional: Boolean(a.provisional),
         }));
         return {
           job,
@@ -19038,6 +19040,27 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
     const recordingThePast = date < todayLocal;
 
     /*
+     * IS THIS JOB SOLD YET?
+     *
+     * Eric, 2026-12-01: *"can we add the work board link to the quote editor so
+     * we can plan works ahead of time?"*. Yes — and planning a day for a quote
+     * that has not been accepted must not say the work has started.
+     *
+     * Booking a crew used to set `in-progress` unconditionally, which is right
+     * for a job somebody has bought and wrong for one still being quoted: the
+     * dashboard's Active jobs would count it, the pipeline would move it past
+     * the quote it is waiting on, and a customer who said no would leave a job
+     * on the board that was never sold.
+     *
+     * So a booking on an unsold job is PROVISIONAL. The day is held, the
+     * availability rule still applies in full — nobody gets double-booked by a
+     * plan — and the job's status is left exactly where the sale left it.
+     */
+    const soldStatuses = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
+    const sold = soldStatuses.includes(String(wr.status || '').trim().toLowerCase());
+    const provisional = !sold && !recordingThePast;
+
+    /*
      * Everybody is checked BEFORE anybody is booked, so a refusal leaves no
      * half-made crew behind. The same rule MasterScheduling displays and
      * `blocksDay` enforces: a call-out counts immediately, approved time off
@@ -19104,6 +19127,12 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
         crewSize: going.length,
         /* So the diary can tell a plan from a record of what happened. */
         recordedAfterTheFact: recordingThePast,
+        /*
+         * A day held against a job nobody has bought yet. Real in the diary and
+         * real to the availability rule; not a commitment anybody has made to a
+         * customer.
+         */
+        provisional,
         customerEmail: String(wr.client_email || wr.customerEmail || '').toLowerCase(),
         address: wr.site_address || wr.siteAddress || '',
         notes: note,
@@ -19130,17 +19159,28 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
      */
     const updated = recordingThePast
       ? { ...wr, crewAssignedAt: now, crewBookingId, updated_at: now }
-      : { ...wr, status: 'in-progress', crewAssignedAt: now, crewBookingId, updated_at: now };
+      : provisional
+        /*
+         * Planned, not started. `crewPlannedAt` rather than `crewAssignedAt`
+         * so the two can never be read as the same thing, and the status is
+         * untouched: this job is still waiting on the customer.
+         */
+        ? { ...wr, crewPlannedAt: now, crewBookingId, updated_at: now }
+        : { ...wr, status: 'in-progress', crewAssignedAt: now, crewBookingId, updated_at: now };
     await persistWorkRequest(updated);
 
     try {
       notifyStaffInBackground('work_request', {
         subject: recordingThePast
           ? `Crew recorded — ${going.length} were on site ${date}`
-          : `Crew booked — ${going.length} on site ${date}`,
+          : provisional
+            ? `Crew pencilled in — ${going.length} held for ${date}`
+            : `Crew booked — ${going.length} on site ${date}`,
         heading: recordingThePast
           ? 'A day that has already happened was written up'
-          : 'A job has a crew and a day',
+          : provisional
+            ? 'A day is held for a job that is not sold yet'
+            : 'A job has a crew and a day',
         rows: [
           ['Customer', wr.client_name || wr.customerName || updated.customerEmail || '—'],
           ['When', `${date} at ${time}`],

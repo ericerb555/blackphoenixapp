@@ -4806,6 +4806,39 @@ export function QuoteToContractEditor({
                 {sendingLink ? 'Sending…' : 'Send quote & deposit request'}
               </button>
             )}
+            {/*
+              PLAN THE WORK, from the desk the quote is written at.
+
+              Eric, 2026-12-01: *"can we add the work board link to the quote
+              editor so we can plan works ahead of time?"*.
+
+              It carries the job and the day the customer asked for, so the
+              board opens on this job with its crew panel already open rather
+              than on a list of forty to find it in. `preferredDate` first,
+              then `earliestDate` — what the customer asked for beats today,
+              because planning is about their day and not this one.
+
+              A day held against a quote that has not been accepted is HELD,
+              not booked: the availability rule still applies in full, so
+              nobody is double-booked by a plan, and the job's status is left
+              where the sale left it. The crew route decides that, not this
+              button — see `provisional` there.
+            */}
+            <button
+              onClick={() => {
+                const q = new URLSearchParams({ job: String(workRequest.id) });
+                const wanted = String(
+                  (workRequest as any).preferredDate || (workRequest as any).earliestDate || '',
+                ).slice(0, 10);
+                if (/^\d{4}-\d{2}-\d{2}$/.test(wanted)) q.set('date', wanted);
+                window.location.assign(`/work-board?${q.toString()}`);
+              }}
+              title="Opens the work board on this job: who is free, who is off, and the day the customer asked for. A day held before the quote is accepted is pencilled in, not booked."
+              className={TOOLBAR_QUIET}
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Plan the work
+            </button>
             {workRequest.quote?.id && (
               <button
                 onClick={handlePreviewAsCustomer}

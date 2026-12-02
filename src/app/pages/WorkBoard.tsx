@@ -67,7 +67,7 @@ interface BoardRow {
     serviceType: string; priority: string; active: boolean;
     wanted: { earliest: string; latest: string; preferred: string };
   };
-  appointments: Array<{ id: string; employeeId: string; date: string; time: string; hours: number | null; crewSize: number; recordedAfterTheFact: boolean }>;
+  appointments: Array<{ id: string; employeeId: string; date: string; time: string; hours: number | null; crewSize: number; recordedAfterTheFact: boolean; provisional?: boolean }>;
   needsCrew: boolean;
   onThisDay: boolean;
 }
@@ -78,9 +78,32 @@ interface BoardPerson {
   booked: Array<{ appointmentId: string; workRequestId: string; title: string; customer: string; time: string; hours: number | null; address: string }>;
 }
 
+/**
+ * `?job=<id>` and `?date=<YYYY-MM-DD>` — arriving from somewhere else.
+ *
+ * Eric, 2026-12-01: *"can we add the work board link to the quote editor so we
+ * can plan works ahead of time?"*. The link carries the job and the day the
+ * customer asked for, and the board opens with that job's crew panel already
+ * open. Landing on a board of forty jobs and having to find the one you came
+ * from is the friction that stops a link being used.
+ */
+function arrivedWith(): { job: string; date: string } {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    const asked = String(q.get('date') || '');
+    return {
+      job: String(q.get('job') || '').trim(),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : '',
+    };
+  } catch {
+    return { job: '', date: '' };
+  }
+}
+
 export default function WorkBoard({ onNavigate }: { onNavigate?: (page: string) => void }) {
   const { user } = useAuth();
-  const [date, setDate] = useState<string>(todayLocal);
+  const arrived = arrivedWith();
+  const [date, setDate] = useState<string>(() => arrived.date || todayLocal());
   const [jobs, setJobs] = useState<BoardRow[]>([]);
   const [people, setPeople] = useState<BoardPerson[]>([]);
   const [counts, setCounts] = useState<any>(null);
@@ -88,7 +111,7 @@ export default function WorkBoard({ onNavigate }: { onNavigate?: (page: string) 
   const [error, setError] = useState<string | null>(null);
 
   /* The job being crewed, and the crew being chosen for it. */
-  const [openJob, setOpenJob] = useState<string | null>(null);
+  const [openJob, setOpenJob] = useState<string | null>(arrived.job || null);
   const [crew, setCrew] = useState<string[]>([]);
   const [time, setTime] = useState('08:00');
   const [hours, setHours] = useState('8');
@@ -125,6 +148,10 @@ export default function WorkBoard({ onNavigate }: { onNavigate?: (page: string) 
   }, []);
 
   useEffect(() => { if (user) void load(date); }, [user?.id, date, load]);
+
+  /* Free first, then off — with the reason, never silently dropped. */
+  const available = useMemo(() => people.filter((p) => p.available), [people]);
+  const off = useMemo(() => people.filter((p) => !p.available), [people]);
 
   const needing = useMemo(() => jobs.filter((r) => r.needsCrew), [jobs]);
   const booked = useMemo(() => jobs.filter((r) => r.job.active && !r.needsCrew), [jobs]);
@@ -210,6 +237,7 @@ export default function WorkBoard({ onNavigate }: { onNavigate?: (page: string) 
                 <span className="text-gray-300">{personName(a.employeeId)}</span>
                 {' — '}{a.date}{a.time ? ` at ${a.time}` : ''}{a.hours ? ` · ${a.hours}h` : ''}
                 {a.recordedAfterTheFact ? ' · written up afterwards' : ''}
+                {a.provisional ? ' · pencilled in, not sold yet' : ''}
               </p>
             ))}
           </div>
@@ -237,29 +265,56 @@ export default function WorkBoard({ onNavigate }: { onNavigate?: (page: string) 
 
             <p className="mt-3 text-[11px] font-bold uppercase tracking-wide text-gray-500">
               Who is going — {readableDay(date)}
+              <span className="ml-2 font-normal normal-case text-gray-600">
+                {available.length} of {people.length} can work that day
+              </span>
             </p>
             {people.length === 0 ? (
-              <p className="mt-1 text-xs text-gray-500">Nobody is on the time-clock roster yet.</p>
+              <p className="mt-1 text-xs text-gray-500">
+                Nobody is on the time-clock roster yet, so there is nobody to send. Add people in
+                the HR hub — the roster the clock reads is `time-tracking/employees`, which is not
+                the same list as HR's own employee records.
+              </p>
             ) : (
               <div className="mt-2 grid gap-1 sm:grid-cols-2">
-                {people.map((p) => {
+                {/*
+                  EVERYBODY, WITH WHETHER THEY ARE OFF.
+
+                  Eric, 2026-12-01: *"i should have a list of all employes to
+                  pick from it should tell me if they are off"*. Free first,
+                  then whoever is off with the reason on their own row — and
+                  somebody who cannot work that day cannot be ticked, because
+                  the server refuses the WHOLE booking if one person in it is
+                  unavailable. Letting them be picked only to lose the lot is a
+                  worse answer than not letting them be picked.
+                */}
+                {[...available, ...off].map((p) => {
                   const picked = crew.includes(p.id);
                   return (
                     <button
                       key={p.id}
                       type="button"
+                      disabled={!p.available}
+                      title={p.available ? `${p.hoursFree} hours free on ${date}` : p.reason}
                       onClick={() => setCrew(picked ? crew.filter((c) => c !== p.id) : [...crew, p.id])}
-                      className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition ${
-                        picked ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-white/10 bg-black/20 hover:border-white/20'
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition disabled:cursor-not-allowed ${
+                        !p.available
+                          ? 'border-amber-500/20 bg-amber-500/5 opacity-70'
+                          : picked
+                            ? 'border-emerald-500/50 bg-emerald-500/10'
+                            : 'border-white/10 bg-black/20 hover:border-white/20'
                       }`}
                     >
-                      <span className="min-w-0 truncate text-white">{p.name}</span>
+                      <span className="min-w-0 truncate text-white">
+                        {p.name}
+                        {p.role ? <span className="text-gray-600"> · {p.role}</span> : null}
+                      </span>
                       {/*
                         The server decides. This is what it would say today, so
                         somebody can avoid the refusal rather than discover it.
                       */}
-                      <span className={`shrink-0 ${p.available ? 'text-gray-500' : 'text-amber-400'}`}>
-                        {p.available ? `${p.hoursFree}h free` : p.reason}
+                      <span className={`shrink-0 font-semibold ${p.available ? 'text-gray-500' : 'text-amber-400'}`}>
+                        {p.available ? `${p.hoursFree}h free` : `OFF — ${p.reason}`}
                       </span>
                     </button>
                   );
@@ -284,6 +339,13 @@ export default function WorkBoard({ onNavigate }: { onNavigate?: (page: string) 
             {date < todayLocal() && (
               <p className="mt-2 text-[11px] text-amber-400">
                 That day has gone — this will be recorded as who was there, not booked.
+              </p>
+            )}
+            {date >= todayLocal() && !row.job.active && (
+              <p className="mt-2 text-[11px] text-gray-400">
+                This job is not sold yet, so the day is only held: nobody else can be double-booked
+                onto it, and the job is <span className="text-gray-300">not</span> marked as
+                started. It becomes a real booking when the quote is accepted.
               </p>
             )}
           </div>
