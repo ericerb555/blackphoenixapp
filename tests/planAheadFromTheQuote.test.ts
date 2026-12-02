@@ -168,3 +168,24 @@ test('the pipeline can reach the whole board as well', () => {
   assert.match(pipeline, /Open the work board for this job/);
   assert.match(pipeline, /work-board\?/);
 });
+
+test('the unified dashboard has a button, and it carries the number', () => {
+  /*
+   * Eric, 2026-12-01: *"add a button in the unified dash"*. There was already a
+   * tile in the module list — one of about forty, which is how a feature comes
+   * to be asked for twice. This is a button in the sidebar, above Master
+   * Schedule, because that screen answers "what is on Thursday" and this one
+   * answers "who is going".
+   */
+  const dash = read('src/app/pages/UnifiedDashboard.tsx');
+  assert.match(dash, /onNavigate\?\.\('work-board'\)/, 'the button goes nowhere');
+  assert.match(dash, /Work Board/);
+  /* The count comes from the board's own endpoint, so the button cannot
+     disagree with the screen it opens. */
+  assert.match(dash, /schedule\/board\?date=/);
+  assert.match(dash, /json\.counts\?\.needingCrew/);
+  /* Null until known: a zero nobody read would say "nothing to do". */
+  assert.match(dash, /needingCrew === null/);
+  assert.match(dash, /with nobody going/);
+  assert.match(dash, /Every active job has a crew/);
+});

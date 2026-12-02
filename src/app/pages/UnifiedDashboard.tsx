@@ -273,6 +273,19 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
   const [totalRevenue, setTotalRevenue] = useState(0);
   const [revenueTrend, setRevenueTrend] = useState(0);
   const [activeJobsCount, setActiveJobsCount] = useState(0);
+  /**
+   * JOBS WITH NOBODY GOING, for the Work Board button.
+   *
+   * Eric, 2026-12-01: *"add a button in the unified dash"* — for the work
+   * board, which he had asked for and found through a tile in a list of
+   * forty. The number is the point of the button: "Work Board" is a place,
+   * "3 need a crew" is a reason to open it this morning.
+   *
+   * `null` until it is known, and it stays null for anybody the board refuses
+   * — the board is staff-only, so a portal login gets a plain label rather
+   * than a zero that would read as "nothing to do".
+   */
+  const [needingCrew, setNeedingCrew] = useState<number | null>(null);
   const [jobsTrend, setJobsTrend] = useState(0);
   const [customersCount, setCustomersCount] = useState(0);
   const [customersTrend, setCustomersTrend] = useState(0);
@@ -375,6 +388,29 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
       }
     };
     fetchMetrics();
+
+    /*
+     * The board's own count, from the board's own endpoint, so the button can
+     * never disagree with the screen it opens. One small request; the board
+     * answers the whole day in one call either way.
+     */
+    void (async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) return;
+        const n = new Date();
+        const today = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+        const res = await fetch(
+          `${API_BASE_URL}/make-server-3eae23a6/schedule/board?date=${today}`,
+          { headers: { Authorization: `Bearer ${session.access_token}` } },
+        );
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success) return;
+        setNeedingCrew(Number(json.counts?.needingCrew ?? 0));
+      } catch {
+        /* The button still works without its number. */
+      }
+    })();
     const interval = setInterval(fetchMetrics, 60000);
     // Coming back to the tab is exactly when these are most likely to be stale
     // — somebody has just been settling an invoice or approving a request in
@@ -1201,6 +1237,60 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
               )}
             </button>
           )}
+
+          {/*
+            Work Board — every job and everybody, jobs with nobody on them
+            first. Above Master Schedule deliberately: that screen answers
+            "what is on Thursday", this one answers "who is going", and the
+            second question is the one that has work waiting behind it.
+          */}
+          <button
+            onClick={() => onNavigate?.('work-board')}
+            className={`relative w-full p-4 rounded-xl border transition-all duration-300 ${
+              needingCrew && needingCrew > 0
+                ? 'bg-amber-600/15 border-amber-500/50 hover:bg-amber-600/25'
+                : 'bg-[#1A1A1A] border-[#2A2A2A] hover:border-emerald-500/50 hover:bg-emerald-600/10'
+            }`}
+          >
+            {sidebarCollapsed ? (
+              <div className="flex flex-col items-center">
+                <Users className={`w-6 h-6 ${needingCrew && needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+                {needingCrew !== null && (
+                  <span className={`text-sm mt-1 ${needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                    {needingCrew}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
+                    needingCrew && needingCrew > 0 ? 'bg-amber-500/10' : 'bg-emerald-500/10'
+                  }`}>
+                    <Users className={`w-5 h-5 ${needingCrew && needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+                  </div>
+                  <div className="text-left">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-bold text-white">Work Board</p>
+                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-emerald-600 text-white">NEW</span>
+                    </div>
+                    {/*
+                      The number, or the purpose. Never a zero that was never
+                      read — see `needingCrew`.
+                    */}
+                    <p className="text-sm text-gray-400">
+                      {needingCrew === null
+                        ? 'Every job and everybody'
+                        : needingCrew > 0
+                          ? `${needingCrew} job${needingCrew === 1 ? '' : 's'} with nobody going`
+                          : 'Every active job has a crew'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className={`w-5 h-5 ${needingCrew && needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+              </div>
+            )}
+          </button>
 
           {/* Master Schedule Button */}
           <button
