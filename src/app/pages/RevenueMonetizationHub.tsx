@@ -1964,7 +1964,7 @@ export default function RevenueMonetizationHub({ onNavigate }: RevenueMonetizati
               </button>
 
               <button
-                onClick={() => window.location.href = '/cohort-management'}
+                onClick={() => window.location.href = '/pricing-and-packages'}
                 className="bg-[#1A1A1A] border border-zinc-800 rounded-lg p-6 hover:border-[#ea580c] transition-all text-left"
               >
                 <div className="flex items-center gap-3 mb-3">

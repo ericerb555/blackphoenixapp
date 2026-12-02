@@ -58,11 +58,45 @@ test('a paid deposit makes the job active', () => {
 });
 
 test('it goes forward only — a second draw cannot drag a job backwards', () => {
+  /*
+   * The rule moved from a literal here to a named list, because a second
+   * trigger now shares it — the office accepting a job by hand. Asserting the
+   * literal would pass while the two triggers disagreed, so this asserts both
+   * halves: that the list says the right thing, and that the deposit path
+   * reads it rather than keeping a copy of it.
+   */
+  assert.match(
+    server,
+    /const ACTIVE_OR_LATER = \['approved', 'assigned', 'in-progress', 'completed', 'closed'\];/,
+    'the list of what counts as already-active is not what it was',
+  );
   assert.match(
     activate,
-    /\['approved', 'assigned', 'in-progress', 'completed', 'closed'\]\.includes\(status\)/,
+    /ACTIVE_OR_LATER\.includes\(status\)/,
     'a job already underway could be pulled back to approved by another payment',
   );
+});
+
+/* ── the office accepting it by hand ─────────────────────────────────────── */
+
+test('the office can accept a job with no Stripe deposit behind it', () => {
+  const accept = server.slice(
+    server.indexOf("app.post('/make-server-3eae23a6/work-requests/:id/activate'"),
+    server.indexOf("app.post('/make-server-3eae23a6/payments/confirm'"),
+  );
+  assert.ok(accept.length > 500, 'the activate route is not there');
+
+  /* Same transition, same forward-only rule, read from the same list. */
+  assert.match(accept, /ACTIVE_OR_LATER\.includes\(status\)/, 'the manual path is not forward-only');
+  assert.match(accept, /status: 'approved'/, 'it does not advance the job');
+  assert.match(accept, /persistWorkRequest\(/, 'it does not write the record the dashboard counts');
+
+  /* Administrators only: activating a job commits crew time. */
+  assert.match(accept, /Administrator access is required/, 'an employee could activate a job');
+
+  /* And it records who and why, which is what gets asked later. */
+  assert.match(accept, /activatedBy: 'office'/, 'nothing records why it moved');
+  assert.match(accept, /activatedByEmail/, 'nothing records who moved it');
 });
 
 test('the work request is the job, and the stub is never a second answer', () => {

@@ -11,6 +11,7 @@ import {
   Edit2, Cloud, Plus, Search, Filter, TrendingUp, AlertTriangle,
   CheckCircle, XCircle, RefreshCw, Download, Eye, MapPin, Receipt, FileText
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { PageHeader } from '../components/PageHeader';
 import { authedHeaders } from '../utils/authHeaders';
 import { API_BASE_URL } from '../lib/apiConfig';
@@ -23,7 +24,7 @@ export default function JobTrackingHub() {
   const [searchQuery, setSearchQuery] = useState('');
   const [timeEntries, setTimeEntries] = useState<TimeEntry[]>([]);
   const [purchases, setPurchases] = useState<PurchaseEntry[]>([]);
-  const [selectedJobId, setSelectedJobId] = useState<string>('job_1');
+  const [selectedJobId, setSelectedJobId] = useState<string>('');
   const [jobs, setJobs] = useState<Array<{ id: string; name: string; status: string; budget: number; spent: number; progress: number }>>([]);
   const [changeOrders, setChangeOrders] = useState<Array<{ id: string; job: string; description: string; amount: number; status: string }>>([]);
 
@@ -39,17 +40,11 @@ export default function JobTrackingHub() {
   useEffect(() => {
     (async () => {
       await jobFinancialService.hydrateFromServer();
-      // Load the data
-      loadFinancialData('job_1');
-      // Populate the Active Jobs list from the server-synced financial service.
-      setJobs(jobFinancialService.getAllJobs().map((s) => ({
-        id: s.jobId,
-        name: s.jobName ? `${s.jobNumber} - ${s.jobName}` : s.jobNumber,
-        status: s.status,
-        budget: s.budgetedAmount || s.contractAmount || 0,
-        spent: s.totalCosts || 0,
-        progress: s.percentComplete || 0,
-      })));
+      const list = await loadJobs();
+      setJobs(list);
+      const first = list[0]?.id || '';
+      setSelectedJobId(first);
+      if (first) loadFinancialData(first);
       loadChangeOrders();
     })();
   }, []);
@@ -84,6 +79,112 @@ export default function JobTrackingHub() {
       setActiveTab(tab);
     }
   }, []);
+
+  const [stageFilter, setStageFilter] = useState<string>('all');
+  const [showHoursForm, setShowHoursForm] = useState(false);
+  const EMPTY_HOURS = {
+    employeeName: '', date: new Date().toISOString().slice(0, 10),
+    hours: '', rate: '', category: 'labor' as TimeEntry['category'], description: '',
+  };
+  const [hoursForm, setHoursForm] = useState({ ...EMPTY_HOURS });
+
+  /**
+   * Write the entry, then re-read from the service rather than pushing onto
+   * local state — the service recalculates the job's totals on write, and a
+   * screen that trusted its own optimistic copy would show hours that the
+   * budget figures beside them did not include.
+   */
+  const saveHours = () => {
+    const hours = Number(hoursForm.hours) || 0;
+    const rate = Number(hoursForm.rate) || 0;
+    if (!selectedJobId) { toast.error('Pick a job first.'); return; }
+    if (!hoursForm.employeeName.trim()) { toast.error('Say who worked.'); return; }
+    if (hours <= 0) { toast.error('Hours must be more than zero.'); return; }
+    jobFinancialService.addTimeEntry({
+      jobId: selectedJobId,
+      employeeId: '',
+      employeeName: hoursForm.employeeName.trim(),
+      date: hoursForm.date,
+      startTime: '',
+      endTime: '',
+      hours,
+      rate,
+      total: Math.round(hours * rate * 100) / 100,
+      description: hoursForm.description.trim(),
+      category: hoursForm.category,
+      /* Entered, not yet approved. TimeEntry carries approvedBy/approvedAt,
+         so logging hours and signing them off are deliberately two acts. */
+      approved: false,
+    });
+    loadFinancialData(selectedJobId);
+    setHoursForm({ ...EMPTY_HOURS });
+    setShowHoursForm(false);
+    toast.success(`${hours} h logged.`);
+  };
+
+  /**
+   * THE JOBS ARE WORK REQUESTS, AND ONLY THE ONES THAT WENT ACTIVE.
+   *
+   * Eric, 2026-12-02: *"yes only jobs that go active"*.
+   *
+   * The tracker used to keep its own list — `jobfin:job_financials` — which
+   * meant hours could be logged against a job that nothing else in the system
+   * had heard of. Three id spaces for one thing: the tracker's own, the
+   * `job:<uuid>` stubs that carry no status and are read by nothing, and the
+   * work request, which is what the dashboard counts, the crew books against
+   * and the quote belongs to.
+   *
+   * So the work request IS the job here. `ACTIVE` mirrors the server's own
+   * `ACTIVE_OR_LATER` — the list a deposit, a crew booking and the Accept as
+   * active job button all move a request into. A pending enquiry is not a job
+   * to log hours against; one click of Accept makes it one.
+   *
+   * Hours and purchases key on the work request id with no change to
+   * `jobFinancialService`, which was always generic in its `jobId`.
+   */
+  const ACTIVE = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
+
+  const loadJobs = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/work-requests`, {
+        headers: await authedHeaders(),
+      });
+      if (!res.ok) throw new Error(`work-requests ${res.status}`);
+      const all = await res.json();
+      const rows = Array.isArray(all) ? all : (all.workRequests || all.records || []);
+      const active = rows.filter((w: any) =>
+        ACTIVE.includes(String(w?.status || '').trim().toLowerCase()));
+
+      return active.map((w: any) => {
+        /* Spent is what has actually been logged. Budget is only claimed when
+           a summary exists for this job — a zero budget rendered as $0 reads
+           as "no money on this job" rather than "nobody has said yet". */
+        const entries = jobFinancialService.getTimeEntries(w.id);
+        const bought = jobFinancialService.getPurchases(w.id);
+        const spent = entries.reduce((n: number, e: any) => n + (Number(e.total) || 0), 0)
+          + bought.reduce((n: number, b: any) => n + (Number(b.totalCost) || 0), 0);
+        const summary = jobFinancialService.getJob(w.id);
+        const customer = w.client_name || w.clientName || w.customer_name || '';
+        const title = w.project_name || w.projectName || w.title || w.serviceType || 'Job';
+        return {
+          id: String(w.id),
+          name: customer ? `${title} — ${customer}` : String(title),
+          status: String(w.status || ''),
+          budget: Number(summary?.budgetedAmount || summary?.contractAmount || 0),
+          spent: Math.round(spent * 100) / 100,
+          progress: Number(summary?.percentComplete || 0),
+        };
+      });
+    } catch (err) {
+      console.error('[JobTrackingHub] could not load work requests:', err);
+      return [];
+    }
+  };
+
+  /* What the stage filter leaves. Derived, never a second copy of the list. */
+  const shownJobs = stageFilter === 'all'
+    ? jobs
+    : jobs.filter((j) => String(j.status || '').toLowerCase() === stageFilter);
 
   const loadFinancialData = (jobId: string) => {
     const timeData = jobFinancialService.getTimeEntries(jobId);
@@ -145,25 +246,59 @@ export default function JobTrackingHub() {
         {/* Tab Content */}
         {activeTab === 'active-jobs' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-4 flex-wrap">
               <h2 className="text-2xl font-bold">Active Jobs</h2>
-              <button className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-lg font-semibold flex items-center gap-2">
-                <Plus className="w-4 h-4" />
-                New Job
-              </button>
+              {/*
+                SEEING A JOB AT ANY STAGE — Eric, 2026-12-02: *"we should also
+                have a tab on our side to see the job tracker at any stage it
+                is in"*. These are the work request's own statuses, the ones a
+                deposit, a crew booking and the Accept button already move. No
+                fifth status field, and nothing to keep in sync.
+              */}
+              <select
+                value={stageFilter}
+                onChange={(e) => setStageFilter(e.target.value)}
+                className="bg-[#0A0A0A] border border-zinc-700 text-white rounded-lg px-3 py-2 text-sm"
+              >
+                <option value="all">Every stage</option>
+                <option value="approved">Approved — not started</option>
+                <option value="assigned">Assigned</option>
+                <option value="in-progress">In progress</option>
+                <option value="completed">Completed</option>
+                <option value="closed">Closed</option>
+              </select>
             </div>
 
             <div className="grid gap-4">
-              {jobs.map((job) => (
+              {shownJobs.length === 0 && (
+                <p className="text-sm text-zinc-400">
+                  {jobs.length === 0
+                    ? 'No active jobs yet. A job appears here once a deposit lands or somebody accepts it as active.'
+                    : 'No jobs at that stage.'}
+                </p>
+              )}
+              {shownJobs.map((job) => (
                 <div key={job.id} className="bg-[#1A1A1A] border border-zinc-800 rounded-lg p-6 hover:border-orange-500/30 transition-all">
                   <div className="flex items-start justify-between mb-4">
                     <div className="flex-1">
                       <h3 className="text-lg font-bold mb-1">{job.name}</h3>
                       <div className="flex items-center gap-2">
+                        {/* The work request's own status, named. It used to read
+                            "Planning" for everything that was not in-progress,
+                            so approved, assigned, completed and closed jobs all
+                            claimed the same stage. */}
                         <span className={`px-2 py-1 rounded text-sm font-semibold ${
-                          job.status === 'in-progress' ? 'bg-blue-600/20 text-blue-400' : 'bg-yellow-600/20 text-yellow-400'
+                          job.status === 'in-progress' ? 'bg-blue-600/20 text-blue-400'
+                          : job.status === 'completed' || job.status === 'closed' ? 'bg-emerald-600/20 text-emerald-400'
+                          : job.status === 'assigned' ? 'bg-purple-600/20 text-purple-400'
+                          : 'bg-yellow-600/20 text-yellow-400'
                         }`}>
-                          {job.status === 'in-progress' ? 'In Progress' : 'Planning'}
+                          {job.status === 'in-progress' ? 'In progress'
+                            : job.status === 'assigned' ? 'Assigned'
+                            : job.status === 'completed' ? 'Completed'
+                            : job.status === 'closed' ? 'Closed'
+                            : job.status === 'approved' ? 'Approved — not started'
+                            : job.status || 'Unknown'}
                         </span>
                       </div>
                     </div>
@@ -282,12 +417,107 @@ export default function JobTrackingHub() {
               <div className="px-6 py-4 bg-[#0F0F0F] border-b border-zinc-800">
                 <h3 className="text-xl font-bold flex items-center gap-2">
                   <Receipt className="w-6 h-6 text-orange-400" />
-                  Demo: ABC Corp Office Renovation - Hours & Receipts
+                  {jobs.find((j) => j.id === selectedJobId)?.name || 'Hours & Receipts'}
                 </h3>
-                <p className="text-sm text-zinc-400 mt-1">Detailed financial tracking with time entries and purchase receipts</p>
+                <p className="text-sm text-zinc-400 mt-1">Time entries and purchase receipts for this job</p>
+                {/* Which job these figures are about. It used to say "Demo: ABC
+                    Corp Office Renovation" above whatever the service returned. */}
+                <select
+                  value={selectedJobId}
+                  onChange={(e) => { setSelectedJobId(e.target.value); loadFinancialData(e.target.value); }}
+                  className="mt-3 bg-[#0A0A0A] border border-zinc-700 text-white rounded-lg px-3 py-2 text-sm"
+                >
+                  {jobs.length === 0 && <option value="">No jobs yet</option>}
+                  {jobs.map((j) => <option key={j.id} value={j.id}>{j.name}</option>)}
+                </select>
               </div>
 
               <div className="p-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/*
+                  ADDING HOURS, which is the thing this screen could not do.
+
+                  Eric, 2026-12-01: *"is there a place that i can pull up a job
+                  tracker and add hours and reciepts?"*. `addTimeEntry` has
+                  existed in `jobFinancialService` all along with ZERO callers
+                  anywhere — both job screens rendered entries that nothing
+                  could enter. J1 of `tasks/job-tracker-hours-and-receipts.md`.
+
+                  The service writes through to the server (`/job-financials/kv`)
+                  and both screens hydrate from it, so an entry made here is on
+                  the server, not in one browser.
+                */}
+                <div className="lg:col-span-2 bg-[#0A0A0A] border border-zinc-800 rounded-lg p-4">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-semibold text-white">Log hours</h4>
+                    <button
+                      onClick={() => setShowHoursForm((v) => !v)}
+                      disabled={!selectedJobId}
+                      className="px-3 py-1.5 rounded-lg bg-[#ea580c] hover:bg-[#f97316] disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium"
+                    >
+                      {showHoursForm ? 'Cancel' : 'Add hours'}
+                    </button>
+                  </div>
+                  {!selectedJobId && (
+                    <p className="text-xs text-zinc-500 mt-2">Pick a job first.</p>
+                  )}
+                  {showHoursForm && selectedJobId && (
+                    <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <input
+                        value={hoursForm.employeeName}
+                        onChange={(e) => setHoursForm({ ...hoursForm, employeeName: e.target.value })}
+                        placeholder="Who worked"
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <input
+                        type="date"
+                        value={hoursForm.date}
+                        onChange={(e) => setHoursForm({ ...hoursForm, date: e.target.value })}
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <input
+                        type="number" min="0" step="0.25"
+                        value={hoursForm.hours}
+                        onChange={(e) => setHoursForm({ ...hoursForm, hours: e.target.value })}
+                        placeholder="Hours"
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <input
+                        type="number" min="0" step="0.01"
+                        value={hoursForm.rate}
+                        onChange={(e) => setHoursForm({ ...hoursForm, rate: e.target.value })}
+                        placeholder="Rate per hour"
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <select
+                        value={hoursForm.category}
+                        onChange={(e) => setHoursForm({ ...hoursForm, category: e.target.value as TimeEntry['category'] })}
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      >
+                        <option value="labor">Labor</option>
+                        <option value="overtime">Overtime</option>
+                        <option value="travel">Travel</option>
+                      </select>
+                      <input
+                        value={hoursForm.description}
+                        onChange={(e) => setHoursForm({ ...hoursForm, description: e.target.value })}
+                        placeholder="What was done"
+                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <div className="sm:col-span-2 flex items-center justify-between">
+                        <span className="text-sm text-zinc-400">
+                          Total: ${((Number(hoursForm.hours) || 0) * (Number(hoursForm.rate) || 0)).toFixed(2)}
+                        </span>
+                        <button
+                          onClick={saveHours}
+                          className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
+                        >
+                          Save hours
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* Time Entries */}
                 <div className="space-y-4">
                   <h4 className="text-lg font-semibold text-white flex items-center gap-2">
