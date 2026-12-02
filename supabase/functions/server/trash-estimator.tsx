@@ -1174,6 +1174,13 @@ trashEstimatorRouter.post("/estimates/:id/ask-us-to-confirm", async (c: any) => 
     ...record,
     status: "confirmation-requested",
     confirmationRequestedAt: new Date().toISOString(),
+    /*
+     * A postcode offered now, if the pricing step did not get one. Recorded
+     * for dispatch and the price left alone — the long note on the anonymous
+     * route below says why changing a figure somebody has just agreed to is
+     * the one thing this flow must not do.
+     */
+    zip: record.zip || readZip(body?.zip) || null,
     customerMessage: String(body?.message || "").slice(0, 1000) || null,
     updatedAt: new Date().toISOString(),
   };
@@ -1274,6 +1281,15 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
   if (!verdict.ok) return c.json({ success: false, error: verdict.error }, 400);
   const contact = verdict.contact!;
 
+  /*
+   * A postcode, if they are offering one now.
+   *
+   * Not required — the same reason it is not required to price. This is the
+   * last chance to learn where a lead is before somebody rings them, and
+   * asking twice for something optional is better than dispatching blind.
+   */
+  const confirmZip = readZip(body?.zip);
+
   const record = (await kv.get(`estimate:${id}`).catch(() => null)) as any;
   if (!record) return c.json({ success: false, error: "No such estimate." }, 404);
 
@@ -1339,6 +1355,23 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
      * These are contact details, and they are stored as contact details.
      */
     anonContact: contact,
+    /*
+     * The postcode, if the pricing step did not get one.
+     *
+     * RECORDED, AND THE PRICE IS NOT TOUCHED.
+     *
+     * Somebody who skipped the ZIP was priced without a travel charge, and
+     * re-pricing their estimate here — after they have seen a number and
+     * pressed the button that says "confirm this" — would change the figure
+     * under them at the one moment they are deciding to go ahead. That is the
+     * opposite of what this whole flow promises. The office sees the distance
+     * on the queue and settles travel on the call it is about to make.
+     *
+     * An estimate that already carries a postcode keeps it. The one on the
+     * record was the one actually priced; a different one typed later does not
+     * get to rewrite what was charged.
+     */
+    zip: record.zip || confirmZip || null,
     customerMessage: String(body?.message || "").slice(0, 1000) || null,
     updatedAt: nowIso,
   };
@@ -1401,7 +1434,21 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
     type: 'customer',
     source: 'junk-estimate',
     tags: ['junk-estimate', 'unverified-contact'],
-    extra: { estimateId: id },
+    /*
+     * The postcode goes on the CONTACT, not only into `extra`.
+     *
+     * `location` is the field the CRM screens show and sort by, and this is
+     * the one arrival route built for somebody standing in a basement with a
+     * phone — a lead with no location is one the office cannot judge the drive
+     * on before ringing it, which was Eric's whole reason for asking:
+     * *"ask for zip do to traveling range"*.
+     */
+    location: updated.zip || undefined,
+    extra: {
+      estimateId: id,
+      zip: updated.zip || null,
+      travelMiles: record?.travel?.miles ?? null,
+    },
   });
 
   try {
