@@ -1626,6 +1626,17 @@ which is the most consequential route in the app and wants its own tests; the
 second is a write to a customer's live payment schedule on a job with money
 already on it, which is Eric's call to make and not mine.
 
+**ERIC'S CALL, 2026-12-01: leave his quote alone.** "leave the quote it doesnt
+need help we have an approved quote with deposit." So DO NOT rebuild Michael's
+schedule and DO NOT write to his record. The job is approved, the deposit is
+paid, and the arrangement he has with his customer is not a defect to be
+corrected by whoever reads this file next.
+
+What stays worth doing is the general fix only — the acceptance path writing
+its stamp to both copies, so the NEXT quote does not land in this shape. That
+is a change to code, with tests, on a quote nobody has signed yet. It is not
+licence to touch this one.
+
 
 ---
 
