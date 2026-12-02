@@ -108,6 +108,8 @@ export interface AttentionInput {
    * that decides what a shift is worth.
    */
   timesheets?: any[];
+  /** The `estimate:` records — junk prices people asked us to confirm. */
+  estimates?: any[];
   /** For the age calculations. Passed in so this stays pure and testable. */
   now?: Date;
 }
@@ -390,6 +392,50 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
         : `${unpaid.length} people are clocking time with no pay rate set`,
       detail: 'Their hours are worth $0.00 until a rate is set, so payroll and job costing are both wrong.',
       route: 'hr-employee-hub',
+    });
+  }
+
+  /* ── a junk estimate asking to be confirmed ────────────────────────────── */
+  /**
+   * Eric, 2026-12-02, looking at the junk activity: "why am i not getting the
+   * requests?"
+   *
+   * Because asking for confirmation wrote an `admin_alerts` line and sent an
+   * email, and nothing else. `workRequestId` was null on all eight estimates
+   * in production — the field existed and nothing filled it — so four requests
+   * had sat unread since 14 November with no job behind them and no screen
+   * that would raise them again.
+   *
+   * `/estimates/:id/ask-us-to-confirm` and `/confirm-anonymous` now open a job
+   * (`estimateToRequest.ts`), which is what makes this rule self-clearing: the
+   * moment one converts it gains a `workRequestId` and drops off here, and the
+   * work request takes over through `work-requests-unquoted` above. Anything
+   * still listed here is a request that produced no job — almost always
+   * because the person left no way to reach them.
+   *
+   * URGENT once it is a day old. Somebody asked us for a price and nobody
+   * answered; unlike a draft invoice, the cost of ignoring it is a customer
+   * who goes elsewhere and never says why.
+   */
+  const unanswered = (input.estimates || []).filter((e: any) => {
+    if (!e || !str(e.id)) return false;
+    if (str(e.status) !== 'confirmation-requested') return false;
+    /* Converted ones are the work request's problem now, not this rule's. */
+    return !str(e.workRequestId);
+  });
+  if (unanswered.length) {
+    const oldest = unanswered.reduce(
+      (worst: number, e: any) => Math.max(worst, daysSince(e.confirmationRequestedAt ?? e.createdAt, now)), 0,
+    );
+    items.push({
+      kind: 'estimates-awaiting-confirmation',
+      severity: oldest >= 1 ? 'urgent' : 'soon',
+      count: unanswered.length,
+      title: `${unanswered.length} junk estimate${unanswered.length === 1 ? '' : 's'} asked us to confirm a price`,
+      detail: oldest >= 1
+        ? `The oldest has waited ${oldest} day${oldest === 1 ? '' : 's'}. No job was opened for ${unanswered.length === 1 ? 'it' : 'these'} — usually because no phone or email was left.`
+        : 'Came in today. No job was opened, so nothing else will raise it.',
+      route: 'junk-pricer',
     });
   }
 

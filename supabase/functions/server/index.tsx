@@ -17082,7 +17082,7 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       try { return await load(); } catch { return fallback; }
     };
 
-    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets] = await Promise.all([
+    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets, estimates] = await Promise.all([
       safe(() => kv.getByPrefix('payment:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('quote:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('invoice:') as Promise<any[]>, []),
@@ -17099,6 +17099,8 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       safe(() => kv.getByPrefix('hr_employees_') as Promise<any[] | null>, null),
       /* Where the pay rate payroll multiplies by actually lives. */
       safe(() => kv.getByPrefix('time_employee:') as Promise<any[]>, []),
+      /* Junk prices somebody asked us to confirm. */
+      safe(() => kv.getByPrefix('estimate:') as Promise<any[]>, []),
     ]);
 
     /**
@@ -17121,6 +17123,7 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       portalAccess: access || [],
       employees,
       timesheets: timesheets || [],
+      estimates: estimates || [],
       now: new Date(),
     });
 

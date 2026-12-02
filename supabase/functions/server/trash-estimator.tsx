@@ -67,6 +67,8 @@ import {
   ANON_PER_IP_DAILY, ANON_GLOBAL_DAILY,
 } from "./anonPricer.ts";
 import { isTrustedAdmin } from "./trustedRole.ts";
+import { persistWorkRequest } from "./workRequests.ts";
+import { workRequestFromEstimate, draftFromEstimate, contactFromEstimate, reachable } from "./estimateToRequest.ts";
 import { readZip, travelFor } from "./junkTravel.ts";
 import { companyOriginParts, configuredRadiusMiles } from "./serviceArea.ts";
 import { availabilityOn } from "./availability.ts";
@@ -1154,6 +1156,68 @@ trashEstimatorRouter.get("/estimates", async (c: any) => {
  * The button existed before this route did and only moved them to another tab,
  * which is worse than not offering it — it looks like it worked.
  */
+/**
+ * TURN A CONFIRMATION REQUEST INTO A JOB.
+ *
+ * Eric, 2026-12-02: "it needs to make an active request and then it needs to
+ * go into our active jobs", and "we should be able to see and edit the full
+ * quote in the editor just like a quote".
+ *
+ * Before this, asking for confirmation wrote an alert and sent an email and
+ * nothing else. `workRequestId` was null on every one of the eight estimates
+ * in production — the field existed and nothing ever filled it — so four
+ * requests sat unread since 14 November with no job behind them.
+ *
+ * `persistWorkRequest` is the single writer and it stamps the job id itself:
+ * "a work request is the front door with nothing above it, so it opens a
+ * job". So this opens a job by construction rather than inventing one.
+ *
+ * The pricing goes to `quote_draft:<wrId>`, which `pipelineItemFrom` turns
+ * into the pipeline quote the editor reads and edits — NOT a numbered quote.
+ * The quote series sits behind `requireQuoteStaff` on purpose, and a customer
+ * action minting a number in it is a hole in that audit trail. He opens it
+ * already priced and mints the number himself.
+ *
+ * BEST EFFORT, and the order is deliberate: the caller has already saved the
+ * estimate, so a failure here costs the job record and keeps the request.
+ * Losing the lead because a draft would not write is the worse of the two.
+ */
+async function openJobForEstimate(estimate: any): Promise<string | null> {
+  try {
+    if (!estimate || String(estimate.workRequestId || "").trim()) return null;
+    /*
+     * Nobody to ring is not a lead. The request stays recorded and the
+     * office is still told; it simply does not become a job somebody is
+     * meant to turn up for, because there is no address and no phone.
+     */
+    if (!reachable(contactFromEstimate(estimate))) {
+      console.log(`[junk] estimate ${estimate.id} wants confirming with no contact details — no job opened`);
+      return null;
+    }
+
+    const now = new Date().toISOString();
+    const wrId = `wr_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
+    const record = workRequestFromEstimate(estimate, { id: wrId, now });
+    if (!record) return null;
+
+    await persistWorkRequest(record);
+
+    const draft = draftFromEstimate(estimate, wrId, now);
+    if (draft) await kv.set(`quote_draft:${wrId}`, draft);
+
+    /* Linked both ways, so neither record is an orphan and the needs-you
+       panel can stop counting this one as unanswered. */
+    await kv.set(`estimate:${estimate.id}`, {
+      ...estimate, workRequestId: wrId, jobOpenedAt: now, updatedAt: now,
+    });
+
+    console.log(`[junk] estimate ${estimate.id} opened job ${wrId} at ${draft?.quote?.total ?? 0}`);
+    return wrId;
+  } catch (err: any) {
+    console.log(`[junk] could not open a job for ${estimate?.id}:`, err?.message || err);
+    return null;
+  }
+}
 trashEstimatorRouter.post("/estimates/:id/ask-us-to-confirm", async (c: any) => {
   const email = c.get("actorEmail");
   const id = c.req.param("id");
@@ -1185,6 +1249,8 @@ trashEstimatorRouter.post("/estimates/:id/ask-us-to-confirm", async (c: any) => 
     updatedAt: new Date().toISOString(),
   };
   await kv.set(`estimate:${id}`, updated);
+  /* And it becomes a job — see openJobForEstimate above. */
+  await openJobForEstimate(updated);
 
   /*
    * Onto the desk two ways, because they fail differently: the alert list is
@@ -1376,6 +1442,8 @@ trashEstimatorRouter.post("/confirm-anonymous", async (c: any) => {
     updatedAt: nowIso,
   };
   await kv.set(`estimate:${id}`, updated);
+  /* And it becomes a job — see openJobForEstimate above. */
+  await openJobForEstimate(updated);
   await kv.set(dayKey, used + 1);
 
   /*
