@@ -30,7 +30,6 @@ import AdminAlertsPanel from '../components/AdminAlertsPanel';
 import UnconfirmedPaymentsBanner from '../components/payments/UnconfirmedPaymentsBanner';
 import NeedsYouPanel from '../components/owner/NeedsYouPanel';
 import DealPublisher from '../components/DealPublisher';
-import MaintenancePlanCreator from '../components/MaintenancePlanCreator';
 import TechRosterManager from '../components/TechRosterManager';
 import MultiDropshipperManager from '../components/MultiDropshipperManager';
 import AutomationOverviewPanel from '../components/owner/AutomationOverviewPanel';
@@ -1789,9 +1788,24 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
             <DealPublisher />
           )}
 
-          {/* Maintenance Plan Creator — full-width panel */}
+          {/* Plan Creator — a pointer now; building and pricing a package live
+              together in Pricing & Packages. See Phase 4 of
+              tasks/pricing-in-one-place.md. */}
           {activeTab === 'plan-creator' && !searchQuery && (
-            <MaintenancePlanCreator />
+            <div className="px-6 py-16 text-center">
+              <Clock className="w-10 h-10 text-zinc-600 mx-auto mb-4" />
+              <h2 className="text-lg font-semibold text-white mb-2">Plan building moved</h2>
+              <p className="text-zinc-400 text-sm max-w-xl mx-auto">
+                Maintenance packages are created, assigned and tracked in Pricing &amp; Packages,
+                beside the prices they are sold at.
+              </p>
+              <button
+                onClick={() => handleNavigation('pricing-and-packages')}
+                className="mt-4 px-4 py-2 rounded-lg bg-[#ea580c] hover:bg-[#f97316] text-white text-sm font-medium"
+              >
+                Open Pricing &amp; Packages
+              </button>
+            </div>
           )}
 
           {/* Tech Roster Manager — full-width panel */}

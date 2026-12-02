@@ -20,11 +20,11 @@
  * which is the public customer-facing one. This is the admin side and says so
  * in its name.
  *
- * THE SECOND PANE IS DELIBERATELY EMPTY FOR NOW. Step 2 of Phase 4 brings
- * `MaintenancePlanCreator` and `MaintenancePlanEditor` here, and step 3 the
- * `maintenance-config` catalogue they price from. Shipping the move on its own
- * answers the complaint without holding it behind the rest, and an announced
- * empty pane is honest about where the other half still is.
+ * STEP 2 BROUGHT THE PACKAGES PANE. `MaintenancePlanCreator` renders here —
+ * creating, assigning, usage hours and overages — and the Command Center tab
+ * it used to live on is a pointer here. Step 3 brings the `maintenance-config`
+ * service catalogue it prices FROM, which is the half that still makes you
+ * leave the screen to answer "what does this package contain".
  *
  * STYLING: Tailwind on a `#0A0A0A` ground, matching `PricingOverview`'s own
  * note — it was written for this chrome and is moved here unchanged.
@@ -32,6 +32,7 @@
 
 import { useState } from 'react';
 import PricingOverview from '../components/PricingOverview';
+import MaintenancePlanCreator from '../components/MaintenancePlanCreator';
 import { ArrowLeft, DollarSign, Package } from 'lucide-react';
 
 interface PricingAndPackagesProps {
@@ -94,17 +95,7 @@ export default function PricingAndPackages({ onNavigate }: PricingAndPackagesPro
         {pane === 'prices' ? (
           <PricingOverview />
         ) : (
-          <div className="px-6 py-16 text-center">
-            <Package className="w-10 h-10 text-zinc-600 mx-auto mb-4" />
-            <h2 className="text-lg font-semibold text-white mb-2">Package building moves here next</h2>
-            <p className="text-zinc-400 text-sm max-w-xl mx-auto">
-              Maintenance packages are still built from the Command Center and edited inside the
-              subscription plans screen, and the service catalogue they are priced from is a
-              separate editor again. Step 2 of Phase 4 in{' '}
-              <span className="text-zinc-300">tasks/pricing-in-one-place.md</span> brings all three
-              here, beside the prices.
-            </p>
-          </div>
+          <MaintenancePlanCreator />
         )}
       </div>
     </div>

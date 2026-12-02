@@ -1,18 +1,38 @@
 /**
  * Subscription Plans - Complete Pricing System
- * 
+ *
  * Features:
  * - 6 months free for ALL subscriptions
  * - 30% lifetime discount for founding members
  * - Multiple plan tiers for each user type
  * - Vendor, Subcontractor, and Advertiser plans
+ *
+ * THIS SCREEN DISPLAYS PRICES. IT DOES NOT EDIT THEM.
+ *
+ * It used to carry an "Edit plan" pencil on every card, opening
+ * `MaintenancePlanEditor` as a modal. Two things were wrong with that, found
+ * 2026-12-01 while collapsing the seven doorways in Phase 4 of
+ * `tasks/pricing-in-one-place.md`:
+ *
+ *   1. This component renders on `PricingPage`, which is the PUBLIC pricing
+ *      page at `/pricing` and `/plans`. The pencil had no role check of any
+ *      kind, so every visitor was shown an admin affordance.
+ *   2. It could not work for anybody anyway. Both writes — the save and the
+ *      reset — sent `publicAnonKey` rather than the caller's session token,
+ *      and `/subscription-plan-overrides` is behind `requireStaff`, which
+ *      resolves a token to a user and returns null when there isn't one. So
+ *      an actual owner pressing save got the same refusal a stranger did.
+ *
+ * Editing lives in Pricing & Packages (`pages/PricingAndPackages.tsx`), with a
+ * session token and one home. `planOverrides` is still READ here and merged
+ * over the catalogue, so a change saved there still shows up on this screen.
  */
 
 import { useEffect, useMemo, useState } from 'react';
 import {
   Crown, Zap, Rocket, Building2, Wrench, Megaphone, Star,
   Check, X, Sparkles, TrendingUp, Shield, Award, Target,
-  Users, DollarSign, Calendar, Gift, Tag, ChevronRight, Flame, Home, Building, HardHat, Edit2,
+  Users, DollarSign, Calendar, Gift, Tag, ChevronRight, Flame, Home, Building, HardHat,
   Bot, BookOpen, ShoppingBag, ExternalLink, Trash2, LineChart, MapPin, PlusCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -25,7 +45,6 @@ import {
 } from '../config/subscriptionPlans';
 import { publicAnonKey } from '../utils/supabase/info';
 import { applyCatalogue, audiencesFor, type CatalogueTier } from '../config/catalogueBridge';
-import MaintenancePlanEditor from './MaintenancePlanEditor';
 
 import { useAuth } from '../contexts/AuthContext';
 import { API_BASE_URL } from '../lib/apiConfig';
@@ -61,13 +80,11 @@ export function SubscriptionPlans({ onSelectPlan }: SubscriptionPlansProps) {
   const [activeCategory, setActiveCategory] = useState<PlanCategory>('customer');
   const [pricingDisplay, setPricingDisplay] = useState<PricingDisplay>('first12');
   const [selectedPlan, setSelectedPlan] = useState<string | null>(null);
-  const [showEditor, setShowEditor] = useState(false);
-  const [editingPlan, setEditingPlan] = useState<any | null>(null);
   const [tierOverrides, setTierOverrides] = useState<TierOverrideMap>({});
-  // Owner edits to the code-defined plans, persisted server-side and merged
-  // over the catalog so a saved change is still there after a reload.
+  // Owner edits to the code-defined plans, read from the server and merged
+  // over the catalog. Written in Pricing & Packages, not here — see the note
+  // at the top of this file.
   const [planOverrides, setPlanOverrides] = useState<Record<string, any>>({});
-  const [savingPlan, setSavingPlan] = useState(false);
   /**
    * What the catalogue publishes, by audience.
    *
@@ -277,105 +294,6 @@ export function SubscriptionPlans({ onSelectPlan }: SubscriptionPlansProps) {
     toast.success('Plan selected! Proceed to checkout.');
   };
 
-  const handleEditPlan = (plan: SubscriptionPlan, e: React.MouseEvent) => {
-    e.stopPropagation();
-    // Convert SubscriptionPlan to MaintenancePlan format
-    const maintenancePlan = {
-      id: plan.id,
-      name: plan.name,
-      type: 'monthly',
-      description: plan.tagline,
-      targetType: 'both' as const,
-      status: 'active',
-      monthlyPrice: plan.regularPrice,
-      annualPrice: plan.regularPrice * 12,
-      quarterlyPrice: plan.regularPrice * 3,
-      setupFee: 0,
-      discountPercentage: 0,
-      includedServices: plan.features.filter(f => !f.startsWith('🎁')),
-      serviceFrequency: 'monthly',
-      responseTime: plan.limits.support || '24 hours',
-      inspectionSchedule: 'quarterly',
-      maintenanceSchedule: 'as-needed',
-      features: plan.features,
-      benefits: plan.features.filter(f => f.startsWith('🎁')),
-      limitations: [],
-      attachedReels: [],
-      attachedSocialPosts: [],
-      colorTheme: 'cyan',
-      icon: 'wrench',
-      isPopular: plan.popular || false,
-      isFeatured: plan.highlighted || false,
-      isVisible: true,
-      priority: 1,
-      maxClients: 0,
-      minUnits: 0,
-      maxUnits: 0,
-      coverageArea: [],
-      propertyTypes: [],
-      terms: '',
-      cancellationPolicy: 'Cancel anytime',
-      activeSubscriptions: 0,
-      submittedBy: 'Admin',
-      submittedAt: new Date().toISOString().split('T')[0]
-    };
-    setEditingPlan(maintenancePlan);
-    setShowEditor(true);
-  };
-
-  // Persist only the fields that map back onto a SubscriptionPlan. Everything
-  // else the maintenance editor collects has no home in the plan catalog, so
-  // saving it would create the illusion that it took effect.
-  const handleSavePlan = async (plan: any) => {
-    if (!plan?.id) {
-      toast.error('This plan has no id, so it can\'t be saved.');
-      return;
-    }
-    setSavingPlan(true);
-    try {
-      const override = {
-        name: String(plan.name || '').trim(),
-        tagline: String(plan.description || '').trim(),
-        regularPrice: Number(plan.monthlyPrice) || 0,
-        features: Array.isArray(plan.features) ? plan.features : [],
-        popular: !!plan.isPopular,
-        highlighted: !!plan.isFeatured,
-      };
-      const res = await fetch(`${SERVER}/subscription-plan-overrides`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${publicAnonKey}`, apikey: publicAnonKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ planId: plan.id, override }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) throw new Error(data.error || `Server responded ${res.status}`);
-      setPlanOverrides(data.overrides || {});
-      toast.success('Plan updated');
-      setShowEditor(false);
-      setEditingPlan(null);
-    } catch (err: any) {
-      console.error('Failed to save subscription plan override:', err);
-      toast.error(`Could not save this plan: ${err?.message || err}`);
-    } finally {
-      setSavingPlan(false);
-    }
-  };
-
-  const handleResetPlan = async (planId: string) => {
-    try {
-      const res = await fetch(`${SERVER}/subscription-plan-overrides/${encodeURIComponent(planId)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${publicAnonKey}`, apikey: publicAnonKey },
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) throw new Error(data.error || `Server responded ${res.status}`);
-      setPlanOverrides(data.overrides || {});
-      toast.success('Plan reset to its default');
-    } catch (err: any) {
-      console.error('Failed to reset subscription plan override:', err);
-      toast.error(`Could not reset this plan: ${err?.message || err}`);
-    }
-  };
-
   return (
     <div className="space-y-8">
       {/* First 12 Subscribers Banner */}
@@ -563,25 +481,6 @@ export function SubscriptionPlans({ onSelectPlan }: SubscriptionPlansProps) {
                   : 'border border-zinc-800 hover:border-zinc-700'
               } ${isSelected ? 'ring-2 ring-[#ea580c]' : ''}`}
             >
-              {/* Edit Button */}
-              <div className="absolute top-4 left-4 z-10 flex items-center gap-2">
-                <button
-                  onClick={(e) => handleEditPlan(plan, e)}
-                  className="p-2 bg-[#1A1A1A] hover:bg-[#2A2A2A] border border-[#2A2A2A] hover:border-orange-500/50 rounded-lg transition-all group"
-                  title="Edit plan"
-                >
-                  <Edit2 className="w-4 h-4 text-gray-400 group-hover:text-orange-400" />
-                </button>
-                {planOverrides[plan.id] && (
-                  <button
-                    onClick={(e) => { e.stopPropagation(); void handleResetPlan(plan.id); }}
-                    className="px-2 py-1 bg-orange-500/10 border border-orange-500/30 text-orange-400 hover:bg-orange-500/20 rounded-lg text-[10px] font-bold uppercase tracking-wide transition"
-                    title="This plan has been edited — restore the default"
-                  >
-                    Edited · Reset
-                  </button>
-                )}
-              </div>
 
               {/* Popular Badge */}
               {plan.popular && (
@@ -783,19 +682,6 @@ export function SubscriptionPlans({ onSelectPlan }: SubscriptionPlansProps) {
         </div>
       </div>
 
-      {/* Maintenance Plan Editor Modal */}
-      {showEditor && editingPlan && (
-        <MaintenancePlanEditor
-          isOpen={showEditor}
-          onClose={() => {
-            setShowEditor(false);
-            setEditingPlan(null);
-          }}
-          plan={editingPlan}
-          mode="edit"
-          onSave={(updated) => { if (!savingPlan) void handleSavePlan(updated); }}
-        />
-      )}
     </div>
   );
 }
