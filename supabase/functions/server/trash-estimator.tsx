@@ -67,6 +67,8 @@ import {
   ANON_PER_IP_DAILY, ANON_GLOBAL_DAILY,
 } from "./anonPricer.ts";
 import { isTrustedAdmin } from "./trustedRole.ts";
+import { readZip, travelFor } from "./junkTravel.ts";
+import { companyOriginParts, configuredRadiusMiles } from "./serviceArea.ts";
 import { availabilityOn } from "./availability.ts";
 import { readAnonContact, anonConfirmKey, ANON_CONFIRM_PER_IP_DAILY } from "./anonContact.ts";
 import { putIntoCrmSafely } from "./crmContacts.ts";
@@ -437,6 +439,15 @@ trashEstimatorRouter.post("/read", async (c: any) => {
   /** "Everything but the bed." The only customer text that changes the scope. */
   const scope = String(body?.scope || "").slice(0, 1000);
   const workRequestId = String(body?.workRequestId || "") || null;
+  /*
+   * Where the job is, to the postcode and no further.
+   *
+   * Not required. A pricer that refuses to answer without a postcode is a
+   * pricer somebody closes — and the whole point of this route is that a
+   * stranger can get a number without filling anything in. No ZIP means no
+   * travel line, which is the same as the day before this existed.
+   */
+  const zip = readZip(body?.zip);
 
   /*
    * The customer's half of the writing, and it is required.
@@ -616,7 +627,44 @@ trashEstimatorRouter.post("/read", async (c: any) => {
     /* ── the money, computed here and nowhere else ───────────────────────── */
     const savedRates = await kv.get("trash_rates:global").catch(() => null);
     const rates = resolveTrashRates(savedRates);
-    const takeoff = trashTakeoff(observations, rates);
+
+    /*
+     * How far the truck is driving.
+     *
+     * Eric, 2026-12-01: *"ask for zip do to traveling range and we can add
+     * another fee for range"*.
+     *
+     * Resolved HERE rather than inside the takeoff because it needs a geocoder
+     * and the company's own address, and `trashTakeoff` is the one file in
+     * this feature that is pure — no clock, no network, no model. It is handed
+     * the miles and does the arithmetic.
+     *
+     * Every failure lands on null and prices no travel: no postcode given, a
+     * postcode the geocoder cannot place, no company address on file, or the
+     * geocoder unreachable. `junkTravel.ts` makes the case at length — not
+     * charging for travel we cannot prove is the cheap mistake, and charging
+     * for travel we invented is the other kind.
+     *
+     * Wrapped in its own try because the model has already been paid for by
+     * the time this runs. A priced photograph with no mileage line is worth
+     * far more than a 500.
+     */
+    const travel = await (async () => {
+      if (!zip) return null;
+      try {
+        const [origin, radius] = await Promise.all([
+          companyOriginParts(serviceClient()),
+          configuredRadiusMiles(),
+        ]);
+        if (!origin) return null;
+        return await travelFor(zip, origin, radius, kv);
+      } catch (err: any) {
+        console.log(`[trash-estimator] travel lookup failed: ${err?.message || err}`);
+        return null;
+      }
+    })();
+
+    const takeoff = trashTakeoff(observations, rates, travel);
 
     if (!verified) {
       takeoff.needsSiteVisit = true;
@@ -632,6 +680,25 @@ trashEstimatorRouter.post("/read", async (c: any) => {
       customerEmail: email,
       userId: user?.id || null,
       workRequestId,
+      /*
+       * The postcode, and what it cost to drive there.
+       *
+       * Kept on the record rather than recomputed, because the geocoder, the
+       * rate card and the service radius can all change and this is what was
+       * charged. `travel` is null for every estimate priced before postcodes
+       * were asked for, and for anybody who did not give one.
+       */
+      zip: zip || null,
+      travel: travel
+        ? {
+          zip: travel.zip,
+          miles: travel.miles,
+          outsideServiceArea: travel.outsideServiceArea,
+          serviceRadiusMiles: travel.serviceRadiusMiles,
+          includedMiles: rates.travelIncludedMiles,
+          perMile: rates.travelPerMile,
+        }
+        : null,
       pricingBasis: "photo-takeoff",
       status: takeoff.needsSiteVisit ? "needs-visit" : "issued",
       cost: takeoff.cost,
@@ -1006,7 +1073,10 @@ trashEstimatorRouter.put("/rates", async (c: any) => {
     updatedAt: new Date().toISOString(),
     updatedBy: c.get("actorEmail"),
   };
-  for (const field of ["laborPerHour", "cuYdPerCrewHour", "crewSize", "truckCuYd", "perTrip", "minimum"]) {
+  for (const field of [
+    "laborPerHour", "cuYdPerCrewHour", "crewSize", "truckCuYd", "perTrip", "minimum",
+    "travelIncludedMiles", "travelPerMile",
+  ]) {
     const v = num(body?.[field]);
     if (v !== undefined) record[field] = v;
   }
@@ -2246,6 +2316,17 @@ trashEstimatorRouter.get("/pricer-activity", async (c: any) => {
   const refusals = new Map<string, { label: string; jobs: number }>();
   const visitReasons = new Map<string, { reason: string; jobs: number }>();
   const confidence = { high: 0, medium: 0, low: 0 };
+  /*
+   * Where the jobs are, by postcode.
+   *
+   * Eric asked whether the screen could show where people are when they test
+   * the pricer. It can, from the day the pricer started asking — and only
+   * from then. An estimate with no `zip` is not somewhere unknown that could
+   * be guessed at; it is one nobody was asked about, and it is counted as
+   * such rather than dropped, so the figure cannot quietly describe a
+   * fraction of the traffic as though it were all of it.
+   */
+  const zips = new Map<string, { zip: string; jobs: number; miles: number; value: number; outside: boolean }>();
 
   const totals = {
     priced: 0,
@@ -2259,6 +2340,12 @@ trashEstimatorRouter.get("/pricer-activity", async (c: any) => {
     likelyValue: 0,
     requestedValue: 0,
     unverified: 0,
+    /** Estimates that carry a postcode at all. The rest were never asked. */
+    withZip: 0,
+    /** Dollars of travel actually charged, and the miles behind them. */
+    travelCharged: 0,
+    travelMiles: 0,
+    outsideArea: 0,
   };
 
   function bump<T>(m: Map<string, T>, key: string, make: () => T, add: (v: T) => void): void {
@@ -2328,6 +2415,27 @@ trashEstimatorRouter.get("/pricer-activity", async (c: any) => {
       if (topNames.length < 4) topNames.push(String(it.name || "").slice(0, 90));
     }
 
+    /* Where it is, and what the drive came to. */
+    const zip = String(r.zip || r?.travel?.zip || "").trim();
+    const travelMiles = Number(r?.travel?.miles);
+    const travelLine = (Array.isArray(r.lines) ? r.lines : []).find((l: any) => l?.kind === "travel");
+    const travelCost = Number(travelLine?.cost) || 0;
+    if (zip) {
+      totals.withZip += 1;
+      totals.travelCharged += travelCost;
+      if (Number.isFinite(travelMiles)) totals.travelMiles += travelMiles;
+      if (r?.travel?.outsideServiceArea) totals.outsideArea += 1;
+      bump(zips, zip,
+        () => ({ zip, jobs: 0, miles: Number.isFinite(travelMiles) ? travelMiles : 0, value: 0, outside: false }),
+        (v) => {
+          v.jobs += 1;
+          v.value += likely;
+          if (r?.travel?.outsideServiceArea) v.outside = true;
+          /* The centroid does not move, so one job's mileage is every job's. */
+          if (Number.isFinite(travelMiles)) v.miles = travelMiles;
+        });
+    }
+
     /* The money, grouped by what it was charged for. */
     for (const line of Array.isArray(r.lines) ? r.lines : []) {
       const label = String(line?.label || "").trim();
@@ -2369,6 +2477,10 @@ trashEstimatorRouter.get("/pricer-activity", async (c: any) => {
         who: anonymous ? (String(r?.anonContact?.name || "").trim() || "a visitor") : email,
         contact: anonymous ? (r?.anonContact?.phone || r?.anonContact?.email || null) : null,
         status: String(r.status || ""),
+        zip: zip || null,
+        travelMiles: Number.isFinite(travelMiles) ? travelMiles : null,
+        travelCost,
+        outsideServiceArea: Boolean(r?.travel?.outsideServiceArea),
         cost: {
           low: Number(r?.cost?.low) || 0,
           likely,
@@ -2445,6 +2557,7 @@ trashEstimatorRouter.get("/pricer-activity", async (c: any) => {
       todayCount: anonDays.find((d) => d.day === today)?.count || 0,
       countedTotal: anonDays.reduce((n, d) => n + d.count, 0),
     },
+    zips: rank(zips, (v) => v.jobs, 20),
     materials: rank(materials, (v) => v.items),
     disposal: rank(disposal, (v) => v.value),
     surcharges: rank(surcharges, (v) => v.jobs),

@@ -100,6 +100,18 @@ import shippingLabelsRouter from "./shipping-labels.tsx";
 import townPermitsRouter from "./town-permits.tsx";
 import houseCaptureRouter from "./house-capture.tsx";
 import { trashEstimatorRouter } from "./trash-estimator.tsx";
+/*
+ * The service radius, shared rather than private.
+ *
+ * Both of these were local helpers here until the junk pricer needed the same
+ * two facts to charge for a drive. One definition — see `serviceArea.ts` on
+ * why a radius that reads 50 on one screen and 25 on another is worse than
+ * either number.
+ */
+import {
+  SERVICE_AREA_RADIUS_FALLBACK_MILES as SHARED_RADIUS_FALLBACK,
+  configuredRadiusMiles as sharedConfiguredRadiusMiles,
+} from "./serviceArea.ts";
 import { crewFromJob, readTipAmount, tipRecord } from "./tips.ts";
 import { normalisePhone } from "./staffSms.ts";
 import { signMediaValues } from "./mediaSigning.ts";
@@ -3081,7 +3093,7 @@ app.get('/make-server-3eae23a6/public/branding', async (c) => {
  * Service Area Settings screen, it saves a radius, and a number in the source
  * would have silently outranked whatever he typed there.
  */
-const SERVICE_AREA_RADIUS_FALLBACK_MILES = 50;
+const SERVICE_AREA_RADIUS_FALLBACK_MILES = SHARED_RADIUS_FALLBACK;
 
 /**
  * The radius the owner actually set, from the screen that sets it.
@@ -3105,26 +3117,12 @@ const SERVICE_AREA_RADIUS_FALLBACK_MILES = 50;
  * what an operator would expect: the last thing you saved is the thing that
  * applies.
  */
-async function configuredRadiusMiles(): Promise<number> {
-  try {
-    const { data } = await supabase
-      .from('kv_store_57095a78')
-      .select('value')
-      .like('key', 'service_area_settings%');
-
-    let best: { radius: number; at: string } | null = null;
-    for (const row of data || []) {
-      const v = (row as any)?.value || {};
-      const radius = Number(v.service_area_radius);
-      if (!Number.isFinite(radius) || radius <= 0) continue;
-      const at = String(v.updated_at || '');
-      if (!best || at > best.at) best = { radius, at };
-    }
-    return best ? best.radius : SERVICE_AREA_RADIUS_FALLBACK_MILES;
-  } catch {
-    return SERVICE_AREA_RADIUS_FALLBACK_MILES;
-  }
-}
+/*
+ * Moved to `serviceArea.ts`, which the junk pricer reads too. The rule and the
+ * reasoning are unchanged and now live next to the implementation; this stays
+ * as the name the route below calls.
+ */
+const configuredRadiusMiles = sharedConfiguredRadiusMiles;
 
 app.get('/make-server-3eae23a6/public/service-area', async (c) => {
   try {
