@@ -219,3 +219,64 @@ test('the comparison does not leak where two strings differ', () => {
   assert.equal(timingSafeEqual('abc', 'abcd'), false);
   assert.equal(timingSafeEqual('', ''), true);
 });
+
+/* ── the invite path's row is one the webhook can actually find ──────────── */
+
+/**
+ * The contract between `recordProviderSend` (staff-notifications.tsx) and
+ * `recordMatches` above, pinned because it is the bug that cost somebody a
+ * week: the owner-invite route read Resend's response ONLY on failure, so the
+ * success body — the one carrying the message id — was thrown away. Three
+ * invitations were recorded as "sent" with nothing able to say whether any
+ * arrived.
+ *
+ * `recordProviderSend` writes `providerResponse` as the raw body truncated to
+ * 500 characters. These assert that a row of that shape is matched, and that
+ * the truncation is not what breaks it.
+ */
+test('an invite recorded from the Resend success body is matched by its event', () => {
+  // What Resend actually answers a send with.
+  const body = '{"id":"4ef9a417-02e9-4d39-ad75-9b43d6e8a6f9"}';
+  const row = {
+    id: '1796000000000_ab12cd',
+    event: 'portal_invite',
+    subject: "You're invited to your portal",
+    recipients: ['jneilparsons@gmail.com'],
+    status: 'sent',
+    providerResponse: body.slice(0, 500),
+    sentAt: '2026-12-02T03:43:35.405Z',
+  };
+  assert.equal(recordMatches(row, '4ef9a417-02e9-4d39-ad75-9b43d6e8a6f9'), true);
+  assert.equal(recordMatches(row, 'a-different-send'), false);
+});
+
+test('a bounced invite moves the row to bounced, so the log stops saying sent', () => {
+  const row = {
+    id: '1796000000000_ab12cd',
+    event: 'portal_invite',
+    status: 'sent',
+    providerResponse: '{"id":"4ef9a417-02e9-4d39-ad75-9b43d6e8a6f9"}',
+  };
+  const updated = applyResendEvent(row, {
+    type: 'email.bounced',
+    data: { email_id: '4ef9a417-02e9-4d39-ad75-9b43d6e8a6f9' },
+  } as any);
+  assert.ok(updated, 'a bounce must be recorded');
+  assert.equal(updated.status, 'bounced');
+});
+
+/*
+ * A refused send has no message id to match on, and must not pretend to have
+ * one — a row whose providerResponse is absent should match nothing rather
+ * than matching everything.
+ */
+test('an invite that never sent matches no delivery event', () => {
+  const row = {
+    id: '1796000000001_zz99',
+    event: 'portal_invite',
+    status: 'failed',
+    error: 'Resend send failed (403): domain is not verified',
+  };
+  assert.equal(recordMatches(row, '4ef9a417-02e9-4d39-ad75-9b43d6e8a6f9'), false);
+  assert.equal(recordMatches(row, ''), false);
+});

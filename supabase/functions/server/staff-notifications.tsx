@@ -464,6 +464,62 @@ export function notifyStaffInBackground(event: StaffNotificationEvent, payload: 
     console.log(`[StaffNotify:${event}] Background send failed: ${err?.message || err}`));
 }
 
+/**
+ * Record a send that was made somewhere else, so the delivery webhook can find it.
+ *
+ * WHY THIS IS EXPORTED RATHER THAN COPIED
+ *
+ * The owner-invite route calls Resend with its own `fetch` and, until this
+ * existed, recorded nothing a webhook could match. Joshua Parson was invited
+ * three times over three days and no row anywhere could say whether one of
+ * those emails had arrived — see `tasks/found-not-fixed.md`.
+ *
+ * The matching is done BY MESSAGE ID, out of `providerResponse`
+ * (`recordMatches` in `resendDelivery.ts` parses it, or falls back to a
+ * substring test). So the one thing a caller must not do is throw the Resend
+ * response away, which is exactly what the invite path was doing: it read the
+ * body on failure and ignored it on success.
+ *
+ * The prefix and the row shape stay in this file because the webhook scans
+ * this prefix. A second caller inventing its own shape is how the scan starts
+ * missing rows that look fine in the store.
+ *
+ * `event` is free text here rather than a `StaffNotificationEvent`: this log
+ * is a DELIVERY record, and the sends it now carries are not all staff
+ * alerts. Nothing reads the field for routing — only the webhook reads these
+ * rows at all, and it matches on the id.
+ */
+export async function recordProviderSend(input: {
+  event: string;
+  subject: string;
+  recipients: string[];
+  /** Resend's raw response body. The message id lives in here. */
+  providerResponse?: string;
+  /** Present instead when the send did not happen. */
+  error?: string;
+}): Promise<void> {
+  const logId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    await kv.set(`${LOG_PREFIX}${logId}`, {
+      id: logId,
+      event: input.event,
+      subject: input.subject,
+      recipients: input.recipients,
+      status: input.error ? 'failed' : 'sent',
+      ...(input.error ? { error: input.error } : {}),
+      ...(input.providerResponse ? { providerResponse: input.providerResponse.slice(0, 500) } : {}),
+      sentAt: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    /*
+     * Never the reason a send fails. The email has already gone by the time
+     * this runs; losing the record of it is worse than nothing but far better
+     * than turning a delivered invitation into a 500 for the admin who sent it.
+     */
+    console.log(`[StaffNotify] could not record a ${input.event} send: ${err?.message || err}`);
+  }
+}
+
 export async function loadStaffNotificationLog(limit = 50): Promise<any[]> {
   const rows = (await kv.getByPrefix(LOG_PREFIX)) || [];
   return rows
