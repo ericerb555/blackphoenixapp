@@ -1764,6 +1764,20 @@ live database. It writes no customer data and changes no effective privilege
 on production, but it is not the kind of thing to apply unasked — and the way
 to prove the claim first is a branch, which is where it was measured.
 
+**And a second limitation, found 2026-12-02 trying to use a branch again.**
+Even with the grants fixed, a preview branch cannot AUTHENTICATE anybody
+through this server, so every admin route is unreachable. A freshly minted
+access token for a branch user with `app_metadata.role = owner` was refused:
+
+    [authgate] BLOCK POST /make-server-3eae23a6/owner-provisioning/invites tier=user signedIn=false
+
+The token was valid — it was issued by that branch seconds earlier, and the
+legacy service-role key created the user fine. What the server resolves it
+with is the INJECTED `sb_secret_...` key, and `intakeActor` came back empty.
+So a branch can exercise public routes and the store, and stops at anything
+behind the auth gate. Worth establishing properly rather than assumed: the
+last guess about this key format was wrong.
+
 ## `ad-studio` hangs the smoke run, intermittently
 
 Noticed 2026-12-02 while running `npm run precommit` three times over the same

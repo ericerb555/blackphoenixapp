@@ -518,7 +518,7 @@ import stripeConnectRouter from "./stripe-connect.tsx";
 import {
   STAFF_NOTIFICATION_EVENTS, STAFF_NOTIFICATION_EVENT_LABELS, STAFF_NOTIFICATION_EVENT_DESCRIPTIONS,
   loadStaffRecipients, saveStaffRecipients, ownerEmailsFromEnv, isValidEmail,
-  notifyStaff, notifyStaffInBackground, loadStaffNotificationLog,
+  notifyStaff, notifyStaffInBackground, loadStaffNotificationLog, recordProviderSend,
   type StaffRecipient, type StaffNotificationEvent,
 } from "./staff-notifications.tsx";
 import { verifyResendSignature, applyResendEvent, emailIdOf, recordMatches } from "./resendDelivery.ts";
@@ -14007,8 +14007,31 @@ app.post('/make-server-3eae23a6/owner-provisioning/invites', async (c) => {
             headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ from: `${COMPANY_NAME} <${FROM_EMAIL}>`, reply_to: REPLY_TO_EMAIL, to: [email], subject, html, text }),
           });
-          if (!res.ok) { const errBody = await res.text().catch(() => ''); throw new Error(`Resend send failed (${res.status}): ${errBody}`); }
+          /*
+           * READ THE BODY ON BOTH PATHS, NOT ONLY ON FAILURE.
+           *
+           * Resend's message id is in the success body, and the delivery
+           * webhook matches events to sends BY that id. Reading it only when
+           * the send failed — which is what this did — meant an invite could
+           * never be matched to a `delivered` or a `bounced`, so three
+           * invitations to Joshua Parson produced `inviteStatus: "sent"` and
+           * no way on earth to tell whether any of them arrived.
+           */
+          const providerBody = await res.text().catch(() => '');
+          if (!res.ok) throw new Error(`Resend send failed (${res.status}): ${providerBody}`);
           invitationSent = true; emailProvider = 'resend';
+          /*
+           * Into the one log the webhook scans. Awaited rather than fired off:
+           * it is a single write, and a row that lands after the delivery
+           * event it was meant to be matched against is a row the webhook has
+           * already walked past.
+           */
+          await recordProviderSend({
+            event: 'portal_invite',
+            subject,
+            recipients: [email],
+            providerResponse: providerBody,
+          });
         } else {
           throw new Error('RESEND_API_KEY not configured — using Supabase invite.');
         }
@@ -14020,6 +14043,18 @@ app.post('/make-server-3eae23a6/owner-provisioning/invites', async (c) => {
         emailFallbackReason = `from="${FROM_EMAIL}" — ${brandedError?.message || brandedError}`;
         inviteNotice = `Invite email could NOT be sent from ${FROM_EMAIL}. Resend error: ${brandedError?.message || brandedError}`;
         invitationSent = false; emailProvider = '';
+        /*
+         * A refusal is recorded too, and for the better reason. `inviteNotice`
+         * is returned to whoever is looking at the screen right now and then
+         * gone; this is the row somebody reads next week when an employee says
+         * they never got anything.
+         */
+        await recordProviderSend({
+          event: 'portal_invite',
+          subject: `Portal invitation to ${email}`,
+          recipients: [email],
+          error: String(brandedError?.message || brandedError),
+        });
         console.log(`❌ [PortalInvite] Branded Resend send failed (NO numbered fallback): ${emailFallbackReason}`);
       }
     }
