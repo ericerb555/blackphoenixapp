@@ -174,7 +174,7 @@ price, the portal's paid card stays switched off — which is the honest state,
 not a regression. `tests/oneOffIsNotASubscription.test.ts` holds all of the
 above.
 
-### D2 — two stores disagree about who is subscribed
+### D2 — two stores disagree about who is subscribed — **FIXED 2026-12-01**
 
 **Severity: every screen can be right and still disagree.**
 
@@ -194,6 +194,38 @@ truth; `subscription:` becomes either a view over it or a store for genuine
 one-off sales under a different name. Either way `GET /subscriptions` has to read
 whichever one is truth, and the hours fields need to live wherever renewal can
 reach them.
+
+**Fixed 2026-12-01.** `GET /subscriptions` is now a view over BOTH stores, and
+every row says which it came from: `stripe` (billed, and the record access is
+decided from), `trial` (granted by hand, no card, it simply ends), `granted`
+(access somebody gave) or `one-off` (a single payment covering one period —
+what D1 stopped calling a subscription).
+
+The legacy records were projected rather than migrated, deliberately. Moving
+them into `feature_grant:` would make them look like subscriptions, which is
+the mistake D1 just undid; deleting them would lose sales. So they stay where
+they are and the view says what each one is. `subscriptionsView.ts` is pure;
+the KV reads stay in the route.
+
+**What this changed on the screen, which is where the fault was visible:**
+
+- Eric's subscription — the only real one on the platform — appears on the
+  subscriptions list for the first time, with the tier name and price read from
+  `plan_tier:`.
+- The ten hand-placed trials appear too, labelled as trials. A trial read as a
+  subscriber is how a customer base gets over-reported.
+- The two demo rows are labelled "Demo record, not a sale".
+- **Only billed rows count as revenue.** The hub summed every row, which counted
+  trials, grants and a single payment recorded months ago. It now sums live
+  Stripe rows only.
+- **An unknown price is no longer reported as free.** `normalizeSubscription`
+  coerced a missing amount to 0; a Stripe row whose tier cannot be found now
+  carries `null`, the row prints "price not recorded", and
+  `monthlyRecurring` refuses to state a total at all when one live price is
+  missing — a total that is quietly short is worse than no total.
+
+`tests/subscriptionsView.test.ts` holds it, with the live record shapes as
+fixtures.
 
 ### D3 — nothing can be cancelled, by anyone, from anywhere — **FIXED 2026-11-30**
 
@@ -424,7 +456,8 @@ employees were.
    subscription, the fabricated $49 sale is refused, and the customer portal now
    buys through `/plan-checkout` when there is something to buy. It shows "not
    on sale yet" until step 4 gives it a tier.
-6. **D2**, one record of truth, once D1 has stopped writing to two of them.
+6. ~~**D2**, one record of truth, once D1 has stopped writing to two of them.~~
+   **Done 2026-12-01**, directly after D1 for exactly that reason.
 7. **D5**, the cron, last — it only pays off when there are plans with hours to
    roll over, and there are none today.
 

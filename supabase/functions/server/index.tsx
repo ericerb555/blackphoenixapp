@@ -444,6 +444,7 @@ import { workRequestActor, ownsWorkRequest, readWorkRequests, persistWorkRequest
    enforces it, and the crew booking below uses the same copy — a fourth
    reading of "can this person work on Thursday" would be the one that drifts. */
 import { availabilityOn } from "./availability.ts";
+import { subscriptionRows, subscriptionTotals } from "./subscriptionsView.ts";
 import {
   DEFAULT_SUBSCRIPTION_SETTINGS,
   SUBSCRIPTION_SETTINGS_KEY,
@@ -20907,7 +20908,65 @@ app.post('/make-server-3eae23a6/subscriptions/checkout', async (c) => {
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to start subscription checkout.' }, 500); }
 });
 
-app.get('/make-server-3eae23a6/subscriptions', async (c) => { try { const { user, admin } = await financialActor(c); if (!user?.email) return c.json({ error: 'Sign in required.' }, 401); const records = (await kv.getByPrefix('subscription:')) || []; return c.json({ success: true, subscriptions: admin ? records : records.filter((r: any) => ownsSubscription(r, user.email)) }); } catch (error: any) { return c.json({ error: error.message }, 500); } });
+/**
+ * GET /subscriptions — everybody, from both stores, each row saying which.
+ *
+ * D2 of tasks/subscriptions-audit-2026-11-30.md. This read `subscription:` and
+ * nothing else, while entitlements, limits, the portal freeze and
+ * `holdsOnCallFeature` all read `feature_grant:`. So it showed two closed demo
+ * rows with no Stripe behind them, and the one real subscriber on the platform
+ * did not appear on it at all.
+ *
+ * `feature_grant:` is the truth — Stripe drives it and it decides access — so
+ * the legacy records become a KIND of row rather than a rival answer. Every row
+ * carries a `source`: a Stripe subscription, a trial granted by hand, access
+ * granted by hand, or a single payment that covers one period and stops. See
+ * subscriptionsView.ts for why they are projected rather than migrated.
+ *
+ * The totals come from the same place, because "how many subscribers do we
+ * have" was answerable three different ways before this.
+ */
+app.get('/make-server-3eae23a6/subscriptions', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ error: 'Sign in required.' }, 401);
+    const mine = String(user.email).toLowerCase();
+
+    const [grants, legacy] = await Promise.all([
+      kv.getByPrefix('feature_grant:').catch(() => []),
+      kv.getByPrefix('subscription:').catch(() => []),
+    ]);
+
+    /*
+     * The tier behind a Stripe grant, for its price and its name. Read once per
+     * distinct tier rather than once per row, and a tier that cannot be found
+     * leaves the amount null rather than zero — an unknown price is not a free
+     * subscription.
+     */
+    const tiers = new Map<string, any>();
+    for (const g of (grants as any[]) || []) {
+      const key = `plan_tier:${String(g?.portalType || '')}:${String(g?.tierId || '')}`;
+      if (!g?.tierId || tiers.has(key)) continue;
+      tiers.set(key, await kv.get(key).catch(() => null));
+    }
+
+    const rows = subscriptionRows(
+      ((grants as any[]) || []).filter((g) => admin || String(g?.email || '').toLowerCase() === mine),
+      ((legacy as any[]) || []).filter((r) => admin || ownsSubscription(r, user.email)),
+      (g: any) => tiers.get(`plan_tier:${String(g?.portalType || '')}:${String(g?.tierId || '')}`) || null,
+    );
+
+    return c.json({
+      success: true,
+      subscriptions: rows,
+      totals: subscriptionTotals(rows),
+      /* Said plainly, so a short list is not read as a short customer base. */
+      scope: admin ? 'all' : 'mine',
+    });
+  } catch (error: any) {
+    return c.json({ error: error.message }, 500);
+  }
+});
 app.post('/make-server-3eae23a6/subscriptions/:id/checkout', async (c) => {
   try {
     const { user, admin } = await financialActor(c); if (!user?.email) return c.json({ success: false, error: 'Sign in before starting checkout.' }, 401);
