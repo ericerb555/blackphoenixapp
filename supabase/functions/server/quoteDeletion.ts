@@ -145,3 +145,43 @@ export function deletionTombstone(
     deletedAt: opts.now || new Date().toISOString(),
   };
 }
+
+/**
+ * A DELETED QUOTE LEAVES THE OPPORTUNITY STANDING.
+ *
+ * Eric, 2026-12-02, on four pipeline rows left behind by four deleted quotes:
+ * *"denise can be closed out and the other three are open"*.
+ *
+ * That sentence is the rule. Deleting a quote is not deciding the job is
+ * dead — it is deciding THIS PRICE is. The row stays, at `quote-draft`, which
+ * is the earliest stage the pipeline has and reads as "an opportunity with no
+ * quote on it yet".
+ *
+ * NOT KEYED ON THE WORK REQUEST. The obvious test — "is this row an orphan?" —
+ * would have deleted all three of the ones Eric called open: they carry no
+ * `wr:` record at all and never did. A pipeline item can be the whole
+ * opportunity.
+ *
+ * AND THE COPY GOES WITH IT. `pipeline_<id>.quote` is a full copy, and it is
+ * the one the editor reads. Leaving it would mean a quote that is deleted
+ * everywhere except the screen the office works from — the same two-copies
+ * problem that had Michael's job looking unapproved for two days.
+ */
+export function pipelineRowsWithoutQuote(
+  rows: Array<{ key: string; row: any }>,
+  quoteId: string,
+  now: string,
+): Array<{ key: string; row: any }> {
+  const id = String(quoteId || '');
+  if (!id) return [];
+  const out: Array<{ key: string; row: any }> = [];
+  for (const { key, row } of rows) {
+    if (!row || String(row?.quote?.id || '') !== id) continue;
+    const { quote: _gone, ...rest } = row;
+    out.push({
+      key,
+      row: { ...rest, stage: 'quote-draft', quoteDeletedAt: now, updatedAt: now },
+    });
+  }
+  return out;
+}
