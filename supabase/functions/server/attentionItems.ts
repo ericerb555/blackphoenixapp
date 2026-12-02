@@ -70,6 +70,8 @@ const money = (v: unknown): number => {
 const fmt = (n: number) =>
   `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+const str = (v: unknown): string => String(v ?? '').trim();
+
 /** Money that has actually arrived. Anything else is an intention. */
 const ARRIVED = ['paid', 'completed', 'succeeded'];
 
@@ -83,6 +85,22 @@ export interface AttentionInput {
   workRequests?: any[];
   /** From `/email-center/domain-status`. Absent means we could not ask. */
   mail?: { canSend?: boolean; domain?: string; summary?: string; action?: string } | null;
+  /** The `portal_access:` records — who has a login and to which portal. */
+  portalAccess?: any[];
+  /**
+   * The employee roster, FLATTENED by the caller.
+   *
+   * `hr_employees_<id>` stores an array per key, so a prefix read gives
+   * arrays of arrays. Flattening is the route's job; a rule that had to know
+   * the storage shape would be a rule that breaks when the storage changes.
+   *
+   * UNDEFINED MEANS WE COULD NOT READ IT, and that is not the same as an
+   * empty roster. An empty roster means nobody has been added; a failed read
+   * means we do not know, and treating the two alike would turn one timed-out
+   * query into "everybody you employ is missing from the team". Same
+   * convention as `mail` above: absent, so nothing is claimed.
+   */
+  employees?: any[];
   /** For the age calculations. Passed in so this stays pure and testable. */
   now?: Date;
 }
@@ -231,6 +249,88 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
       detail: 'Nobody has been asked to pay these yet.',
       route: 'invoices',
       amount: total,
+    });
+  }
+
+  /* ── somebody accepted an invite and is on no roster ───────────────────── */
+  /**
+   * Eric, 2026-12-01: "codey was sent a invite to employee and he signed in so
+   * why did i get notified and his name on my employee list."
+   *
+   * Because accepting an employee invite grants a login, a feature grant and a
+   * CRM contact, and puts nobody on the employee roster. Measured the same
+   * day: `portal_access:codey.parsons@yahoo.com:employee` active since
+   * 19:56Z, `hr_employees_…` containing one person who is not him. He could
+   * sign in and could not be scheduled, assigned, clocked in or paid.
+   *
+   * THREE CONDITIONS, AND EACH ONE IS KEEPING SOMEBODY OFF THIS LIST.
+   *
+   *   an owner invite      `OWNER-INVITE-…`. Eric's own eleven accounts are
+   *                        `OWNER-SELF-…`, so this is what stops the panel
+   *                        telling him to add himself to his own roster — a
+   *                        false alarm on the first day would have been the
+   *                        end of anybody trusting it.
+   *   actually accepted    status `active`. Dylan Erb and Joshua Parson were
+   *                        invited to the same portal and are still
+   *                        `onboarding`/`profile_required` — they have not
+   *                        turned up yet, and chasing them is a different
+   *                        thing from finishing somebody who has.
+   *   employee portal      a customer or vendor has no roster to be missing
+   *                        from. Sherry Ducharme accepted a customer invite
+   *                        and needs nothing doing.
+   *
+   * On production as this was written the rule matches exactly one person,
+   * which is the right shape for a new light: it says something true today.
+   */
+  /*
+   * No roster read, no claim. See the note on `employees` — a read that
+   * failed must not be reported as an empty team.
+   */
+  const roster = Array.isArray(input.employees) ? input.employees.filter(Boolean) : null;
+  const onRoster = (access: any): boolean => {
+    const email = str(access?.email).toLowerCase();
+    const name = str(access?.applicantName).toLowerCase();
+    /* The local part, because a roster row written by hand may carry a
+       username where an email belongs — Eric's own row is `ericerb555` with
+       an empty email field, and matching it is what keeps him off the list
+       even if his access record ever changes shape. */
+    const handle = email.split('@')[0] || '';
+    return (roster || []).some((e: any) => {
+      const theirEmail = str(e?.email).toLowerCase();
+      if (theirEmail && email && theirEmail === email) return true;
+      const full = `${str(e?.firstName)} ${str(e?.lastName)}`.trim().toLowerCase();
+      if (full && name && full === name) return true;
+      const first = str(e?.firstName).toLowerCase();
+      return Boolean(first) && Boolean(handle) && first === handle;
+    });
+  };
+
+  const unrostered = (roster === null ? [] : (input.portalAccess || [])).filter((a: any) => {
+    if (!a) return false;
+    if (str(a.portalType).toLowerCase() !== 'employee') return false;
+    if (str(a.status).toLowerCase() !== 'active') return false;
+    if (!/^OWNER-INVITE-/i.test(str(a.applicationId))) return false;
+    return !onRoster(a);
+  });
+  if (unrostered.length) {
+    const names = unrostered
+      .map((a: any) => str(a.applicantName) || str(a.email))
+      .filter(Boolean);
+    items.push({
+      kind: 'staff-accepted-not-on-roster',
+      /*
+       * `soon`, not `urgent`, and the distinction is the one that keeps the
+       * light meaningful: nobody is losing money this minute. But it does not
+       * resolve itself, which is why it is here at all rather than in a list
+       * of things that happened.
+       */
+      severity: 'soon',
+      count: unrostered.length,
+      title: unrostered.length === 1
+        ? `${names[0] || 'Someone'} accepted their invite and is not on the team`
+        : `${unrostered.length} people accepted an invite and are not on the team`,
+      detail: 'They can sign in, but cannot be scheduled, assigned to a job, clocked in or paid.',
+      route: 'team',
     });
   }
 

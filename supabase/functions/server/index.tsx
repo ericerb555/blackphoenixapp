@@ -108,6 +108,7 @@ import { quoteDepositPrice } from "./quoteDepositPrice.ts";
 import { buildQuoteLinkEmail, buildQuoteLinkSms, buildPaymentRequestEmail, buildPaymentRequestSms } from "./quoteLinkEmail.ts";
 import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentReceiptEmail.ts";
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
+import { activationNotice } from "./inviteAccepted.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
 import {
@@ -14458,21 +14459,43 @@ app.post('/make-server-3eae23a6/intake/set-password', async (c) => {
     step = 'burn-token';
     await kv.set(`invite_token:${token}`, { ...record, used: true, usedAt: new Date().toISOString() });
 
-    // An invited applicant just activated their portal login — same thing the
-    // team wants to hear about as a self-serve sign-up.
-    notifyStaffInBackground('signup', {
-      subject: `Portal activated: ${email}`,
-      heading: '\ud83d\udc64 Portal account activated',
-      rows: [
-        ['Email', email],
-        ['Portal', record.portalType || '\u2014'],
-        ['Application ID', record.applicationId || '\u2014'],
-        ['Activated', new Date().toLocaleString('en-US')],
-      ],
-      ctaLabel: 'View in User Management',
-      ctaPath: '/user-management',
-      dedupeKey: `signup_activation:${email}`,
-    });
+    /**
+     * AN INVITE COMING BACK ACCEPTED IS NOT A STRANGER SIGNING UP.
+     *
+     * This said "Portal activated", under a comment claiming it was "the same
+     * thing the team wants to hear about as a self-serve sign-up". It is not.
+     * Eric, 2026-12-01, having sent Codey Parsons an employee invite and
+     * watched him accept it: "it should say accepted and it should pop up on
+     * the unified dash."
+     *
+     * The wording lives in `inviteAccepted.ts`, which keeps the self-serve
+     * sentence byte for byte and rewords only the one an owner started. The
+     * EVENT NAME STAYS `signup` on purpose — see the note there: it is the
+     * closed set staff subscribe to individually, and a new member of it is a
+     * member nobody has opted into, so the first "invite accepted" would have
+     * gone to an empty recipient list and looked exactly like the silence
+     * being fixed.
+     *
+     * The invite record knows the portal and the application id but not who
+     * sent it or what they are called, so those come from the provisioning
+     * record — guarded, because a missing name is worth losing and a
+     * notification is not worth failing a password set over.
+     */
+    let invitedBy = '';
+    let invitedName = '';
+    try {
+      const provision = await kv.get(`owner_provision:${record.applicationId}`) as any;
+      invitedBy = String(provision?.provisionedBy || provision?.invitedBy || '').trim();
+      invitedName = String(provision?.name || '').trim();
+    } catch (_) { /* better sent without them than not sent */ }
+
+    notifyStaffInBackground('signup', activationNotice({
+      email,
+      portalType: record.portalType,
+      applicationId: record.applicationId,
+      invitedBy,
+      name: invitedName,
+    }));
 
     return c.json({ success: true, email });
   } catch (error: any) {
@@ -17005,14 +17028,33 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       try { return await load(); } catch { return fallback; }
     };
 
-    const [payments, quotes, invoices, workRequests, mailCache] = await Promise.all([
+    const [payments, quotes, invoices, workRequests, mailCache, access, rosters] = await Promise.all([
       safe(() => kv.getByPrefix('payment:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('quote:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('invoice:') as Promise<any[]>, []),
       /* It builds its own client — see workRequests.ts. */
       safe(() => readWorkRequests() as Promise<any[]>, []),
       safe(() => kv.get(DOMAIN_STATUS_KEY) as Promise<any>, null),
+      safe(() => kv.getByPrefix('portal_access:') as Promise<any[]>, []),
+      /*
+       * NULL ON FAILURE, not []. The rule reads an empty roster as "nobody
+       * has been added" and says so; it reads absent as "we could not ask"
+       * and says nothing. One timed-out query must not report that everybody
+       * on the payroll is missing from the team.
+       */
+      safe(() => kv.getByPrefix('hr_employees_') as Promise<any[] | null>, null),
     ]);
+
+    /**
+     * The roster, flattened here rather than in the rule.
+     *
+     * `hr_employees_<id>` stores an ARRAY under each key, so a prefix read
+     * gives arrays of arrays. The shape is this layer's problem; a rule that
+     * knew about it would break the day the storage changed.
+     */
+    const employees = rosters === null
+      ? undefined
+      : (rosters as any[]).flatMap((r: any) => (Array.isArray(r) ? r : [r])).filter(Boolean);
 
     const items = attentionItems({
       payments: payments || [],
@@ -17020,6 +17062,8 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       invoices: invoices || [],
       workRequests: workRequests || [],
       mail: (mailCache as any)?.verdict ?? null,
+      portalAccess: access || [],
+      employees,
       now: new Date(),
     });
 

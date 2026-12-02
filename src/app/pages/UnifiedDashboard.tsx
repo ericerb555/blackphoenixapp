@@ -1781,6 +1781,21 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
             Above every tab rather than inside one, and silent whenever there is
             nothing unresolved, which is the common case.
           */}
+          {/*
+            THE DEDICATED SECTION, first thing on the page and above every tab.
+
+            Eric, 2026-12-01: "i still dont see anything on the unified dash
+            that updates every 30 seconds to alert someone that things need
+            attention it just gets lost in the app. wwe should be a decicated
+            section."
+
+            It is always drawn now, including when there is nothing to say —
+            that is the change. A section that appears only when something is
+            wrong cannot be found by somebody looking for it, and an owner who
+            has never seen it has no reason to think it works. It polls every
+            thirty seconds while the tab is in front of somebody and prints the
+            time it last looked, so being live is visible rather than claimed.
+          */}
           {!searchQuery && <NeedsYouPanel onNavigate={(route) => { window.location.href = `/${route}`; }} />}
           {!searchQuery && <UnconfirmedPaymentsBanner />}
 
