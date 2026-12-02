@@ -1678,3 +1678,41 @@ somebody controls the phone number on a business listing, already routed as
 **Why it is not fixed here:** Eric parked the SMS work, and a log is a new
 write on every send path. It should go in when somebody is actually watching
 texts — which is the day the registration is approved.
+
+## A Supabase preview branch cannot test any route that touches the database
+
+Found 2026-12-02, while doing what §12 of CLAUDE.md now asks for: testing a
+backend change somewhere other than production first.
+
+**What happens:** create a branch, deploy `make-server-3eae23a6` to it, call
+any route that reads the store, and every table read comes back
+`permission denied for table kv_store_57095a78`. The function is healthy,
+`/health` answers with the right commit, and the failure is silent on the
+routes themselves because `kv.get(...).catch(() => null)` turns it into "no
+such record" — a 404 that looks like missing data rather than a broken client.
+
+**Why:** the branch injects `SUPABASE_SERVICE_ROLE_KEY` in the modern format
+(`sb_secret_…`, 41 characters, not a JWT). The server pins
+`@supabase/supabase-js@2.39.7`, which does not resolve that format to
+`service_role` — so PostgREST runs the request as `anon`, and
+`20261110236000_revoke_anon_grants_on_service_only_tables.sql` has quite
+correctly taken anon's grants away. Production is unaffected: its
+`SUPABASE_SERVICE_ROLE_KEY` is the legacy JWT, which that version handles.
+
+**Why it cannot be worked around at the edges:** `supabase secrets set`
+refuses any name beginning with `SUPABASE_`, so the injected key cannot be
+replaced with the branch's own legacy JWT (which the API does still issue, and
+`supabase projects api-keys --project-ref <branch>` will print). The only way
+through on the day was `grant … to public` on the two tables **on the branch**,
+which is fine for a disposable branch holding nothing but seeded rows and is
+not something to carry anywhere near production.
+
+**What it needs:** upgrade `@supabase/supabase-js` on the server to a version
+that accepts `sb_secret_…` keys, then re-run the same probe. Worth doing
+before the next backend change needs a tested path, because right now that
+path works for pure functions and tests and stops at anything with a store
+behind it.
+
+**Not a live-data task.** The fix is a dependency bump plus a redeploy; it
+writes nothing to any customer record. The verification is a throwaway branch
+and seeded rows, as above.
