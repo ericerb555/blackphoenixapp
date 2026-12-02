@@ -48,6 +48,7 @@ import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { identityTag, serverVerdict } from './smokeServerIdentity.mjs';
+import { anonKeyFrom, authLine, checkAuth, projectRefFrom } from './platformHealth.mjs';
 
 /**
  * Both ports are overridable, because this harness is a SHARED resource.
@@ -780,6 +781,22 @@ if (hung.length) {
 }
 
 console.log(`${ok.length} rendered, ${hung.length} did not report, ${threw.length} threw`);
+
+/*
+ * And whether the platform the app signs in against is up.
+ *
+ * Printed AFTER the result line, which `precommit.mjs` parses, and never
+ * allowed to change the exit code — see scripts/platformHealth.mjs for why
+ * an outage must not block a commit. The point is only that a day when
+ * nobody can sign in says so here instead of looking like a regression.
+ */
+try {
+  const info = readFileSync(join(process.cwd(), 'src/app/utils/supabase/info.tsx'), 'utf8');
+  const health = await checkAuth({ ref: projectRefFrom(info), key: anonKeyFrom(info) });
+  console.log(authLine(health.verdict, health));
+} catch {
+  /* A missing info file is not worth a word; the sweep is the subject here. */
+}
 
 /*
  * The phone-width report.

@@ -1015,6 +1015,66 @@ async function handlePortalPlanEvent(event: any): Promise<Record<string, unknown
 }
 
 
+/**
+ * A MAINTENANCE PLAN'S ARREARS HAVE TO REACH THE ACCOUNT.
+ *
+ * D6 of tasks/subscriptions-audit-2026-11-30.md was written as "an orphan
+ * webhook route, delete it". Reading the two side by side before deleting
+ * anything turned it into something worse than a trap: the dead route
+ * `POST /maintenance-plans/webhook` carried TWO BEHAVIOURS THIS LIVE HANDLER
+ * DOES NOT HAVE.
+ *
+ * The portal freeze (`accountStanding.ts`) measures its fifteen-day grace from
+ * `feature_grant:{email}.pastDueSince`, read by exact key on every request —
+ * it cannot scan every plan looking for one belonging to the caller, so the
+ * plan has to tell the grant. `handlePortalPlanEvent` does this for portal
+ * tier subscriptions, but it only claims events carrying `bp_tier_id`, and a
+ * maintenance subscription carries `plan_id`. So maintenance events land here,
+ * and here never touched the grant.
+ *
+ * What that meant in production: a maintenance customer whose card failed had
+ * their plan marked `past_due` and their portal never frozen, and a customer
+ * who paid their way out of arrears was never let back out of the freeze.
+ *
+ * ONLY AN EXISTING GRANT IS UPDATED. A maintenance customer may hold no portal
+ * entitlement at all, and inventing a grant record for them — even one
+ * carrying nothing but a debt — would put a row in the ledger that every
+ * limit and cohort query reads.
+ *
+ * STAMPED ONCE, CLEARED ON PAYMENT. Restamping on each retry would push the
+ * deadline back for ever and the freeze would never arrive; the same reasoning,
+ * and the same field, as the subscription branch above.
+ */
+async function mirrorPlanArrears(plan: any, state: "past_due" | "active", now: string): Promise<string> {
+  const owner = String(plan?.ownerEmail || plan?.owner_email || "").trim().toLowerCase();
+  if (!owner) return "";
+  const key = `feature_grant:${owner}`;
+  const grant = await kvGet(key);
+  if (!grant) return "";
+
+  if (state === "past_due") {
+    await kvSet(key, {
+      ...grant,
+      lastSubscriptionStatus: "past_due",
+      pastDueSince: grant.pastDueSince || now,
+      updatedAt: now,
+    });
+    return owner;
+  }
+
+  /* Paying clears the arrears, and with them the freeze. */
+  if (grant.pastDueSince || grant.lastSubscriptionStatus === "past_due") {
+    await kvSet(key, {
+      ...grant,
+      pastDueSince: undefined,
+      lastSubscriptionStatus: "active",
+      updatedAt: now,
+    });
+    return owner;
+  }
+  return "";
+}
+
 async function handlePlanEvent(event: any): Promise<Record<string, unknown>> {
   const object = event?.data?.object || {};
   const planId = String(object?.metadata?.plan_id || '');
@@ -1127,7 +1187,8 @@ async function handlePlanEvent(event: any): Promise<Record<string, unknown>> {
         updatedAt: now,
       };
       await kvSet(`plan:${planId}`, plan);
-      return { renewed: planId };
+      const letOut = await mirrorPlanArrears(plan, "active", now);
+      return { renewed: planId, arrearsCleared: letOut || undefined };
     }
     case 'invoice.payment_failed': {
       // Stripe retries a failed payment over several days. Cancelling on the
@@ -1135,7 +1196,9 @@ async function handlePlanEvent(event: any): Promise<Record<string, unknown>> {
       // flags the plan for a person to look at.
       plan.billing = { ...(plan.billing || {}), status: 'past_due', lastFailureAt: now, updatedAt: now };
       await kvSet(`plan:${planId}`, plan);
-      return { pastDue: planId };
+      /* The freeze clock starts on the account, not only on the plan. */
+      const owing = await mirrorPlanArrears(plan, "past_due", now);
+      return { pastDue: planId, accountFlagged: owing || undefined };
     }
     case 'customer.subscription.deleted': {
       plan.billing = { ...(plan.billing || {}), status: 'cancelled', cancelledAt: now, updatedAt: now };

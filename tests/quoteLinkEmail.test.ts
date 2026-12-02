@@ -325,7 +325,14 @@ test('AND THE BUTTONS INSIDE THE SCREEN, NOT JUST THE SEVEN AT THE TOP', () => {
   const screens = {
     'src/app/components/QuoteToContractEditor.tsx': 19,
     'src/app/components/QuoteProcessEnhancements.tsx': 6,
-    'src/app/pages/UnifiedProjectPipeline.tsx': 5,
+    /*
+     * 7, not the 5 the top row started with: the crew block added two more
+     * (the person toggle, which is one button rendered in two states, and the
+     * Book control). The count is deliberately exact — a button written the
+     * old way fails here rather than on Eric's screen — so it moves when the
+     * screen does, with a note saying why.
+     */
+    'src/app/pages/UnifiedProjectPipeline.tsx': 7,
   };
 
   /* ONE DEFINITION, and these are the figures Eric named: the StatCard tile. */

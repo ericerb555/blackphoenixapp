@@ -97,3 +97,27 @@ Nothing separate. Instagram publishes through a **Business** or **Creator**
 account linked to a Facebook **Page**, using the same app and the same
 connection — so Facebook has to work first. Its callback URL is the same
 string with `instagram` on the end, and it needs whitelisting too.
+
+## "App domains must match the domain of the ... Site URL"
+
+Eric, 2026-11-30, from Settings → Basic:
+
+> App domains must match the domain of the Facebook Web Games URL (https),
+> Mobile site URL, Unity binary URL, Site URL or Secure Page Tab URL. Please
+> correct at least one of these domains: theblackphoenixcompany.com
+
+This blocks nothing. **App domains** is on *Settings → Basic* and the connect
+flow never reads it — see the warning at the end of step 3. Meta only enforces
+that an app domain be the same as, or a parent of, some platform URL's domain,
+and no platform is configured, so any value fails.
+
+Either:
+
+- **Empty App domains and save.** OAuth is unaffected.
+- **Or give it a platform to match.** Same page, bottom → *+ Add Platform* →
+  *Website* → **Site URL** `https://www.theblackphoenixcompany.com/`. Then
+  `theblackphoenixcompany.com` validates, because `www.` is a subdomain of it.
+  One *Save Changes* takes both fields.
+
+Worth doing the second only if Facebook will need to link back to the site
+later (share dialogs, App Review screenshots).
