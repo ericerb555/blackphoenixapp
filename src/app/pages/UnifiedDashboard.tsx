@@ -710,6 +710,7 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
       modules: [
         { label: 'CRM Hub', path: '/unified-crm', icon: Users, color: 'blue', description: 'Search all contacts, manage groups, email & message', badge: 'NEW' },
         { label: 'Cohort Management', path: 'cohort-management', icon: Layers, color: 'purple', description: 'Advanced cohort & subscription management', badge: 'DIRECT' },
+        { label: 'Pricing & Packages', path: 'pricing-and-packages', icon: DollarSign, color: 'orange', description: 'Every price, and the packages they are built from' },
         { label: 'User Management', path: 'user-management', icon: Users, color: 'cyan', description: 'User accounts' },
         { label: 'Role Management', path: 'role-management', icon: Shield, color: 'red', description: 'Access control' },
         { label: 'Module Manager', path: '/module-manager', icon: Layers, color: 'purple', description: 'System modules' },
