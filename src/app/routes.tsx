@@ -210,6 +210,7 @@ const Services = lazy(() => import("./pages/Services"));
 const PortalDemoHub = lazy(() => import("./pages/PortalDemoHub"));
 const PortalGlobalSettings = lazy(() => import("./pages/PortalGlobalSettings"));
 const MasterScheduling = lazy(() => import("./pages/MasterScheduling"));
+const WorkBoard = lazy(() => import("./pages/WorkBoard"));
 const EnterpriseContentCenter = lazy(() => import("./pages/EnterpriseContentCenter"));
 const PortalCreation = lazy(() => import("./pages/PortalCreation"));
 const PortalManagement = lazy(() => import("./pages/PortalManagement"));
@@ -579,6 +580,10 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
   "code-tracker":            CodeTracker,
   "enterprise-coding-tracking": CodeTracker,
   "master-scheduling":       MasterScheduling,
+  // Every job and everybody, one day at a time. See the file header: the
+  // master schedule shows bookings, so a job nobody is on appears nowhere.
+  "work-board":              WorkBoard,
+  "scheduling-board":        WorkBoard,
   "master-schedule":         MasterScheduling,
 
   // Operations & Tools

@@ -444,6 +444,13 @@ import { workRequestActor, ownsWorkRequest, readWorkRequests, persistWorkRequest
    enforces it, and the crew booking below uses the same copy — a fourth
    reading of "can this person work on Thursday" would be the one that drifts. */
 import { availabilityOn } from "./availability.ts";
+import {
+  appointmentsForJob,
+  boardJobView,
+  boardOrder,
+  dayBookings,
+  jobNeedsCrew,
+} from "./scheduleBoard.ts";
 import { pipelineItemFrom } from "./pipelineHandoff.ts";
 import { afterResponse } from "./afterResponse.ts";
 import { deckSurveyRouter } from "./deck-survey.tsx";
@@ -17718,6 +17725,53 @@ async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean;
     }
   }
 
+  /**
+   * AND THE BOARD ERIC ACTUALLY WORKS FROM.
+   *
+   * Eric, 2026-12-01: *"why in micheals job not active jobs i need to add
+   * employees"*. The deposit moved `wr:` to `approved`, which is what the
+   * dashboard's Active jobs counts — but the pipeline keeps its own stage on
+   * `pipeline_<id>`, and that was still `quote-sent`. So the job was active on
+   * the dashboard and sitting in the Quotes Sent column on the pipeline, which
+   * is the screen somebody opens to put a crew on it.
+   *
+   * Two records, two opinions, the same shape as D2 of the subscriptions audit
+   * and the reason this codebase already warns that "the quote editor reads the
+   * pipeline record".
+   *
+   * FORWARD ONLY, and never past where it already is. A deposit means the
+   * customer said yes, which is `quote-approved`; a job already at contract,
+   * invoice or payment is further along and must not be dragged back by a
+   * later draw. An unreadable or absent pipeline record is skipped rather than
+   * created — the pipeline builds its own rows, and inventing one here would
+   * put a card on the board with nothing behind it.
+   */
+  try {
+    const stageOrder = ['quote-draft', 'quote-sent', 'quote-approved', 'contract', 'invoice', 'payment'];
+    const pipelineKey = `pipeline_${workRequestId}`;
+    const item = await kv.get(pipelineKey).catch(() => null) as any;
+    if (item?.id) {
+      const at = stageOrder.indexOf(String(item.stage || ''));
+      const target = stageOrder.indexOf('quote-approved');
+      if (at < target) {
+        await kv.set(pipelineKey, {
+          ...item,
+          stage: 'quote-approved',
+          depositPaidAt: item.depositPaidAt || now,
+          stageMovedBy: 'deposit',
+          updatedAt: now,
+          lastModified: now,
+        });
+        console.log(`[jobs] pipeline ${workRequestId}: ${item.stage || 'no stage'} —> quote-approved (deposit)`);
+      }
+    }
+  } catch (err) {
+    /* The work request is the job, and it is already saved. A pipeline card
+       that did not move is a display problem, not a reason to fail a
+       settled payment. */
+    console.log(`[jobs] could not advance the pipeline card for ${workRequestId}: ${err}`);
+  }
+
   console.log(`[jobs] ${workRequestId} is active: deposit paid on quote ${quoteId}`);
   return { moved: true, to: 'approved', workRequestId };
 }
@@ -18764,6 +18818,154 @@ function appointmentKey(id: string) { return `appointment:${id}`; }
  * refused, naming who and why. A partial crew booked silently is worse than a
  * refusal: the office believes three people are coming and two turn up.
  */
+/**
+ * GET /schedule/board?date=YYYY-MM-DD — every job, every person, one day.
+ *
+ * Eric, 2026-12-01: *"we need to make a scheduling work page where i can see
+ * all the jobs and all the employees"*.
+ *
+ * WHY ONE ENDPOINT RATHER THAN FOUR FETCHES ON THE PAGE
+ *
+ * `MasterScheduling` already loads the roster, the time off and the
+ * appointments — and that is exactly why it could not answer this question. It
+ * shows BOOKINGS. A job with no appointment on it appears nowhere, which is
+ * how Michael's paid job came to be invisible on every scheduling screen while
+ * reading "active" on the dashboard.
+ *
+ * The board's value is the join: a job needs a crew only in relation to the
+ * appointments, and a person is free only in relation to the appointments, the
+ * time off AND their working pattern. That last rule is `availabilityOn`,
+ * deliberately the only copy of itself in this codebase. A browser cannot
+ * import it, so a page working out "free" for itself would be a fourth copy,
+ * drifting quietly. The join therefore happens here, and the page renders what
+ * it is told.
+ *
+ * Staff only. It is every customer, every address and every employee's day in
+ * one answer.
+ */
+app.get('/make-server-3eae23a6/schedule/board', async (c) => {
+  try {
+    if (!(await isAdminRequest(c))) {
+      return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+    }
+
+    /* The day being looked at, defaulting to today in LOCAL time — UTC calls a
+       New Hampshire evening tomorrow, which would open the board on the wrong
+       day for five hours of every day. */
+    const asked = String(c.req.query('date') || '').trim();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : (() => {
+      const n = new Date();
+      return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+    })();
+
+    const [requests, roster, appointments, unavailability] = await Promise.all([
+      readWorkRequests().catch(() => []),
+      kv.getByPrefix('time_employee:').catch(() => []),
+      kv.getByPrefix('appointment:').catch(() => []),
+      kv.getByPrefix('unavailability:').catch(() => []),
+    ]);
+
+    const appts = (appointments as any[]) || [];
+
+    /* Bookings in the shape `availabilityOn` reads, built once rather than per
+       person: it is the same list for everybody. */
+    const bookings = appts
+      .filter((a: any) => a && String(a.status || '').toLowerCase() !== 'cancelled')
+      .map((a: any) => ({
+        employeeId: String(a.employeeId || ''),
+        date: String(a.date || ''),
+        hours: Number(a.estimatedHours) || Number(a.hours) || 0,
+      }));
+
+    const jobs = ((requests as any[]) || [])
+      .map((wr: any) => {
+        const job = boardJobView(wr);
+        const mine = appointmentsForJob(appts, job.id).map((a: any) => ({
+          id: String(a.id || ''),
+          employeeId: String(a.employeeId || ''),
+          date: String(a.date || ''),
+          time: String(a.time || ''),
+          hours: Number(a.estimatedHours) || null,
+          crewSize: Number(a.crewSize) || 1,
+          crewBookingId: String(a.crewBookingId || ''),
+          recordedAfterTheFact: Boolean(a.recordedAfterTheFact),
+        }));
+        return {
+          job,
+          appointments: mine.sort((x, y) => (x.date + x.time).localeCompare(y.date + y.time)),
+          needsCrew: jobNeedsCrew(job, appts, date),
+          onThisDay: mine.some((a) => a.date === date),
+        };
+      })
+      .filter((row) => !row.job.closed)
+      .sort(boardOrder);
+
+    const employees = ((roster as any[]) || [])
+      .filter((e: any) => e?.id)
+      .map((tech: any) => {
+        const verdict = availabilityOn(
+          {
+            id: String(tech.id),
+            name: String(tech.name || tech.email || 'Technician'),
+            trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
+            workingDays: Array.isArray(tech.workingDays) ? tech.workingDays.map(Number) : undefined,
+            workingHours: tech.workingHours,
+            active: tech.active,
+          },
+          date,
+          (unavailability as any[]) || [],
+          bookings,
+        );
+        const booked = dayBookings(appts, String(tech.id), date).map((a: any) => {
+          const jobId = String(a.workRequestId || a.estimateId || '');
+          const match = jobs.find((row) => row.job.id === jobId);
+          return {
+            appointmentId: String(a.id || ''),
+            workRequestId: jobId,
+            title: match?.job.title || jobId || 'A job',
+            customer: match?.job.customer || '',
+            time: String(a.time || ''),
+            hours: Number(a.estimatedHours) || null,
+            address: String(a.address || match?.job.location || ''),
+          };
+        });
+        return {
+          id: String(tech.id),
+          name: String(tech.name || tech.email || 'Technician'),
+          role: String(tech.role || ''),
+          trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
+          status: String(tech.status || ''),
+          available: verdict.available,
+          hoursFree: verdict.hoursFree,
+          /* Said plainly, because "not available" with no reason is the thing
+             that makes somebody ring the office to ask. */
+          reason: verdict.reason,
+          booked,
+          hoursBooked: booked.reduce((sum, b) => sum + (Number(b.hours) || 0), 0),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return c.json({
+      success: true,
+      date,
+      jobs,
+      employees,
+      counts: {
+        jobs: jobs.length,
+        active: jobs.filter((r) => r.job.active).length,
+        needingCrew: jobs.filter((r) => r.needsCrew).length,
+        onThisDay: jobs.filter((r) => r.onThisDay).length,
+        employees: employees.length,
+        freeThisDay: employees.filter((e) => e.available).length,
+      },
+    });
+  } catch (error: any) {
+    console.log('[schedule] board failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not build the board.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
   try {
     const { user, admin } = await financialActor(c);
