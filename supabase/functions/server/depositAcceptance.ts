@@ -45,6 +45,22 @@ export interface DepositPayment {
 
 export interface AcceptanceStamp {
   status: 'approved';
+  /**
+   * The same answer in the field the EDITOR reads.
+   *
+   * Eric, 2026-12-01, on a job whose deposit had landed: *"why isnt in as an
+   * approved qoute and active job?"*. A quote carries two fields for one
+   * question — `status` and `approvalStatus` — and this stamp set only the
+   * first on `quote:<id>`, while the pipeline copy got the second. The quote
+   * editor reads `approvalStatus` in eleven places and `status` in none, so a
+   * paid, accepted quote still showed as waiting on the one screen the office
+   * works from.
+   *
+   * Set here rather than at the call site so every writer of this stamp gets
+   * both halves. The two fields are still two fields; collapsing them is a
+   * migration, and this is the part that does not need one.
+   */
+  approvalStatus: 'approved';
   signature: {
     signerName: string;
     signatureData: null;
@@ -93,6 +109,7 @@ export function acceptanceFromDeposit(
   const amount = Math.round((Number(payment.amount) || 0) * 100) / 100;
   return {
     status: 'approved',
+    approvalStatus: 'approved',
     signature: {
       signerName: String(quote.clientName || quote.customerName || payment.customerEmail || 'Customer'),
       signatureData: null,

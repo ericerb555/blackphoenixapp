@@ -251,3 +251,82 @@ cohort side is wrong, the grants are still the grants and nobody's access or
 billing breaks while it is corrected.
 
 **Not a model with write access to prices.** See 3a.
+
+## Phase 4 — one home for pricing AND package build-out · **PROPOSED 2026-12-01**
+
+Eric, 2026-12-01: *"why did the portal plans move everything should be out of
+the cohort tab????"* and *"we need to plan how we can clean this up and make a
+place where the pricing and package build out can be in the same place"*.
+
+### What Phase 2 actually did, and the half it left
+
+Phase 2 collapsed two price editors into one and put the survivor in
+`PricingOverview`. That was right. Where `PricingOverview` got mounted was not:
+it renders inside `CohortManagement` (`src/app/pages/CohortManagement.tsx:95`)
+as that page's *Pricing* tab — and `systemMode` defaults to `'pricing'`
+(`:22`), so opening Cohort Management lands on the plan editor and the two
+cohort views are what you click away to.
+
+So the complaint this document opens with — *"the price editor is behind a
+dashboard tab, the cohort screens are a different page"* — was half-answered by
+moving the editor **into** the cohort page. A cohort is who gets which tier.
+What a tier costs is not a cohort question.
+
+### Every place that edits a price or builds a package, today
+
+| Where | What | Mounted in |
+|---|---|---|
+| `PricingOverview` + `PlanTierAdmin` | tiers, add-ons, Stripe prices — the real editor | `CohortManagement`, *Pricing* tab, and it is the default view |
+| Owners dashboard, *Plans* tab | a pointer to the above | `OwnersDashboard` |
+| `subscription-hub` | overview, customer subs, vendor subs | its own route |
+| `MaintenancePlanCreator` | building a maintenance package | `UnifiedDashboard` |
+| `MaintenancePlanEditor` | editing one | inside `SubscriptionPlans` |
+| `PlanBuilderTab` | the catalogue-driven builder | three portal views + `ApplicationPlanBuilderSection` |
+| `maintenance-config` | the service catalogue, skill levels, frequency tiers and regions a package is priced FROM | its own admin editor |
+
+Seven doorways, and the two halves of one job — *what things cost* and *what a
+package contains* — are on opposite sides of the app. Building a maintenance
+package means the creator on one dashboard, the catalogue it prices from in a
+config editor, and the Stripe price on a tab inside the cohort screen.
+
+### The destination
+
+One admin route, `pricing-and-packages`, with two panes:
+
+- **Catalogue & prices** — `PricingOverview` and `PlanTierAdmin` exactly as they
+  render today, moved, not rewritten.
+- **Packages** — `MaintenancePlanCreator`/`Editor` beside the `maintenance-config`
+  catalogue they price from, so composing a package and pricing it are the same
+  screen.
+
+`CohortManagement` keeps Territory-Based and Advanced Plans and loses the
+Pricing tab. Everything else in the table becomes a pointer, the way the Owners
+dashboard Plans tab already is.
+
+### Order, each step shippable on its own
+
+1. **The route and the move.** New `pricing-and-packages` route in the admin
+   list (`App.tsx:925`), rendering `PricingOverview`. Delete the Pricing tab
+   from `CohortManagement` and default it back to `'territory'`. Repoint
+   `PricingAttentionBanner` (`:85`) and the three signposts from `d2b9d8cb6`.
+   Nothing new is built; this alone answers the complaint.
+2. **Packages join it.** `MaintenancePlanCreator` and `MaintenancePlanEditor`
+   render in the second pane. Their current mounts become pointers — the
+   editor currently living *inside* `SubscriptionPlans` is the duplicate most
+   worth collapsing, since that screen is also customer-facing.
+3. **The catalogue beside the builder.** The `maintenance-config` editor joins
+   the Packages pane. A package built against a catalogue nobody can see from
+   the same screen is how the 15-add-ons-with-no-price state happened.
+4. **Then, and only then, the invariant.** With one screen owning both halves,
+   the "cannot be bought" warning this document's Phase 1 describes can cover
+   packages too, not just tiers.
+
+### Explicitly not in this phase
+
+- **No data model change.** This document already concluded it: *"a UI problem
+  rather than a data problem"*. The money spine decision stands, and the
+  superseded `plan_tier:content:*` records stay superseded.
+- **Not `catalog-pricing`.** That is store/product pricing, a different domain.
+- **Not the subscription defects.** D1–D7 in
+  `tasks/subscriptions-audit-2026-11-30.md` are about what bills; this is about
+  where the controls live. They do not block each other.

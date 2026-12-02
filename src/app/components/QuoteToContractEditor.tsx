@@ -942,6 +942,50 @@ export function QuoteToContractEditor({
     };
   }, [currentQuote, phaseOptions]);
 
+  /*
+   * ACCEPT IT AS AN ACTIVE JOB, WITHOUT INVENTING A PAYMENT.
+   *
+   * Eric, 2026-12-01: *"i want to add a button in the quote editor to accept
+   * as an active job so i can push something into the system and schedule it
+   * out"*.
+   *
+   * A settled Stripe deposit already moves a job to active. A cheque, a bank
+   * transfer, or a customer saying yes on the phone does not, and until now
+   * the only way to get such a job onto the active count — and in front of
+   * the crew scheduler — was to record a payment that had not happened.
+   *
+   * The server decides, not this screen: `/work-requests/:id/activate` is
+   * forward-only and administrator-only, and answers `moved: false` with the
+   * current status when the job is already active rather than failing. Both
+   * answers are worth showing, and they are different sentences.
+   */
+  const [activating, setActivating] = useState(false);
+  const [wrStatus, setWrStatus] = useState<string>(String((workRequest as any)?.status || ''));
+  const jobIsActive = ['approved', 'assigned', 'in-progress', 'completed', 'closed']
+    .includes(String(wrStatus || "").trim().toLowerCase());
+
+  const handleAcceptAsActiveJob = async () => {
+    const wrId = String(workRequest?.id || '').trim();
+    if (!wrId) { toast.error('This quote is not attached to a work request yet.'); return; }
+    setActivating(true);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/work-requests/${encodeURIComponent(wrId)}/activate`,
+        { method: 'POST', headers: await quoteAuthHeaders(true), body: JSON.stringify({}) },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'That job could not be activated.');
+      setWrStatus(String(data.status || 'approved'));
+      if (data.moved) {
+        toast.success('Accepted. It is an active job now — book the crew from the pipeline.');
+      } else {
+        toast.info(`Already active — this job is at "${data.status}".`);
+      }
+      syncQuote({ ...workRequest, status: data.status || 'approved' } as any);
+    } catch (err: any) { toast.error(err?.message || 'That job could not be activated.'); }
+    finally { setActivating(false); }
+  };
+
   const handleConvertToContract = async () => {
     const quoteId = currentQuote?.id || workRequest.quote?.id;
     if (!quoteId) { toast.error('Save the quote before generating a contract.'); return; }
@@ -7773,7 +7817,11 @@ export function QuoteToContractEditor({
                     )}
                     <div>
                       <div className="text-2xl font-bold text-white capitalize">
-                        {currentQuote.approvalStatus.replace('-', ' ')}
+                        {/* Null until somebody approves or a deposit lands, and this
+                            threw on it: Michael's quote carried approvalStatus: null
+                            while his job was active. Reads as 'pending', which is
+                            what an unanswered approval is. */}
+                        {(currentQuote.approvalStatus || 'pending').replace('-', ' ')}
                       </div>
                       {currentQuote.approvedAt && (
                         <div className="text-sm text-gray-400">
@@ -8113,6 +8161,17 @@ export function QuoteToContractEditor({
                 className="px-6 py-2 bg-black border border-gray-600 hover:border-gray-500 text-gray-400 hover:text-white rounded-lg font-semibold transition-all"
               >
                 Close
+              </button>
+              <button
+                onClick={handleAcceptAsActiveJob}
+                disabled={activating || jobIsActive}
+                title={jobIsActive
+                  ? `This job is already ${wrStatus}.`
+                  : 'Put this job on the active list so it can be scheduled.'}
+                className="flex items-center gap-2 px-6 py-2 rounded-lg font-semibold transition-all border border-emerald-600 text-emerald-300 hover:bg-emerald-600 hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-emerald-300 disabled:cursor-not-allowed"
+              >
+                <CheckCircle2 className="w-5 h-5" />
+                {jobIsActive ? 'Active job' : activating ? 'Accepting…' : 'Accept as active job'}
               </button>
               {currentQuote.approvalStatus === 'approved' && currentQuote.contractTypeSelected && (
                 <button

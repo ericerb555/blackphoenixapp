@@ -112,6 +112,7 @@ const ChangeOrderApproval = lazy(() => import("./pages/ChangeOrderApproval"));
 const UserManagementHub = lazy(() => import("./pages/UserManagementHub"));
 const SubscriptionHub = lazy(() => import("./pages/SubscriptionHub"));
 const CohortManagement = lazy(() => import("./pages/CohortManagement"));
+const PricingAndPackages = lazy(() => import("./pages/PricingAndPackages"));
 const MasterAdminDashboard = lazy(() => import("./pages/MasterAdminDashboard"));
 const UnifiedProjectPipeline = lazy(() => import("./pages/UnifiedProjectPipeline"));
 const WorkOrderManager = lazy(() => import("./components/WorkOrderManager"));
@@ -497,6 +498,7 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
   "role-management":         UserManagementHub,
   "subscription-hub":        SubscriptionHub,
   "cohort-management":       CohortManagement,
+  "pricing-and-packages":    PricingAndPackages,
   "pricing":                 PricingPage,
   "plans":                   PricingPage,
   "investment-opportunities": InvestmentOpportunities,

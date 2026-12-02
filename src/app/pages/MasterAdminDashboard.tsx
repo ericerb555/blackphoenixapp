@@ -554,7 +554,7 @@ export default function MasterAdminDashboard({ onNavigate }: MasterAdminDashboar
                 >
                   <Layers className="w-5 h-5 text-blue-400 mb-2" />
                   <p className="text-sm font-medium text-white">Manage Cohorts</p>
-                  <p className="text-sm text-zinc-400">Pricing & plans</p>
+                  <p className="text-sm text-zinc-400">Territories & cohorts</p>
                 </button>
                 <button
                   onClick={handleExportData}

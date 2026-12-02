@@ -887,12 +887,12 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
             <DollarSign className="w-7 h-7 text-[#ea580c] mx-auto mb-3" />
             <div className="text-white font-semibold text-lg">Pricing has moved</div>
             <p className="text-zinc-400 text-sm mt-2 max-w-md mx-auto">
-              Plans, add-ons and their Stripe prices are now edited in Cohort
-              Management, alongside a catalogue view that says what can actually
+              Plans, add-ons and their Stripe prices are edited in Pricing and
+              Packages, alongside a catalogue view that says what can actually
               be bought and what is blocked.
             </p>
             <button
-              onClick={() => (onNavigate ? onNavigate('cohort-management') : (window.location.href = '/cohort-management'))}
+              onClick={() => (onNavigate ? onNavigate('pricing-and-packages') : (window.location.href = '/pricing-and-packages'))}
               className="mt-4 px-4 py-2 rounded-lg bg-[#ea580c] hover:bg-[#f97316] text-white text-sm font-medium"
             >
               Open pricing
