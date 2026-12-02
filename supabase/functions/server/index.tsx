@@ -120,6 +120,7 @@ import { quoteDepositPrice } from "./quoteDepositPrice.ts";
 import { buildQuoteLinkEmail, buildQuoteLinkSms, buildPaymentRequestEmail, buildPaymentRequestSms } from "./quoteLinkEmail.ts";
 import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentReceiptEmail.ts";
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
+import { acceptanceStampOf, withAcceptanceStamp, stampAlreadyApplied } from "./acceptanceMirror.ts";
 import { activationNotice } from "./inviteAccepted.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
@@ -16770,8 +16771,23 @@ async function settleQuotePayment(payment: any): Promise<{ accepted: boolean; dr
           ...row,
           quote: {
             ...row.quote,
+            /*
+             * THE WHOLE AGREEMENT, not just the status.
+             *
+             * This carried `approvalStatus` and the schedule and left
+             * `agreedTotal`, `agreedAt`, `agreedDiscount` and the signature
+             * behind — so a quote accepted by paying its deposit showed the
+             * office copy as approved with no figure attached to the
+             * approval. Same rules as the signing route, same tested module
+             * (`acceptanceMirror.ts`).
+             *
+             * The mirror comes BEFORE the schedule: it returns the whole
+             * quote plus the stamp, so spreading it afterwards would put
+             * back the old `paymentSchedule` and undo the draw just marked
+             * paid.
+             */
+            ...withAcceptanceStamp(row.quote, acceptanceStampOf({ ...quote, ...(stamp || {}) })),
             ...(paidSchedule ? { paymentSchedule: paidSchedule } : {}),
-            ...(stamp?.status ? { approvalStatus: stamp.status === 'approved' ? 'approved' : row.quote.approvalStatus } : {}),
           },
           lastModified: paidAt,
           updatedAt: paidAt,
@@ -22418,6 +22434,49 @@ app.post('/make-server-3eae23a6/quotes/by-token/:token/sign', async (c) => {
 
     const updated = { ...quote, ...agreed, status: decision, signature: { signerName: body.signerName || quote.customerName || 'Customer', signatureData: body.signatureData || null, signedAt: now, decision }, updatedAt: now };
     await kv.set(`quote:${quote.id}`, updated);
+
+    /**
+     * AND THE COPY THE EDITOR READS, which this route used to leave behind.
+     *
+     * The quote lives twice — `quote:<id>` here, and
+     * `pipeline_<workRequestId>.quote`, which the editor and the PDF read.
+     * Signing wrote only this one, so the office copy never learned what the
+     * customer agreed to. Measured on Michael Saverse: agreedTotal 51,269.18
+     * on one copy and 0 on the other, on a quote he had already paid a
+     * $17,000 deposit against. The editor therefore re-resolved his discount
+     * from the live grant every time it drew his schedule — the one thing
+     * `contractTotalOf` says must never happen: "a grant that expires next
+     * month must not change the price of a job somebody already agreed to."
+     *
+     * Only the ACCEPTANCE travels: the decision, the signature and the
+     * agreed figures. Never the pricing — copying a quote wholesale between
+     * these two records is how a sent quote once got overwritten by a
+     * cached draft.
+     *
+     * Matched on the quote id rather than on `workRequestId`, which is not
+     * always set; the deposit path already proved this way round. A failure
+     * must not fail the signature — their decision is recorded above, and a
+     * log line is how we find out.
+     */
+    try {
+      const agreement = acceptanceStampOf(updated);
+      if (agreement) {
+        const rows = (await kv.getByPrefix(`pipeline_`)) as any[] || [];
+        for (const row of rows) {
+          if (!row?.id || String(row?.quote?.id || "") !== String(quote.id)) continue;
+          if (stampAlreadyApplied(row.quote, agreement)) continue;
+          await kv.set(`pipeline_${row.id}`, {
+            ...row,
+            quote: withAcceptanceStamp(row.quote, agreement),
+            updatedAt: now,
+            lastModified: now,
+          });
+          console.log(`[sign] pipeline ${row.id} learned the agreement on ${quote.id}`);
+        }
+      }
+    } catch (err: any) {
+      console.error(`[sign] could not mirror the agreement on ${quote.id}:`, err?.message || err);
+    }
     if (decision === 'approved' && quote.landlordEmail) {
       notifyRecipient(String(quote.landlordEmail), 'lease_signed', {
         subject: `Quote ${quote.quoteNumber || quote.id} approved`,
