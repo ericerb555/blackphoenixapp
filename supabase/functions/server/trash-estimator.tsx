@@ -64,6 +64,7 @@ import { signMediaValues } from "./mediaSigning.ts";
 import { clientIp } from "./ipReputation.ts";
 import {
   mayPriceAnonymously, ipDayKey, globalDayKey, dayStamp,
+  ANON_PER_IP_DAILY, ANON_GLOBAL_DAILY,
 } from "./anonPricer.ts";
 import { isTrustedAdmin } from "./trustedRole.ts";
 import { availabilityOn } from "./availability.ts";
@@ -2172,4 +2173,285 @@ trashEstimatorRouter.get("/estimates/:id", async (c: any) => {
    * the working for them.
    */
   return c.json({ success: true, estimate: { ...withoutRateCard(priced), media } });
+});
+
+/**
+ * GET /trash-estimator/pricer-activity?days=90
+ *
+ * How the junk pricer is doing, and what people are actually pricing.
+ *
+ * Eric, 2026-12-01: *"can we please create a page that i can see how the junk
+ * pricer in doing and what people are pricing?"*
+ *
+ * WHY THIS IS NOT JUST `GET /estimates` WITH SOME MATHS IN THE BROWSER
+ *
+ * Two reasons, and the second is the one that matters.
+ *
+ * The cheap one: an estimate record carries both model passes — every item
+ * seen, in prose, per photograph. Eight records is a few hundred kilobytes;
+ * three hundred is megabytes of observations sent to a phone so that it can
+ * count material classes. The counting happens here and the prose stays here.
+ *
+ * The real one: the most useful number on this screen is NOT in any estimate
+ * record. `anon_pricer:day:*` counts anonymous prices against the daily
+ * ceiling, and it is the only record of a stranger using the public pricer
+ * that survives independently of the estimate — so it is the one figure that
+ * can say "the pricer is being used, and the ceiling is nowhere near" without
+ * reading the lead queue. Nothing else exposes it.
+ *
+ * WHERE THE COUNTS DISAGREE, BOTH ARE SHOWN
+ *
+ * The day counter and the number of anonymous estimate records on file can
+ * differ — a record deleted since, or a counter moved by a path that did not
+ * keep its estimate. They are reported as two figures rather than reconciled
+ * into one that is wrong in a way nobody can see. A screen that quietly picks
+ * a winner between two sources is how a number becomes unfalsifiable.
+ *
+ * ADMIN ONLY, ON THE SAME TERMS AS THE LIST IT SUMMARISES
+ *
+ * The recent rows name customers and carry the phone numbers anonymous
+ * visitors left, so this is `isTrustedAdmin` through `isStaffActor` — customer
+ * data is owners and admins, not everybody holding a company role. The same
+ * gate as `/estimates`, which is the list this screen summarises.
+ */
+trashEstimatorRouter.get("/pricer-activity", async (c: any) => {
+  if (!isStaffActor(c)) {
+    return c.json({ success: false, error: "Administrators only." }, 403);
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  /*
+   * `days=0` means everything. The default is ninety rather than thirty
+   * because this feature is weeks old, not months: a thirty-day default would
+   * open on a screen saying nothing had happened.
+   */
+  const daysParam = Number(c.req.query("days"));
+  const windowDays = Number.isFinite(daysParam) && daysParam >= 0 ? Math.min(daysParam, 3650) : 90;
+  const since = windowDays > 0
+    ? new Date(now.getTime() - windowDays * 86_400_000).toISOString()
+    : "";
+
+  const rows = (await kv.getByPrefix("estimate:").catch(() => [])) as any[];
+  const inWindow = (Array.isArray(rows) ? rows : [])
+    .filter((r) => r && String(r.createdAt || "") >= since)
+    .sort((a, b) => String(b?.createdAt || "").localeCompare(String(a?.createdAt || "")));
+
+  /* ── the tallies ──────────────────────────────────────────────────────── */
+  const byDay = new Map<string, { day: string; priced: number; anonymous: number; value: number }>();
+  const materials = new Map<string, { name: string; jobs: number; items: number; cuYd: number }>();
+  const surcharges = new Map<string, { label: string; jobs: number; value: number }>();
+  const disposal = new Map<string, { label: string; jobs: number; value: number; tons: number }>();
+  const refusals = new Map<string, { label: string; jobs: number }>();
+  const visitReasons = new Map<string, { reason: string; jobs: number }>();
+  const confidence = { high: 0, medium: 0, low: 0 };
+
+  const totals = {
+    priced: 0,
+    anonymous: 0,
+    signedIn: 0,
+    needsVisit: 0,
+    confirmationRequested: 0,
+    scheduled: 0,
+    images: 0,
+    cuYd: 0,
+    likelyValue: 0,
+    requestedValue: 0,
+    unverified: 0,
+  };
+
+  function bump<T>(m: Map<string, T>, key: string, make: () => T, add: (v: T) => void): void {
+    if (!key) return;
+    let v = m.get(key);
+    if (!v) { v = make(); m.set(key, v); }
+    add(v);
+  }
+
+  const recent: any[] = [];
+
+  for (const r of inWindow) {
+    /*
+     * "Anonymous" is derived from the absence of an owning account, not read
+     * from a flag. `customerEmail` is what decides who owns an estimate
+     * everywhere else on this router, and a link visitor's record carries it
+     * empty — whereas no path on this server writes an `anonymous` boolean, so
+     * keying on one would under-count every estimate priced off a texted link.
+     */
+    const email = String(r.customerEmail || "").toLowerCase();
+    const anonymous = !email;
+    const day = String(r.createdAt || "").slice(0, 10);
+    const likely = Number(r?.cost?.likely) || 0;
+
+    totals.priced += 1;
+    if (anonymous) totals.anonymous += 1; else totals.signedIn += 1;
+    if (r.needsSiteVisit) totals.needsVisit += 1;
+    if (r.confirmationRequestedAt) { totals.confirmationRequested += 1; totals.requestedValue += likely; }
+    if (r.scheduledFor?.date) totals.scheduled += 1;
+    totals.images += Number(r?.evidence?.imageCount) || 0;
+    totals.cuYd += Number(r?.volumeCuYd?.likely) || 0;
+    totals.likelyValue += likely;
+    /* A single unchecked reading is a quality signal, so it is counted. */
+    if (!r?.evidence?.verifiedPass) totals.unverified += 1;
+
+    bump(byDay, day,
+      () => ({ day, priced: 0, anonymous: 0, value: 0 }),
+      (v) => { v.priced += 1; if (anonymous) v.anonymous += 1; v.value += likely; });
+
+    /*
+     * The items, from the verified pass where there is one.
+     *
+     * Item names are free prose — "Zero-turn riding mower, yellow (Cub Cadet)"
+     * — so they do not tally across estimates and are not asked to. The
+     * material class does: it is the fixed vocabulary the pricer itself
+     * charges disposal by, which makes it the honest answer to "what are
+     * people throwing out".
+     */
+    const items: any[] = Array.isArray(r?.evidence?.verifiedPass?.items)
+      ? r.evidence.verifiedPass.items
+      : Array.isArray(r?.evidence?.firstPass?.items) ? r.evidence.firstPass.items : [];
+
+    const seenClasses = new Set<string>();
+    const topNames: string[] = [];
+    for (const it of items) {
+      if (!it || it.include === false) continue;
+      const cls = String(it.materialClass || "unclassified");
+      const count = Math.max(1, Number(it.count) || 1);
+      const mid = ((Number(it.volumeLowCuYd) || 0) + (Number(it.volumeHighCuYd) || 0)) / 2;
+      const firstHere = !seenClasses.has(cls);
+      bump(materials, cls,
+        () => ({ name: cls, jobs: 0, items: 0, cuYd: 0 }),
+        (v) => { v.items += count; v.cuYd += mid * count; if (firstHere) v.jobs += 1; });
+      seenClasses.add(cls);
+      const conf = String(it.confidence || "").toLowerCase();
+      if (conf === "high" || conf === "medium" || conf === "low") confidence[conf] += count;
+      if (topNames.length < 4) topNames.push(String(it.name || "").slice(0, 90));
+    }
+
+    /* The money, grouped by what it was charged for. */
+    for (const line of Array.isArray(r.lines) ? r.lines : []) {
+      const label = String(line?.label || "").trim();
+      const cost = Number(line?.cost) || 0;
+      if (line?.kind === "surcharge") {
+        bump(surcharges, label, () => ({ label, jobs: 0, value: 0 }),
+          (v) => { v.jobs += 1; v.value += cost; });
+      } else if (line?.kind === "disposal") {
+        bump(disposal, label, () => ({ label, jobs: 0, value: 0, tons: 0 }),
+          (v) => { v.jobs += 1; v.value += cost; v.tons += Number(line?.quantity) || 0; });
+      }
+    }
+
+    /*
+     * What we turned away, counted by RULE rather than by the wording the
+     * model used for the thing it spotted. `label` is the hazard rule; `named`
+     * is one sentence about one photograph and would never repeat.
+     */
+    for (const ref of Array.isArray(r.refused) ? r.refused : []) {
+      const label = String(ref?.label || ref?.id || "").trim();
+      bump(refusals, label, () => ({ label, jobs: 0 }), (v) => { v.jobs += 1; });
+    }
+
+    for (const reason of Array.isArray(r.siteVisitReasons) ? r.siteVisitReasons : []) {
+      const text = String(reason || "").trim().slice(0, 160);
+      bump(visitReasons, text, () => ({ reason: text, jobs: 0 }), (v) => { v.jobs += 1; });
+    }
+
+    /*
+     * The rows themselves, trimmed to what a screen shows: no observations, no
+     * rate card, no media refs. This is a summary, and an estimate's full
+     * working already has a route of its own.
+     */
+    if (recent.length < 60) {
+      recent.push({
+        id: String(r.id || ""),
+        createdAt: r.createdAt || null,
+        anonymous,
+        who: anonymous ? (String(r?.anonContact?.name || "").trim() || "a visitor") : email,
+        contact: anonymous ? (r?.anonContact?.phone || r?.anonContact?.email || null) : null,
+        status: String(r.status || ""),
+        cost: {
+          low: Number(r?.cost?.low) || 0,
+          likely,
+          high: Number(r?.cost?.high) || 0,
+        },
+        cuYd: Number(r?.volumeCuYd?.likely) || 0,
+        loads: Number(r.loads) || 0,
+        labourHours: Number(r.labourHours) || 0,
+        images: Number(r?.evidence?.imageCount) || 0,
+        verified: Boolean(r?.evidence?.verifiedPass),
+        needsSiteVisit: Boolean(r.needsSiteVisit),
+        confirmationRequestedAt: r.confirmationRequestedAt || null,
+        scheduledFor: r.scheduledFor?.date
+          ? {
+            date: String(r.scheduledFor.date),
+            time: String(r.scheduledFor.time || ""),
+            who: String(r.scheduledFor.employeeName || ""),
+          }
+          : null,
+        itemCount: items.filter((i: any) => i && i.include !== false).length,
+        materials: [...seenClasses],
+        topItems: topNames,
+        refused: (Array.isArray(r.refused) ? r.refused : [])
+          .map((x: any) => String(x?.label || x?.id || "")).filter(Boolean),
+        scope: String(r.customerScope || "").slice(0, 200) || null,
+        notes: String(r.customerNotes || "").slice(0, 200) || null,
+      });
+    }
+  }
+
+  /* ── the free pricer's own counters, which no estimate record carries ─── */
+  /*
+   * `entriesByPrefix`, and not keys-then-`mget`: the day is in the key and the
+   * count is the whole of the value, and `mget` returns values with nothing
+   * left to pair them against. See the note on it in `kv_store.tsx`.
+   */
+  const dayRows = await kv.entriesByPrefix("anon_pricer:day:").catch(() => [] as { key: string; value: any }[]);
+  const anonDays = dayRows
+    .map((row) => ({ day: row.key.slice("anon_pricer:day:".length), count: Number(row.value) || 0 }))
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.day) && d.day >= since.slice(0, 10))
+    .sort((a, b) => a.day.localeCompare(b.day));
+
+  const today = dayStamp(nowIso);
+
+  /* ── the links we have handed out ─────────────────────────────────────── */
+  const linkRows = (await kv.getByPrefix(junkLinkKey("")).catch(() => [])) as any[];
+  const links = {
+    total: linkRows.length,
+    live: linkRows.filter((l) => l && !l.revokedAt
+      && String(l.expiresAt || "") > nowIso
+      && (Number(l.uses) || 0) < (Number(l.maxUses) || 0)).length,
+    uses: linkRows.reduce((n, l) => n + (Number(l?.uses) || 0), 0),
+  };
+
+  function rank<T>(m: Map<string, T>, by: (v: T) => number, limit = 12): T[] {
+    return [...m.values()].sort((a, b) => by(b) - by(a)).slice(0, limit);
+  }
+
+  return c.json({
+    success: true,
+    generatedAt: nowIso,
+    windowDays,
+    totals: {
+      ...totals,
+      avgLikely: totals.priced ? totals.likelyValue / totals.priced : 0,
+      avgCuYd: totals.priced ? totals.cuYd / totals.priced : 0,
+    },
+    byDay: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
+    anonDays,
+    ceiling: {
+      perIpDaily: ANON_PER_IP_DAILY,
+      globalDaily: ANON_GLOBAL_DAILY,
+      today,
+      todayCount: anonDays.find((d) => d.day === today)?.count || 0,
+      countedTotal: anonDays.reduce((n, d) => n + d.count, 0),
+    },
+    materials: rank(materials, (v) => v.items),
+    disposal: rank(disposal, (v) => v.value),
+    surcharges: rank(surcharges, (v) => v.jobs),
+    refusals: rank(refusals, (v) => v.jobs),
+    visitReasons: rank(visitReasons, (v) => v.jobs, 8),
+    confidence,
+    links,
+    recent,
+  });
 });

@@ -199,6 +199,7 @@ const ExchangeBusinessDeals = lazy(() => import("./pages/ExchangeBusinessDeals")
 const ExchangeDealReview = lazy(() => import("./pages/ExchangeDealReview"));
 const ExchangeLogoReview = lazy(() => import("./pages/ExchangeLogoReview"));
 const SlowQueries = lazy(() => import("./pages/SlowQueries"));
+const JunkPricerActivity = lazy(() => import("./pages/JunkPricerActivity"));
 const ExchangeClaimReview = lazy(() => import("./pages/ExchangeClaimReview"));
 const ReturnPortal = lazy(() => import("./pages/ReturnPortal"));
 const RefundPolicy = lazy(() => import("./pages/RefundPolicy"));
@@ -726,6 +727,16 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
    * is a map of the schema.
    */
   "slow-queries":            SlowQueries,
+  /**
+   * How the junk pricer is doing, and what people are pricing.
+   *
+   * Owners and administrators, and deliberately NOT in App's public route
+   * list: the recent rows name customers and carry the phone numbers visitors
+   * left on the public pricer. The route behind it refuses anybody below that
+   * tier server-side, and the screen explains the refusal rather than
+   * enforcing it.
+   */
+  "junk-pricer-activity":    JunkPricerActivity,
   /**
    * Where the Exchange operates, and opening somewhere new.
    *

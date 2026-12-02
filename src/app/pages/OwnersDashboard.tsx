@@ -914,6 +914,24 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
               Rates and links are configuration; an estimate asking to be
               confirmed is a customer who has not been answered.
             */}
+            {/*
+              The three panels below each answer a question about one record.
+              "How is it doing" is a question about all of them, and it is the
+              visit you make when nothing is wrong — so it is a page, linked
+              from here rather than a fourth panel nobody scrolls to.
+
+              Padding is inline because the unlayered reset in `globals.css`
+              computes every `p-*` and `m-*` utility to 0px application-wide.
+            */}
+            <button
+              onClick={() => (onNavigate
+                ? onNavigate('junk-pricer-activity')
+                : (window.location.href = '/junk-pricer-activity'))}
+              className="rounded-lg border border-[#2A2A2A] bg-[#1A1A1A] text-white text-sm font-medium hover:border-[#ea580c]"
+              style={{ padding: '11px 15px', marginBottom: 4 }}
+            >
+              How the pricer is doing, and what people are pricing →
+            </button>
             <JunkEstimatesPanel />
             <TrashRatesPanel />
             <JunkLinksPanel />

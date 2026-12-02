@@ -127,6 +127,31 @@ export const getByPrefix = async (prefix: string): Promise<any[]> => {
  * table name stays in one file. Two places naming the table is how a rename
  * ends up half-applied.
  */
+/**
+ * The key AND the value together, for records whose identity is in the key and
+ * whose value is a bare scalar.
+ *
+ * Neither of the two functions either side of this one can do it, and `mget`
+ * cannot put them back together: it selects `value` filtered by `in (key)`, so
+ * the rows arrive in whatever order the database chose with nothing left to
+ * pair them against. `getByPrefix` already reads both columns and then throws
+ * the keys away.
+ *
+ * `anon_pricer:day:2026-11-20` -> `3` is the case this was added for: the
+ * record is entirely key and value, and reading it as keys-then-mget silently
+ * files one day's count under another day.
+ */
+export const entriesByPrefix = async (
+  prefix: string,
+): Promise<{ key: string; value: any }[]> => {
+  const supabase = client()
+  const { data, error } = await supabase.from("kv_store_57095a78").select("key, value").like("key", prefix + "%");
+  if (error) {
+    throw new Error(error.message);
+  }
+  return (data ?? []).map((d) => ({ key: d.key as string, value: d.value }));
+};
+
 export const getKeysByPrefix = async (prefix: string): Promise<string[]> => {
   const supabase = client()
   const { data, error } = await supabase.from("kv_store_57095a78").select("key").like("key", prefix + "%");
