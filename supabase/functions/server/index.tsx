@@ -445,6 +445,14 @@ import { workRequestActor, ownsWorkRequest, readWorkRequests, persistWorkRequest
    reading of "can this person work on Thursday" would be the one that drifts. */
 import { availabilityOn } from "./availability.ts";
 import {
+  DEFAULT_SUBSCRIPTION_SETTINGS,
+  SUBSCRIPTION_SETTINGS_KEY,
+  forgetCachedSubscriptionSettings,
+  sanitiseSubscriptionSettings,
+  settingPaths,
+  settingStatus,
+} from "./subscriptionSettings.ts";
+import {
   appointmentsForJob,
   boardJobView,
   boardOrder,
@@ -19639,6 +19647,86 @@ app.get('/make-server-3eae23a6/maintenance-plans/:id/invoices', async (c) => {
     return c.json({ success: true, invoices });
   } catch (error: any) {
     return c.json({ error: error.message || 'Unable to load plan invoices.' }, 500);
+  }
+});
+
+/**
+ * Subscription policy: read it, and change it.
+ *
+ * D7 of tasks/subscriptions-audit-2026-11-30.md. The settings screen behind
+ * this saved to `localStorage` and said "Settings saved successfully!" — so
+ * an administrator setting a dunning window was told the work had been done,
+ * on a screen nothing on the server could read.
+ *
+ * Administrator only, both ways. This is billing policy, and one field of it
+ * now decides when a paying customer loses their portal.
+ *
+ * The GET answers with the status of every field as well as its value, so the
+ * screen can say which settings are live and which are only recorded. That
+ * list lives in `subscriptionSettings.ts` beside the code, not in the
+ * component, because a second copy would be wrong within a month.
+ */
+app.get('/make-server-3eae23a6/subscription-settings', async (c) => {
+  if (!(await isAdminRequest(c))) {
+    return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+  }
+  try {
+    const stored = await kv.get(SUBSCRIPTION_SETTINGS_KEY);
+    const settings = stored ? sanitiseSubscriptionSettings(stored) : DEFAULT_SUBSCRIPTION_SETTINGS;
+    const fields = settingPaths().map((path) => ({ path, ...settingStatus(path) }));
+    return c.json({
+      success: true,
+      settings,
+      /* Never saved yet, so the screen can say "these are the defaults" rather
+         than implying somebody chose them. */
+      saved: Boolean(stored),
+      savedAt: (stored as any)?.updatedAt || null,
+      savedBy: (stored as any)?.updatedBy || null,
+      fields,
+      inForce: fields.filter((f) => f.inForce).map((f) => f.path),
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Could not read the subscription settings.' }, 500);
+  }
+});
+
+app.put('/make-server-3eae23a6/subscription-settings', async (c) => {
+  if (!(await isAdminRequest(c))) {
+    return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+  }
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const settings = sanitiseSubscriptionSettings((body as any)?.settings ?? body);
+    const actor = await intakeActor(c).catch(() => null);
+    const now = new Date().toISOString();
+
+    await kv.set(SUBSCRIPTION_SETTINGS_KEY, {
+      ...settings,
+      updatedAt: now,
+      updatedBy: String((actor as any)?.email || '').toLowerCase(),
+    });
+    /* So the saver's next request reads their own change rather than the
+       minute-old cache. */
+    forgetCachedSubscriptionSettings();
+
+    const fields = settingPaths().map((path) => ({ path, ...settingStatus(path) }));
+    const live = fields.filter((f) => f.inForce).length;
+    console.log(`[Subscriptions] policy saved by ${(actor as any)?.email || 'an administrator'} — grace ${settings.billing.grace_period_days}d`);
+    return c.json({
+      success: true,
+      settings,
+      savedAt: now,
+      /*
+       * What was actually DONE, said in the response rather than left to the
+       * screen to imply. The old screen's "saved successfully" was true of the
+       * browser and false of everything else.
+       */
+      stored: fields.length,
+      inForce: live,
+      recordedOnly: fields.length - live,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Could not save the subscription settings.' }, 500);
   }
 });
 

@@ -289,7 +289,7 @@ The route is gone, and the spot where it stood says where the real receiver is.
 A silent deletion invites somebody to add it back.
 `tests/planArrearsReachTheAccount.test.ts` holds both halves.
 
-### D7 — the subscription settings screen saves to one browser and nothing reads it
+### D7 — the subscription settings screen saves to one browser and nothing reads it — **FIXED 2026-12-01**
 
 **Severity: it reports success for work it did not do.**
 
@@ -315,6 +315,40 @@ policy.
 false would mean a subscriber who cannot stop paying us, which is the chargeback
 generator D3 was fixed to avoid. If that toggle stays, it should govern whether
 the office is prompted for a reason — not whether the button exists.
+
+**Fixed 2026-12-01.** The decision above was taken the honest way round: the
+screen now governs what it can, and SAYS what it cannot.
+
+- **Stored on the server.** `GET`/`PUT /subscription-settings`, administrator
+  only both ways, validated on the way in — `subscriptionSettings.ts`. The
+  browser copy is not read at all any more; a cached value winning over the
+  saved one is the same fault wearing a different hat.
+- **One field is genuinely in force:** `billing.grace_period_days`, which is the
+  window `accountStanding.ts` measures the portal freeze from. `standingFor`
+  passes it in; the module stays pure, and a settings record that fails to load
+  falls back to the running policy rather than locking anybody out. Cached for a
+  minute, because that read is on every authenticated request.
+- **Every other field carries a status**, from a list that lives beside the code
+  rather than in the component, and the screen prints it per section: *"1 setting
+  on this page is read by the platform"*, and *"the other 5 are recorded, not in
+  force"*. Recording them is deliberate — they are the specification Eric has
+  already expressed, and when the code behind one lands it should find the
+  intended value waiting rather than a default somebody guessed.
+- **`allow_cancellations` is recorded and deliberately never enforced**, with the
+  chargeback reasoning written into `DELIBERATELY_NOT_WIRED` beside it. A test
+  asserts the cancel route does not consult it.
+- **The save message now reports what was done**, counted on the server, not
+  "Settings saved successfully!". The `alert()` calls are gone with it.
+
+**The defaults were the dangerous part, and were wrong.** The screen offered a
+3-day grace period while the freeze enforced 15 — "Eric's number, not a
+default". An administrator who opened that screen and pressed save with the box
+untouched would have cut the window from fifteen days to three without
+intending anything. Defaults now mirror the running code, and
+`tests/subscriptionSettings.test.ts` asserts that equality directly so it
+cannot drift. The invented `company_name: 'My Company'` and
+`support_email: 'support@company.com'` are gone for the same reason the seed
+employees were.
 
 ---
 
@@ -354,6 +388,11 @@ the office is prompted for a reason — not whether the button exists.
 6. **D2**, one record of truth, once D1 has stopped writing to two of them.
 7. **D5**, the cron, last — it only pays off when there are plans with hours to
    roll over, and there are none today.
+
+~~**D7, the settings screen.**~~ **Done 2026-12-01**, out of order because it
+needed no decision from anybody once it was split in two: store the settings
+properly, and say which of them the platform reads. It is listed after D5 only
+because it was found while fixing D3.
 
 ## 5. What Eric has to decide
 
