@@ -148,3 +148,72 @@ test('the roster is asked for exactly the id given, once', async () => {
   });
   assert.deepEqual(asked, [DAVE_ID], 'the id is trimmed before the lookup');
 });
+
+/*
+ * MOVING A JOB — added 2026-12-03.
+ *
+ * `date` and `time` were not accepted at all, so an appointment was stuck on
+ * whatever day it was booked for. Eric hit it from both ends in one
+ * conversation: *"i scheduled hvac by accident and cant change it"*, and
+ * *"how do i set a start date?"*. A job's start date IS its appointment's
+ * date, so the same closed door answered both.
+ */
+test('a date alone moves the job and records who moved it', async () => {
+  const changes = changesOf(await decideAppointmentPatch(
+    { date: '2026-12-15' }, 'Boss@Example.com', lookup,
+  ));
+  assert.equal(changes.date, '2026-12-15');
+  assert.equal(changes.schedule_updated_by, 'boss@example.com');
+  // Untouched: moving a job must not silently restatus it or clear the crew.
+  assert.ok(!('status' in changes), 'a date must not change the status');
+  assert.ok(!('employeeId' in changes), 'a date must not touch the crew');
+});
+
+test('a time alone is kept exactly as the slot spells it', async () => {
+  const changes = changesOf(await decideAppointmentPatch(
+    { time: '08:00 AM' }, 'boss@example.com', lookup,
+  ));
+  assert.equal(changes.time, '08:00 AM');
+});
+
+test('date, time, status and crew all travel together', async () => {
+  const changes = changesOf(await decideAppointmentPatch(
+    { date: '2026-12-15', time: '01:00 PM', status: 'scheduled', employeeId: DAVE_ID },
+    'boss@example.com', lookup,
+  ));
+  assert.equal(changes.date, '2026-12-15');
+  assert.equal(changes.time, '01:00 PM');
+  assert.equal(changes.status, 'scheduled');
+  assert.equal(changes.employeeId, DAVE_ID);
+});
+
+test('A DATE THAT IS NOT A DATE IS REFUSED, not stored as text', async () => {
+  // Every reader does string work on this — the diary compares
+  // `dateStr >= job.startDate`, the list sorts on `${date} ${time}` — so a
+  // wrong shape does not throw, it sorts and compares wrong forever.
+  for (const bad of ['15/12/2026', 'next tuesday', '2026-12', '2026-12-15T00:00:00Z', '']) {
+    const decision = await decideAppointmentPatch({ date: bad }, 'b@e.com', lookup);
+    assert.ok(!decision.ok && decision.status === 400, `${JSON.stringify(bad)} should be refused`);
+  }
+});
+
+test('a well-formed day that does not exist is refused', async () => {
+  // `new Date` rolls these forward rather than refusing, so the check compares
+  // the parsed day back as a string.
+  for (const bad of ['2026-02-30', '2026-13-01', '2026-00-10']) {
+    const decision = await decideAppointmentPatch({ date: bad }, 'b@e.com', lookup);
+    assert.ok(!decision.ok && decision.status === 400, `${bad} should be refused`);
+  }
+});
+
+test('clearing a date or a time is refused — that is what cancelling is for', async () => {
+  for (const body of [{ date: null }, { date: '   ' }, { time: null }, { time: '  ' }]) {
+    const decision = await decideAppointmentPatch(body, 'b@e.com', lookup);
+    assert.ok(!decision.ok && decision.status === 400, JSON.stringify(body));
+  }
+});
+
+test('a body that mentions none of the four is still a 400', async () => {
+  const decision = await decideAppointmentPatch({ note: 'hello' }, 'b@e.com', lookup);
+  assert.ok(!decision.ok && decision.status === 400);
+});
