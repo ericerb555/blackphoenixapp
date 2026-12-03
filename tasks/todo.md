@@ -12707,3 +12707,217 @@ sender.
 ## Status
 
 PLAN ONLY — not started, pending Eric's go-ahead.
+
+---
+
+# Quote → actual → learn: plan, 2026-12-03
+
+Eric: *"once he is added to a job it should track this acutal rate and the bill
+out rate i set, and then it will be comparied to the quote so we can learn an
+grow better at quoting so the ai generator agent needs to learn and tweet
+quote to how we enter them so we can make money and learn the materails needed
+to build out certain projects"*.
+
+## Most of this is already built — survey first
+
+- **Both rates already exist** on `time_employee:<id>`: `payRate` and
+  `billRate`, admin-only to set, with fields in the HR hub.
+- **`jobOutcome.ts` already compares quoted against actual**, and is tested.
+  Its governing rule is the right one and must not be weakened: *unknown is
+  not zero*. A job missing its labour or materials reports "not enough data"
+  rather than a number, because the report it replaced said every job was 100%
+  profitable by treating missing costs as zero.
+- **Labour is already measured from the punch clock.** `labourOnJob` reads
+  time entries and their allocations — so tagging Codey's shift to a job (the
+  panel shipped today) already feeds this comparison. A missing pay rate is
+  counted as missing, not as free labour.
+- **`varianceByTask` already groups variance by trade**, and **`proposeRate`
+  already writes the recommendation in plain English** — "across N finished
+  jobs, framing took 41h against 30h quoted, 37% over" — gated behind
+  `MIN_JOBS_TO_LEARN = 5`.
+- A route exists at `/work-orders/completion-reports`.
+
+So this is not a build from scratch. It is four gaps.
+
+## The gaps
+
+**1. The bill-out rate is tracked nowhere.** `billRate` is settable in the HR
+hub and read by nothing — every figure in `jobOutcome` uses `payRate`. So the
+system knows what a job COST and never what it should have BILLED, which is
+half of Eric's sentence and the half that decides whether a quote made money.
+
+**2. The learning loop is open.** `proposeRate` produces proposals and nothing
+applies them; the quote generator does not read them. Worse, the endpoint
+takes the CURRENT hours-per-unit as a query parameter
+(`Number(c.req.query('rate_' + v.key)) || 0`), and `proposeRate` returns null
+when that is 0 — so unless a caller passes every current rate, it proposes
+nothing at all and looks like it has learned nothing.
+
+**3. Materials are not learned.** They are only "measured" when a purchase
+order happens to be linked to the job. Nothing accumulates "a deck of this
+size took this much lumber", which is the second half of what Eric asked for.
+
+**4. There is not enough data yet, and that is fine.** `MIN_JOBS_TO_LEARN = 5`
+and a job only enters the report once it has a PAID invoice. Michael's job has
+a deposit, not a paid invoice. So the learning pays off after roughly five
+finished jobs — which is the argument for building the CAPTURE now and the
+proposals later, not the other way round.
+
+## Steps, smallest first
+
+**1. Make the bill rate real.** Carry `billRate` through `jobOutcome`
+alongside `payRate`: cost at pay, revenue at bill, and the gap between them as
+the margin the quote assumed. Keep "unknown is not zero" — an employee with no
+bill rate is counted as missing, not as zero revenue.
+*Server, pure arithmetic in a tested module. Extend `jobOutcome.test`.*
+
+**2. Close the query-parameter hole.** The endpoint should read the current
+hours-per-unit from wherever the estimator actually keeps them rather than
+expecting the caller to pass them, so a proposal is possible without the
+caller already knowing every rate.
+*Server. Test: a request with no query parameters still returns proposals.*
+
+**3. One screen that shows quoted against actual per job,** with the
+measured/estimated/unknown labels intact, so "did we make money on Michael's"
+is a lookup. Mount on the tab that owns the job, not a new route.
+*Frontend only.*
+
+**4. Apply a proposal, deliberately.** A proposal becomes a new quoting rate
+only when Eric presses something — never automatically. Record who applied it
+and what it was before, because a rate that changed itself is a rate nobody
+can explain to a customer.
+*Server + small UI.*
+
+**5. Materials, last.** Accumulate what a finished job actually consumed from
+its linked purchase orders and receipts, keyed by project type, so a deck of a
+given size proposes a materials list. Needs several finished jobs before it
+says anything, same as rates.
+*Design this properly once 1–4 are in and there is data to look at.*
+
+## The rule to hold on to
+
+No arithmetic in a language model. `jobOutcome.ts` says it already: quoted
+against actual is subtraction, and a model doing subtraction on money is a
+worse calculator with a confident tone. The model's job is to read a finished
+variance and say why — not to compute it, and not to set a margin.
+
+## Status
+
+PLAN ONLY — not started, pending Eric's go-ahead. Step 1 is the one that
+unblocks the rest.
+
+---
+
+# Quoting to make a profit on every job — plan, 2026-12-03
+
+Eric: *"be a finacal expert trying to zero in on how to quote properly to make
+a profit every job"*. Written against the live numbers, not in general.
+
+## The live numbers, read 2026-12-03
+
+    pricing_config:global   burden 30% · overhead 15% · profit 20%
+                            contingency 10% · materialMarkup 100% · tax 0
+    labor_rates:global      carpentry $70/h · painting $50/h
+    time_employee           Codey  pay $30  bill $65
+                            Eric   pay $100 bill (none)
+
+## Finding 1 — the 20% is really 13.8%
+
+`quoteMargins.ts` applies all three as markups on direct cost and adds them:
+
+    price  = D + 0.15D + 0.20D + 0.10D = 1.45D
+    profit = 0.20D
+    realised margin = 0.20D / 1.45D = 13.8% of revenue
+
+Margin is a share of PRICE; markup is a share of COST. A 20% markup is a
+16.7% margin, and once overhead and contingency are also marked onto the same
+base it falls to 13.8%. The setting says 20 and the company earns 13.8 — on
+every job, invisibly, and the quote looks right the whole time.
+
+To actually earn a target margin the price has to be divided, not multiplied:
+
+    price = base / (1 - margin)
+
+## Finding 2 — contingency is being counted as profit
+
+Contingency money is spent on the jobs that need it; that is what it is for.
+Counted inside the markup it reads as profit until the day it is consumed, so
+a good job looks 13.8% and a bad one quietly eats the 6.9% of revenue that was
+never profit to begin with.
+
+Treat it as an expected cost. Then with overhead and contingency in the base:
+
+    base  = D + 0.15D + 0.10D = 1.25D
+    price = 1.25D / 0.80       = 1.5625D
+
+So a true 20% margin needs **56.25% above direct cost**, against the 45% being
+charged now — a gap of about **7.8% of revenue on every job**. The current 45%
+is only correct if contingency is never spent, which is not what contingency is.
+
+## Finding 3 — Eric's own hours are unpriced, and would lose money
+
+Codey is priced properly: $30 × 1.30 burden = **$39.00/h true cost**, billed
+$65, a 40% gross margin. That one is right.
+
+Eric has `payRate: 100` and **no bill rate at all**. Burdened that is
+**$130/h**. Any hour of his quoted at the $70 carpentry rate loses $60. The
+system cannot even see it: `jobOutcome` counts a missing rate as missing
+rather than as free, which is the correct behaviour and means his labour is
+invisible instead of wrong. The owner working on the tools is the most common
+way a small contractor's job costing goes wrong, because his time feels free
+and is the most expensive on site.
+
+## Finding 4 — a trade rate is not a person
+
+Quoting carpentry at $70/h is a 44% margin when Codey does it and a loss when
+Eric does. A rate per trade only works if it assumes a crew mix and the mix
+holds. Either quote against who will actually do the work, or set the trade
+rate from a deliberate blended assumption and measure how far reality drifts.
+
+## Finding 5 — 100% material markup is the competitive risk, not the profit risk
+
+Doubling materials is aggressive for construction, where 15–35% is more usual.
+It is not wrong — it is a bet, and on a $20k materials job it is $20k of margin
+riding on one number. If bids are being lost on price this is where to look
+first; if they are being won comfortably, it is where the profit actually is.
+
+## What to do, in order
+
+**1. Price by division, not multiplication.** `price = base / (1 - margin)`
+with overhead and contingency inside the base. One change in `quoteMargins.ts`,
+a tested module. Everything else here depends on it.
+*It will raise quotes by about 7.8% of revenue. That is the point, and Eric
+should see the before-and-after on a real quote before it ships.*
+
+**2. Separate the three numbers by what they are.** Overhead recovery and
+contingency are costs; profit is what is left. Report them separately on the
+quote so "what do we actually make on this" is readable.
+
+**3. Give every employee a bill rate, starting with Eric's.** Refuse to quote
+labour for somebody who has none rather than defaulting it — a default here is
+how the $60/h loss stays hidden.
+
+**4. Calibrate overhead to reality.** 15% is a guess until it equals annual
+overhead ÷ annual direct cost. Until that is measured, every job over- or
+under-recovers and nobody knows which.
+
+**5. Put a walk-away number on every quote.** The price below which the job
+loses money: `D + overhead + contingency`. A discount that crosses it is a
+decision to work for nothing, and should say so on screen. Note
+`maxDiscountPercentage: 10` can currently cross it.
+
+**6. Then measure hours.** `proposeRate` already exists and is the biggest
+lever of all — most quoting losses are underestimated HOURS, not mispriced
+rates. It needs five finished jobs. Everything above is how to be profitable
+in the meantime.
+
+## The rule
+
+Price = cost ÷ (1 − margin). Cost includes burden, overhead recovery and
+contingency. Profit is what survives all three, and anything called profit
+before they are subtracted is a number that will not be in the bank.
+
+## Status
+
+PLAN ONLY — not started. Step 1 changes what customers are charged, so it
+wants Eric's explicit go-ahead and a before-and-after on a real quote.
