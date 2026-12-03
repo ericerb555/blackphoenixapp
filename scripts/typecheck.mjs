@@ -31,6 +31,17 @@ import { spawnSync } from 'node:child_process';
 const CONFIGS = [
   { name: 'app', config: 'tsconfig.json' },
   { name: 'server', config: 'tsconfig.server.json' },
+  /*
+   * The harness that decides whether the app renders, which nothing checked.
+   *
+   * `own` is why this can be here at all. The harness imports `pageMap`, so
+   * tsc necessarily walks `src/**` and reports the app's standing backlog
+   * again — counting that would double it and make this number mean nothing.
+   * So findings are attributed by path: only `scripts/...` lines count, and
+   * the rest are suppressed with a note saying how many. Configs without `own`
+   * count everything, exactly as they did before.
+   */
+  { name: 'harness', config: 'tsconfig.harness.json', own: /^scripts[\\/]/ },
 ];
 
 /**
@@ -43,7 +54,7 @@ const CONFIGS = [
 
 const results = [];
 
-for (const { name, config } of CONFIGS) {
+for (const { name, config, own } of CONFIGS) {
   console.log(`\n── ${name} (${config}) ${'─'.repeat(Math.max(50 - name.length - config.length, 0))}`);
 
   // `shell: true` because tsc is a shell-resolved binary on Windows. stdio is
@@ -54,8 +65,37 @@ for (const { name, config } of CONFIGS) {
     encoding: 'utf8',
   });
 
-  const output = `${run.stdout || ''}${run.stderr || ''}`;
+  const raw = `${run.stdout || ''}${run.stderr || ''}`;
+
+  /*
+   * Keep only this config's own files when it says which those are.
+   *
+   * A tsc error is a line naming `file(line,col): error TSxxxx`, sometimes
+   * followed by indented continuation lines. Dropping everything that does not
+   * start with a matching path loses those continuations too, which is the
+   * right trade: the count is of errors, and the first line is the one that
+   * names the file and the code.
+   */
+  let output = raw;
+  let suppressed = 0;
+  if (own) {
+    const errorLine = /^\S.*\(\d+,\d+\): error TS\d+/;
+    const kept = [];
+    for (const l of raw.split('\n')) {
+      if (!errorLine.test(l)) continue;
+      if (own.test(l)) kept.push(l);
+      else suppressed += 1;
+    }
+    output = kept.join('\n');
+  }
+
   if (output.trim()) console.log(output.trimEnd());
+  if (suppressed) {
+    console.log(
+      `  (${suppressed} finding(s) in files this config only reaches through an`
+      + ' import, not counted here — they belong to the config that owns them)',
+    );
+  }
 
   const findings = (output.match(/error TS\d+/g) || []).length;
   results.push({ name, config, findings, failedToRun: run.status === null });
@@ -74,8 +114,9 @@ for (const r of results) {
 }
 console.log(`${'═'.repeat(56)}`);
 console.log(
-  'Both halves ran. What matters is whether your change ADDED to these\n'
-  + 'counts, not that they are above zero — each carries a known backlog.',
+  'Every config ran. What matters is whether your change ADDED to these\n'
+  + 'counts, not that they are above zero — app and server each carry a known\n'
+  + 'backlog. The harness carries none, so anything there is new.',
 );
 
 // Non-zero while the backlog exists, exactly as before. Nothing is gated on
