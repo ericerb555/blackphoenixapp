@@ -3033,7 +3033,19 @@ export function QuoteToContractEditor({
   const [deleting, setDeleting] = useState(false);
 
   const handleDeleteQuote = async () => {
-    const quoteId = workRequest.quote?.id;
+    /*
+     * THE SAME ID EVERY OTHER ACTION USES.
+     *
+     * This read only workRequest.quote?.id, so a quote saved in this session
+     * — where the id lives on currentQuote until the parent resyncs — had no
+     * delete at all: the button was not rendered and the handler would have
+     * refused anyway. Convert, send and price all resolve it as
+     * currentQuote?.id || workRequest.quote?.id; so does this now.
+     *
+     * Eric, 2026-12-03: "make sure that any quote in the quote editor can be
+     * deleted".
+     */
+    const quoteId = (currentQuote as any)?.id || workRequest.quote?.id;
     if (!quoteId) { toast.error('This work request has no saved quote to delete.'); return; }
 
     // Two confirmations before anything is sent at all.
@@ -4913,10 +4925,10 @@ export function QuoteToContractEditor({
               to hit: it still takes three deliberate clicks, and a fourth on a
               sent or signed quote.
             */}
-            {workRequest.quote?.id && (
+            {((currentQuote as any)?.id || workRequest.quote?.id) && (
               <span className="ml-auto h-7 w-px shrink-0 bg-[#2A2A2A]" aria-hidden="true" />
             )}
-            {workRequest.quote?.id && (
+            {((currentQuote as any)?.id || workRequest.quote?.id) && (
               <button
                 onClick={handleDeleteQuote}
                 disabled={deleting}
