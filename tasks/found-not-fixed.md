@@ -2024,47 +2024,46 @@ cheapest moment to change how it is written is before it holds anything.
 
 ---
 
-## Supabase Auth cannot send email, so nobody can reset a password
+## An invite can say "sent" when no email was sent
 
-Found 2026-12-03, chasing why one person could not sign in. It is not about
-that person.
+Found 2026-12-03, chasing why Joshua Parson could not sign in. Replaces an
+earlier entry here that claimed Supabase Auth email was broken project-wide —
+that was wrong, and the correction is the useful part.
 
-    POST /auth/v1/recover   jneilparsons@gmail.com  → 500 "Error sending recovery email"
-    POST /auth/v1/recover   ericerb555@proton.me    → 500 "Error sending recovery email"
-    POST /auth/v1/recover   nobody@example.test     → 200 {}
+**What is NOT wrong.** `POST /auth/v1/recover` returns 500 for every real
+user, which looks alarming and is expected: this app does not use Supabase
+Auth's mailer for anything. Signups are created with `email_confirm: true`
+(commented "Auto-confirm since email server not configured"),
+`resetPasswordForEmail` was removed from `/auth/forgot-password` long ago, and
+`inviteUserByEmail` was deliberately abandoned so invites would not come from
+Supabase's numbered no-reply sender. Real mail goes out through Resend from
+the edge function. Probed live: the app's own `/auth/forgot-password` for a
+real account returned `{"success":true}` and left a live `pwreset:` token,
+which that route deletes when the send fails — so the Resend path works.
 
-The 200 on the last one is the tell, not a pass: Supabase answers 200 for an
-address it does not know, to stop people enumerating accounts, and never
-attempts a send. Every address that IS a real user returns 500. So the failure
-is in sending, and it is total.
+**What IS wrong.** `inviteStatus` is set to `'sent'` when EITHER the email or
+the SMS went:
 
-**What it costs.** Password reset is dead for every account, including Eric's.
-Anyone locked out stays locked out. It also explains the invite that started
-this: `owner_provision:OWNER-INVITE-90a33f8a-…` records
-`inviteStatus: "sent"` with `provider: null` and there is no `email_log:` row
-for the address anywhere — nothing was ever dispatched, and the record claims
-otherwise. That is the same "announces success, did nothing" shape already
-written up above for the delivery webhook.
+    inviteStatus: priorAccepted ? 'accepted' : (invitationSent || smsSent ? 'sent' : '…')
 
-**Note this is a different path from the app's own mail.** The app sends
-through Resend from the edge function and logs to `email_log:`. This is
-Supabase Auth's own SMTP, configured in the dashboard, which no code in this
-repo touches — which is exactly why it has gone unnoticed: nothing here logs
-it and nothing here can see it fail.
+So "sent" does not mean emailed. Joshua's record is
+`inviteStatus: "sent"` with `provider: null` and no `email_log:` row for his
+address anywhere — the invite reported success and he never got an email. From
+the desk that is indistinguishable from an invite that arrived and was
+ignored, which is why it cost a week.
 
-**Not fixed because it is not in this repo.** It is
-Dashboard → Authentication → Emails / SMTP Settings. Two likely causes, in
-order: the sender domain is not verified with the provider (the same single
-unverified from-address that has taken out sends before), or the SMTP
-credentials are wrong or expired. The `error_id` on each 500 is real and
-Supabase support can resolve it to the underlying SMTP error —
-`01a23dcc-cf9f-76a3-9f3d-86556dc8e4b6` was one.
+**Three gaps behind it, smallest first:**
 
-**To unblock one person now, without waiting for the fix:** set their password
-directly in Dashboard → Authentication → Users, and have them change it after
-they are in. Deleting and re-inviting does NOT work — the new invite goes out
-through this same dead path.
+1. **`inviteStatus` should say which channel.** One field cannot answer "did
+   the email go" and "did the text go" at once. Record them separately; the
+   send code already knows both.
+2. **`/auth/forgot-password` does not write to `email_log:`.** The invite path
+   does, through `recordProviderSend`, which is what the delivery webhook
+   scans. A reset email therefore cannot be matched to a delivery or a bounce
+   afterwards — the exact hole that made Joshua's invite unanswerable.
+3. **Nothing watches the mail path.** A probe that sends through the real
+   sender and fails loudly would have caught this the day it broke. Note it
+   must probe the RESEND path, not `/auth/v1/recover` — that one is supposed
+   to fail here, and a probe pointed at it would cry wolf for ever.
 
-**Worth a probe that runs.** A check that POSTs `/auth/v1/recover` for a known
-address and fails on anything but 200 would have caught this the day it broke,
-and would catch it breaking again.
+**Not a live-data task.** All three are code in this repo.

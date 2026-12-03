@@ -12630,3 +12630,80 @@ protect a rate from correction by asking nicely, and it now has tests saying so.
 
 **Not done, deliberately:** the quote stays `binding: false`, and no condition
 multipliers are applied. Both were called out in the plan and neither changed.
+
+---
+
+# Make a "sent" email mean something — plan, 2026-12-03
+
+Eric: *"fix it right plan it out"*, after Joshua Parson could not sign in and
+his invite record said it had been sent.
+
+## What is actually broken
+
+Not Supabase Auth. That mailer returns 500 for real users and nothing in this
+app calls it — signups auto-confirm, `resetPasswordForEmail` was removed,
+`inviteUserByEmail` was abandoned on purpose. Probed live today: the app's own
+Resend path sends fine.
+
+What is broken is that **the records cannot tell you whether an email went**:
+
+- `inviteStatus: 'sent'` is true when the email OR the SMS went, so it answers
+  neither question.
+- Joshua's record: `inviteStatus: "sent"`, `provider: null`, and no
+  `email_log:` row for his address — reported success, never emailed.
+- `/auth/forgot-password` sends through Resend but writes no `email_log:` row,
+  so a reset can never be matched to a delivery or a bounce.
+- The Resend delivery webhook is deployed and verified but has never recorded
+  anything, because the endpoint is not registered in Resend (see the entry in
+  `found-not-fixed.md`). So even logged sends have no outcome.
+- Nothing watches any of it.
+
+## Steps, smallest first, each shippable on its own
+
+**1. Say which channel was used.** Replace the single `inviteStatus` with the
+two facts the send code already has: whether the email went and whether the
+SMS went, each with its provider and message id. Keep writing `inviteStatus`
+alongside them so nothing reading it today breaks; it becomes derived rather
+than authoritative.
+*Server only. Needs `deploy:server`. Test: invite a test address, assert both
+fields appear and disagree correctly when one channel is off.*
+
+**2. Log the reset email like the invite is logged.** Call
+`recordProviderSend` from `/auth/forgot-password` with the Resend message id,
+so a reset lands in the one log the delivery webhook scans.
+*Server only, a few lines. Same deploy. Test: trigger a reset, assert an
+`email_log:` row exists carrying the provider id.*
+
+**3. Register the delivery webhook in Resend.** Eric's action, dashboard, one
+URL — it is already deployed and verifying signatures. Nothing above produces
+a delivery outcome until this is done.
+*No code. After it: send to a known-bad address and watch a `bounced` land.*
+
+**4. One screen that answers "did it arrive".** A panel listing recent sends
+with their delivery outcome, so the next "they never got it" is a lookup and
+not an afternoon. Mount on the dashboard tab that owns the subject rather than
+as its own route.
+*Frontend only, ships on a push.*
+
+**5. A probe that fails loudly.** Send through the real Resend sender on a
+schedule and fail when it does not go. Must point at the Resend path, NOT at
+`/auth/v1/recover` — that one is meant to fail here and a probe aimed at it
+would cry wolf for ever.
+*Decide where it runs before building it.*
+
+## Order and cost
+
+1 and 2 are small, server-side, and go out in one deploy. 3 is Eric's and
+unblocks the value of both. 4 is the one that saves the time. 5 last, because
+a probe for a path nobody is watching yet is premature.
+
+## Not in scope
+
+Supabase Auth's SMTP. Configuring it would add a second way to send mail that
+nothing calls, and the reason it is unconfigured is a deliberate decision
+recorded in the code: invites must not come from Supabase's numbered no-reply
+sender.
+
+## Status
+
+PLAN ONLY — not started, pending Eric's go-ahead.
