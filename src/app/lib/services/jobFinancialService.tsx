@@ -105,6 +105,33 @@ export interface PurchaseEntry {
   approved: boolean;
   approvedBy?: string;
   approvedAt?: string;
+
+  /*
+   * WHAT THE PHOTOGRAPH SAID, kept beside what somebody typed.
+   *
+   * Eric, 2026-12-03: *"lets make sure reciept reader auto fills as much as
+   * possible date tine store iteams and finacals credt or charge"*.
+   *
+   * All optional, because a receipt may be a faded thermal till roll and a
+   * reader that invents a subtotal to fill a field is worse than one that
+   * leaves it blank. Every one of these is also editable before saving — the
+   * reading suggests, the person decides.
+   *
+   * NO CARD NUMBERS, not even the last four. A receipt usually prints them and
+   * there is no question this screen needs to answer that requires them; the
+   * one thing anybody asks later is whether it went on a card or on the
+   * account, and `paymentMethod` already says that.
+   */
+  /** As printed on the receipt, 24h, e.g. "14:35". */
+  time?: string;
+  /** The branch, where a chain prints one — "Store #417", "Dartmouth". */
+  storeNumber?: string;
+  /** Before tax, as printed. */
+  subtotal?: number;
+  /** The tax line, as printed. */
+  tax?: number;
+  /** The line items read off it, in order. */
+  lineItems?: Array<{ name: string; quantity?: number; price?: number }>;
 }
 
 export interface MaterialUsage {

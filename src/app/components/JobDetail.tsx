@@ -137,7 +137,12 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
   };
 
   /* ── receipts ──────────────────────────────────────────────────────────── */
-  const EMPTY_RECEIPT = { vendor: '', description: '', totalCost: '', date: today(), paidBy: '', photoUrl: '', paymentType: '' };
+    /* Everything the reader can fill, plus what a person types over it. */
+  const EMPTY_RECEIPT = {
+    vendor: '', storeNumber: '', description: '', totalCost: '', subtotal: '', tax: '',
+    date: today(), time: '', paidBy: '', photoUrl: '', paymentType: '', invoiceNumber: '',
+    lineItems: [] as Array<{ name: string; quantity?: number | null; price?: number | null }>,
+  };
   const [receipt, setReceipt] = useState({ ...EMPTY_RECEIPT });
   const [showReceipt, setShowReceipt] = useState(false);
 
@@ -170,17 +175,34 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
         return;
       }
       const r = data.reading || {};
+      /*
+       * ONLY WHAT IS STILL EMPTY. A correction already typed outranks the
+       * photograph every time — that is the whole safety of this feature.
+       */
       setReceipt((cur) => ({
         ...cur,
         vendor: cur.vendor || r.vendor || '',
+        storeNumber: cur.storeNumber || r.storeNumber || '',
         date: r.date || cur.date,
+        time: cur.time || r.time || '',
+        subtotal: cur.subtotal || (r.subtotal != null ? String(r.subtotal) : ''),
+        tax: cur.tax || (r.tax != null ? String(r.tax) : ''),
         totalCost: cur.totalCost || (r.total != null ? String(r.total) : ''),
-        description: cur.description || r.description
-          || (Array.isArray(r.items) && r.items.length ? r.items.join(', ') : ''),
         paymentType: cur.paymentType || r.paymentType || '',
+        invoiceNumber: cur.invoiceNumber || r.invoiceNumber || '',
+        description: cur.description || r.description
+          || (Array.isArray(r.items) && r.items.length
+            ? r.items.map((i: any) => i.name).filter(Boolean).join(', ')
+            : ''),
+        lineItems: cur.lineItems.length ? cur.lineItems : (Array.isArray(r.items) ? r.items : []),
       }));
-      const got = [r.vendor && 'who', r.total != null && 'total', r.paymentType && 'payment']
-        .filter(Boolean).join(', ');
+      const got = [
+        r.vendor && 'store',
+        r.date && 'date',
+        r.total != null && 'total',
+        r.paymentType && 'payment',
+        Array.isArray(r.items) && r.items.length ? `${r.items.length} items` : null,
+      ].filter(Boolean).join(', ');
       toast.success(got ? `Read the ${got}. Check it before saving.` : 'Photo attached.');
     } catch {
       toast.info('Could not read that one — type it in.');
@@ -205,6 +227,14 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
       receiptUrl: receipt.photoUrl || undefined,
       paymentMethod: receipt.paymentType,
       paidBy: receipt.paidBy.trim(),
+      /* What the photograph said, kept beside what was typed. Blank stays
+         blank — an empty string here would read as "the receipt showed none". */
+      ...(receipt.time ? { time: receipt.time } : {}),
+      ...(receipt.storeNumber.trim() ? { storeNumber: receipt.storeNumber.trim() } : {}),
+      ...(receipt.invoiceNumber.trim() ? { invoiceNumber: receipt.invoiceNumber.trim() } : {}),
+      ...(Number(receipt.subtotal) > 0 ? { subtotal: Number(receipt.subtotal) } : {}),
+      ...(Number(receipt.tax) > 0 ? { tax: Number(receipt.tax) } : {}),
+      ...(receipt.lineItems.length ? { lineItems: receipt.lineItems } : {}),
     } as Omit<PurchaseEntry, 'id'>);
     setReceipt({ ...EMPTY_RECEIPT });
     setShowReceipt(false);
@@ -368,6 +398,16 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
               <option value="account">On account</option>
               <option value="other">Other</option>
             </select>
+            <input className={INPUT} placeholder="Store / branch"
+              value={receipt.storeNumber} onChange={(e) => setReceipt({ ...receipt, storeNumber: e.target.value })} />
+            <input className={INPUT} type="time"
+              value={receipt.time} onChange={(e) => setReceipt({ ...receipt, time: e.target.value })} />
+            <input className={INPUT} type="number" min="0" step="0.01" placeholder="Subtotal"
+              value={receipt.subtotal} onChange={(e) => setReceipt({ ...receipt, subtotal: e.target.value })} />
+            <input className={INPUT} type="number" min="0" step="0.01" placeholder="Tax"
+              value={receipt.tax} onChange={(e) => setReceipt({ ...receipt, tax: e.target.value })} />
+            <input className={INPUT} placeholder="Receipt / invoice no."
+              value={receipt.invoiceNumber} onChange={(e) => setReceipt({ ...receipt, invoiceNumber: e.target.value })} />
             <input className={INPUT} placeholder="Paid by"
               value={receipt.paidBy} onChange={(e) => setReceipt({ ...receipt, paidBy: e.target.value })} />
             <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer">
@@ -376,6 +416,19 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
               <input type="file" accept="image/*" capture="environment" className="hidden"
                 onChange={(e) => pickPhoto(e.target.files?.[0], (url) => setReceipt((r) => ({ ...r, photoUrl: url })), 'job-receipts', true)} />
             </label>
+            {receipt.lineItems.length > 0 && (
+              <div className="sm:col-span-2 rounded-lg border border-zinc-800 bg-[#0A0A0A] p-3">
+                <p className="text-xs text-zinc-400 mb-2">Read off the receipt ({receipt.lineItems.length})</p>
+                <ul className="space-y-1 max-h-40 overflow-y-auto">
+                  {receipt.lineItems.map((li, i) => (
+                    <li key={i} className="flex items-start justify-between gap-3 text-xs text-zinc-300">
+                      <span className="min-w-0">{li.quantity ? `${li.quantity} x ` : ''}{li.name}</span>
+                      {li.price != null && <span className="shrink-0">{money(li.price)}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <div className="sm:col-span-2 flex justify-end">
               <button onClick={saveReceipt} disabled={busy}
                 className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold">
