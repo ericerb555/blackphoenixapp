@@ -330,6 +330,52 @@ export default function MasterScheduling() {
     }
   };
 
+  /**
+   * Move a job to another day.
+   *
+   * The start date on this screen was read-only text, and the PATCH route
+   * accepted only `status` and `employeeId`, so an appointment sat on the day
+   * it was booked for ever. Eric, 2026-12-03: *"how do i set a start date?"*
+   * — and, from the other side of the same gap, *"i scheduled hvac by
+   * accident and cant change it"*. A job's start date IS its appointment's
+   * date, so one closed door answered both and cancel-and-rebook was the only
+   * way round it.
+   *
+   * The list is updated from the record the server returns rather than from
+   * what was typed, so a refused or adjusted date shows the stored truth
+   * instead of an optimistic guess that quietly disagrees with the store.
+   */
+  const updateAppointmentDate = async (job: Job, date: string) => {
+    if (!job.appointmentId || !date || date === job.startDate) return;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) {
+      toast.error('Please sign in to move this appointment.');
+      return;
+    }
+    try {
+      const response = await fetch(`${API_BASE}/schedule/appointments/${job.appointmentId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ date }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to move this appointment.');
+      const moved = String(result.appointment?.date || date);
+      setJobs((current) => current.map((item) => item.appointmentId === job.appointmentId
+        ? { ...item, startDate: moved, endDate: moved }
+        : item));
+      setSelectedJob((current) => current && current.appointmentId === job.appointmentId
+        ? { ...current, startDate: moved, endDate: moved }
+        : current);
+      toast.success('Appointment moved', {
+        description: new Date(`${moved}T00:00:00`).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }),
+      });
+    } catch (error) {
+      console.error('Error moving appointment:', error);
+      toast.error(error instanceof Error ? error.message : 'Unable to move this appointment.');
+    }
+  };
+
   // Load weather data when date changes or source changes
   useEffect(() => {
     if (showWeatherOverlay) {
@@ -1191,6 +1237,7 @@ export default function MasterScheduling() {
           onClose={() => setSelectedJob(null)}
           onAssign={handleAssignEmployee}
           onUpdateAppointmentStatus={updateSharedAppointmentStatus}
+          onUpdateAppointmentDate={updateAppointmentDate}
         />
       )}
 
@@ -2001,7 +2048,7 @@ function CombinedScheduleView({ weekDays, employees, jobs, shifts, getShiftsForE
 }
 
 // Job Details Modal
-function JobDetailsModal({ job, employees, onClose, onAssign, onUpdateAppointmentStatus }: any) {
+function JobDetailsModal({ job, employees, onClose, onAssign, onUpdateAppointmentStatus, onUpdateAppointmentDate }: any) {
   const assignedEmps = employees.filter((e: any) => job.assignedEmployees.includes(e.id));
   const availableEmps = employees.filter((e: any) => !job.assignedEmployees.includes(e.id));
 
@@ -2059,11 +2106,32 @@ function JobDetailsModal({ job, employees, onClose, onAssign, onUpdateAppointmen
               </div>
             </div>
             
+            {/*
+              A field, not a caption — but only where there is something to
+              write to. A job on this screen is either a saved appointment,
+              which has an id and a PATCH route, or a local row that exists
+              nowhere; offering a date picker on the second kind would be the
+              same lie as the "Schedule New Job" form, which announces success
+              and saves nothing.
+
+              `text-base` for the same reason as the invoice fields: iOS Safari
+              zooms into a focused control under 16px and does not zoom back.
+            */}
             <div className="p-4 bg-[#0F0F0F] rounded-lg">
-              <div className="text-sm text-gray-400 mb-1">Start Date</div>
-              <div className="text-sm font-medium text-white">
-                {new Date(job.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-              </div>
+              <label htmlFor="job-start-date" className="block text-sm text-gray-400 mb-1">Start Date</label>
+              {job.appointmentId ? (
+                <input
+                  id="job-start-date"
+                  type="date"
+                  value={job.startDate || ''}
+                  onChange={(event) => onUpdateAppointmentDate?.(job, event.target.value)}
+                  className="w-full bg-transparent text-base font-medium text-white outline-none focus:ring-2 focus:ring-orange-500/50 rounded"
+                />
+              ) : (
+                <div className="text-sm font-medium text-white">
+                  {new Date(job.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                </div>
+              )}
             </div>
             
             <div className="p-4 bg-[#0F0F0F] rounded-lg">

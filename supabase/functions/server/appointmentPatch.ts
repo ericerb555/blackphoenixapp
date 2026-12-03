@@ -34,6 +34,17 @@ export type PatchDecision =
 
 const STATUSES = ['scheduled', 'confirmed', 'completed', 'cancelled'] as const;
 
+/**
+ * A calendar day, as the booking flow writes it and the diary reads it.
+ *
+ * Every screen that reads an appointment does string work on this — the diary
+ * compares `dateStr >= job.startDate`, the list sorts on `${date} ${time}` —
+ * so a date in any other shape does not throw, it silently sorts and compares
+ * wrong. Hence a format check rather than `new Date(...)`, which happily
+ * accepts "next tuesday" and yields something unusable.
+ */
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
 export async function decideAppointmentPatch(
   body: unknown,
   actorEmail: string,
@@ -49,9 +60,26 @@ export async function decideAppointmentPatch(
    * at all.
    */
   const wantsCrew = Object.prototype.hasOwnProperty.call(input, 'employeeId');
+  /*
+   * WHEN THE JOB HAPPENS, which this refused to change at all.
+   *
+   * Only `status` and `employeeId` were allowed, so an appointment's date was
+   * fixed at the moment somebody booked it — forever. Eric, 2026-12-03: *"i
+   * scheduled hvac by accident and cant change it"*, and then *"how do i set a
+   * start date?"*. Those are the same gap from two directions: a job's start
+   * date IS its appointment's date, so with this closed there was no way to
+   * set one or to move one, and cancelling and rebooking was the only way out.
+   *
+   * Emptying either is not allowed. An appointment with no day is not a
+   * booking any screen can draw — the diary would place it nowhere and the
+   * list would sort it to the front — so clearing is a cancel, which the
+   * status half already does properly.
+   */
+  const wantsDate = Object.prototype.hasOwnProperty.call(input, 'date');
+  const wantsTime = Object.prototype.hasOwnProperty.call(input, 'time');
 
-  if (!wantsStatus && !wantsCrew) {
-    return { ok: false, status: 400, error: 'Send a status, an employeeId, or both.' };
+  if (!wantsStatus && !wantsCrew && !wantsDate && !wantsTime) {
+    return { ok: false, status: 400, error: 'Send a status, an employeeId, a date, a time, or any combination.' };
   }
 
   const changes: Record<string, unknown> = {};
@@ -85,6 +113,40 @@ export async function decideAppointmentPatch(
     // crew change that recorded nothing would leave "who rostered Dave" with
     // no answer.
     changes.crew_updated_by = actor;
+  }
+
+  if (wantsDate) {
+    const date = String(input.date ?? '').trim();
+    if (!ISO_DAY.test(date)) {
+      return { ok: false, status: 400, error: 'A date must be YYYY-MM-DD. To clear a booking, cancel it.' };
+    }
+    /*
+     * Rejects 2026-02-30 and 2026-13-01, which match the pattern above and are
+     * not days. Compared back as a string because `new Date` rolls an
+     * out-of-range day forward rather than refusing it.
+     */
+    const parsed = new Date(`${date}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+      return { ok: false, status: 400, error: 'That is not a real date.' };
+    }
+    changes.date = date;
+  }
+
+  if (wantsTime) {
+    const time = String(input.time ?? '').trim();
+    if (!time) {
+      return { ok: false, status: 400, error: 'A time is required. To clear a booking, cancel it.' };
+    }
+    // Stored as the booking flow writes it ("08:00 AM"), not normalised: the
+    // slots the customer picks from are that shape, and rewriting it here
+    // would make two spellings of the same hour for screens that compare it.
+    changes.time = time;
+  }
+
+  if (wantsDate || wantsTime) {
+    // Moving a job is the change somebody chases later — "who put this on
+    // Thursday" has an answer for the same reason the other two halves do.
+    changes.schedule_updated_by = actor;
   }
 
   return { ok: true, changes };
