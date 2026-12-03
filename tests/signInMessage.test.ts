@@ -4,8 +4,9 @@
  *
  * Josh, 2026-12-03: invited, no password ever set, never signed in, told
  * "password is incorrect" — with three unused invitation links in the KV store
- * and a working "Forgot password?" button on the same screen. Four of eight
- * invited accounts were in that state, the oldest since September.
+ * and, on the portal door, a "Forgot password?" button that had no onClick and
+ * did nothing when pressed. Four of eight invited accounts were in that state,
+ * the oldest since September.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -138,4 +139,38 @@ test('BOTH SIGN-IN SCREENS USE IT — one wording, not two', () => {
   const portal = readFileSync('src/app/pages/PortalAccess.tsx', 'utf8');
   assert.ok(!/if \(error\) throw error;/.test(portal),
     'the portal door must not throw the raw Supabase error any more');
+});
+
+/* ── and the way out has to be a real door ───────────────────────────────── */
+
+test('"FORGOT PASSWORD?" ACTUALLY DOES SOMETHING ON BOTH SCREENS', () => {
+  /*
+   * PortalAccess rendered `<button type="button" className="…">Forgot
+   * password?</button>` — no onClick, no handler, nothing. It looked like the
+   * way out and did nothing when pressed, on the door invitees arrive at.
+   *
+   * Found only because the new sign-in message tells people to use it. A
+   * message pointing at a dead control is worse than the one it replaced, so
+   * this is asserted rather than left to be noticed again: both screens must
+   * route somewhere, and `forgot-password` must be a page the app serves.
+   */
+  for (const path of ['src/app/pages/Login.tsx', 'src/app/pages/PortalAccess.tsx']) {
+    const src = readFileSync(path, 'utf8').split('\r\n').join('\n');
+    const at = src.indexOf('Forgot password?');
+    assert.ok(at > 0, `${path} must still offer a way out`);
+
+    /* The control it sits in, back to the opening <button. */
+    const control = src.slice(src.lastIndexOf('<button', at), at);
+    assert.match(control, /onClick=/, `${path}: the button must have a handler`);
+    assert.match(control, /forgot-password/, `${path}: and it must lead to the reset page`);
+  }
+
+  /*
+   * And the destination is real. forgot-password is not in routes.tsx's map —
+   * App.tsx serves it as a public page — so checking the map alone would have
+   * called a working link dead.
+   */
+  const app = readFileSync('src/app/App.tsx', 'utf8');
+  assert.match(app, /pageToRender === "forgot-password"/,
+    'App.tsx has to actually render the page both buttons point at');
 });

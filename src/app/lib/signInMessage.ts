@@ -11,8 +11,14 @@
  *
  * That is true and useless. There was no password he could have typed. He had
  * three unused, unexpired invitation links sitting in the KV store and a
- * working "Forgot password?" button two inches away, and the message sent him
- * back to the password box to guess again.
+ * "Forgot password?" button two inches away, and the message sent him back to
+ * the password box to guess again.
+ *
+ * THAT BUTTON WAS DEAD ON THE PORTAL DOOR. On PortalAccess — the screen
+ * invitees actually arrive at — it was rendered with no `onClick` at all and
+ * did nothing when pressed. Found only because this message now tells people
+ * to use it, and wired up in the same change. A message pointing at a dead
+ * control is worse than the one it replaced.
  *
  * He was not alone: FOUR of eight invited accounts were in that exact state —
  * no password, never signed in — one of them since September.

@@ -406,7 +406,30 @@ export default function PortalAccess() {
                       />
                       <span className="text-sm text-gray-400">Remember me</span>
                     </label>
-                    <button type="button" className="text-sm text-[#ea580c] hover:text-[#f97316] transition">
+                    {/*
+                      * THIS BUTTON HAD NO onClick AT ALL. It looked like a way
+                      * out of this screen and did nothing when pressed — on the
+                      * door invitees actually arrive at, and the exact thing
+                      * somebody with no password needs.
+                      *
+                      * Found while checking the sign-in wording that now tells
+                      * people to use it: a message pointing at a dead control
+                      * is worse than the message it replaced.
+                      *
+                      * `__navigateApp` keeps it inside the SPA where the app
+                      * exposes it (App.tsx serves forgot-password as a public
+                      * page); the hard navigation is the fallback, and is what
+                      * this file already uses to reach a portal.
+                      */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const navigate = (window as any).__navigateApp;
+                        if (typeof navigate === 'function') navigate('forgot-password');
+                        else window.location.assign('/forgot-password');
+                      }}
+                      className="text-sm text-[#ea580c] hover:text-[#f97316] transition"
+                    >
                       Forgot password?
                     </button>
                   </div>
