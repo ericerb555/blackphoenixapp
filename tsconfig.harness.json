@@ -1,0 +1,31 @@
+{
+  // The build and test harness in `scripts/` — the smoke sweep's entry point,
+  // its fixtures and its modal list. No other config covers it: `tsconfig.json`
+  // includes only `src/**`, `tsconfig.server.json` only the edge function, and
+  // `tsconfig.tests.json` only `tests/**`.
+  //
+  // WHY IT MATTERS THAT THIS WAS UNCHECKED
+  //
+  // `scripts/smoke-entry.tsx` is the thing that decides whether every page in
+  // the app renders. On 2026-12-02 it turned out to have been passing
+  // `unified-dashboard` for months while the page redirected to /login — not a
+  // type error, but the same shape of problem: nothing was watching the
+  // watcher. A checker that is not itself checked can break in the direction
+  // that looks like success, and nothing downstream would say so.
+  //
+  // It is type-clean as of this config being added, so its baseline is 0 and
+  // any finding here is one this change introduced.
+  //
+  // EXTENDS `tsconfig.json` for the JSX and module settings the harness needs —
+  // it builds React elements and imports from `src/**` — but replaces `include`
+  // so this config is about `scripts/**`. Pulling `src/**` in transitively is
+  // unavoidable (the harness imports `pageMap`), which is why the driver
+  // attributes findings by path rather than counting every line tsc prints: the
+  // app's standing backlog is the app config's business and would otherwise be
+  // counted twice. See `own` in `scripts/typecheck.mjs`.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["scripts/**/*.ts", "scripts/**/*.tsx"]
+}

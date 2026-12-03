@@ -20,11 +20,25 @@
  * a worse trade for somebody standing in a basement holding a phone. The
  * point is to refuse `000`, `1234567` and an empty box, not to authenticate.
  *
- * A NAME IS REQUIRED AND AN EMAIL IS NOT
+ * EVERYTHING IS REQUIRED NOW, INCLUDING THE EMAIL AND THE ADDRESS
  *
- * Because the office rings these back. An email with no name is a lead nobody
- * knows how to greet; a name and a number is a phone call. Email stays
- * optional so somebody who would rather be emailed can be.
+ * This file used to argue that email should stay optional — "a name and a
+ * number is a phone call" — and it was right about that in isolation. Eric,
+ * 2026-12-02: "can we please make sure when someone wants a request for junk
+ * removal we get a location address full name phone and email with a
+ * description".
+ *
+ * He is pricing a truck and a crew to drive somewhere. Without a street
+ * address there is no travel, no dump run and nobody who can be dispatched;
+ * without a description there is no way to tell whether the photographs show
+ * the whole job. The two anonymous requests that actually existed in
+ * production left a name, a 555 number and no address at all, which is a lead
+ * nobody could act on.
+ *
+ * THE TRADE IS REAL AND IT IS HIS TO MAKE. Five required fields on a form
+ * somebody fills in standing in a basement will lose some enquiries that three
+ * fields would have kept. The answer to that is fewer, better leads, which is
+ * what he asked for.
  */
 
 /** North American numbers, which is where this company works. */
@@ -34,6 +48,10 @@ export interface AnonContact {
   name: string;
   phone: string;
   email: string;
+  /** Where the truck goes. A postcode is not an address — see `plausibleAddress`. */
+  address: string;
+  /** What they want taken, in their own words. */
+  description: string;
 }
 
 /**
@@ -89,6 +107,33 @@ export function plausibleEmail(raw: string): boolean {
 }
 
 /**
+ * Somewhere a truck could be sent.
+ *
+ * Deliberately loose about FORM and strict about SUBSTANCE. It does not try to
+ * know what a valid US address looks like — it refuses the things people type
+ * to get past the field.
+ *
+ * A DIGIT IS REQUIRED, which is the one judgement here. `locationOf` already
+ * records why a bare state is worse than nothing: Michael Saverse's request
+ * carried `state: "CA"` from an untouched form default, on an enquiry to a New
+ * Hampshire builder, and an estimator told "CA" will confidently price a Salem
+ * job against California. "NH" and "03079" fail this for the same reason. A
+ * street number is what separates a place from a region.
+ *
+ * It will refuse the rare address that genuinely has no number. That is a
+ * phone call rather than a lost job, and the alternative — accepting "Salem" —
+ * is a crew with nowhere to drive.
+ */
+export function plausibleAddress(raw: string): boolean {
+  const s = String(raw || '').trim();
+  if (s.length < 6) return false;
+  if (!/\d/.test(s)) return false;
+  /* Letters too, so a bare postcode or a phone number pasted in is refused. */
+  if (!/[a-z]{2,}/i.test(s)) return false;
+  return true;
+}
+
+/**
  * Read the contact details off a request body, or say what is wrong.
  *
  * One error at a time and in the order the form shows them, so somebody
@@ -98,6 +143,8 @@ export function readAnonContact(body: any): ContactVerdict {
   const name = String(body?.name ?? '').trim().slice(0, 120);
   const phoneRaw = String(body?.phone ?? '').trim();
   const emailRaw = String(body?.email ?? '').trim().toLowerCase().slice(0, 200);
+  const addressRaw = String(body?.address ?? body?.location ?? '').trim().slice(0, 300);
+  const descriptionRaw = String(body?.description ?? body?.message ?? '').trim().slice(0, 1000);
 
   if (name.length < 2) {
     return { ok: false, error: 'Please give us a name to ask for.' };
@@ -108,8 +155,24 @@ export function readAnonContact(body: any): ContactVerdict {
   if (!plausiblePhone(phoneRaw)) {
     return { ok: false, error: 'That does not look like a phone number we can ring.' };
   }
-  if (emailRaw && !plausibleEmail(emailRaw)) {
+  if (!emailRaw) {
+    return { ok: false, error: 'We need an email address to send the confirmed price to.' };
+  }
+  if (!plausibleEmail(emailRaw)) {
     return { ok: false, error: 'That email address does not look right.' };
+  }
+  if (!addressRaw) {
+    return { ok: false, error: 'Where is the job? We need the street address to get a truck there.' };
+  }
+  if (!plausibleAddress(addressRaw)) {
+    return { ok: false, error: 'We need a full street address, including the number — a town or a postcode on its own is not enough to send a crew to.' };
+  }
+  /*
+   * Twenty characters, not one. "junk" tells nobody whether the photographs
+   * show the whole job, which is the question the office is about to ask.
+   */
+  if (descriptionRaw.length < 20) {
+    return { ok: false, error: 'Please tell us a little more about what needs taking away.' };
   }
 
   return {
@@ -119,6 +182,8 @@ export function readAnonContact(body: any): ContactVerdict {
       // Stored normalised so the office can dial it and the SMS sender can use it.
       phone: phoneRaw,
       email: emailRaw,
+      address: addressRaw,
+      description: descriptionRaw,
     },
   };
 }

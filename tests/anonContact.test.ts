@@ -59,54 +59,123 @@ test('eleven digits only counts when it starts with a 1', () => {
   assert.equal(plausiblePhone('26032072248'), false, 'eleven digits starting 2 is not NANP');
 });
 
-test('a name and a number are enough, and an email is not required', () => {
-  const v = readAnonContact({ name: 'Jordan Smith', phone: '(603) 207-2248' });
+/**
+ * A complete request, so a test can spoil one field and say what happens.
+ *
+ * All five are required as of 2026-12-02. Eric: "can we please make sure when
+ * someone wants a request for junk removal we get a location address full name
+ * phone and email with a description".
+ */
+const WHOLE = {
+  name: 'Jordan Smith',
+  phone: '(603) 207-2248',
+  email: 'jordan@example.com',
+  address: '12 Elm Street, Salem NH 03079',
+  description: 'Garage cleanout, mostly timber offcuts and an old fridge.',
+};
+
+test('A WHOLE REQUEST IS ACCEPTED, and every field is kept', () => {
+  const v = readAnonContact(WHOLE);
   assert.equal(v.ok, true);
   if (v.ok) {
     assert.equal(v.contact.name, 'Jordan Smith');
-    assert.equal(v.contact.email, '');
+    assert.equal(v.contact.email, 'jordan@example.com');
+    assert.equal(v.contact.address, '12 Elm Street, Salem NH 03079');
+    assert.match(v.contact.description, /Garage cleanout/);
   }
 });
 
+test('AN EMAIL IS REQUIRED NOW — this used to be optional', () => {
+  /*
+   * The module argued the other way and was right in isolation: "a name and a
+   * number is a phone call". Eric asked for all five, because he is pricing a
+   * truck and a crew and wants somewhere to send the confirmed figure.
+   */
+  const v = readAnonContact({ ...WHOLE, email: '' });
+  assert.equal(v.ok, false);
+  if (!v.ok) assert.match(v.error, /email/i);
+});
+
+test('AN ADDRESS IS REQUIRED, and a town or a postcode is not one', () => {
+  /*
+   * `locationOf` already records why a bare region is worse than nothing:
+   * Michael Saverse's request carried `state: "CA"` from an untouched form
+   * default, on an enquiry to a New Hampshire builder, and an estimator told
+   * "CA" will confidently price a Salem job against California.
+   */
+  assert.equal(readAnonContact({ ...WHOLE, address: '' }).ok, false);
+  for (const address of ['NH', '03079', 'Salem', 'Salem NH', '   ']) {
+    const v = readAnonContact({ ...WHOLE, address });
+    assert.equal(v.ok, false, address);
+    if (!v.ok) assert.match(v.error, /address|street/i);
+  }
+  /* A street number and a name is a place a truck can go. */
+  assert.equal(readAnonContact({ ...WHOLE, address: '12 Elm St, Salem NH' }).ok, true);
+  assert.equal(readAnonContact({ ...WHOLE, address: '4 Route 11, Windham' }).ok, true);
+});
+
+test('A DESCRIPTION HAS TO SAY SOMETHING', () => {
+  /* "junk" tells nobody whether the photographs show the whole job, which is
+     the question the office is about to ask. */
+  for (const description of ['', 'junk', 'stuff in garage']) {
+    const v = readAnonContact({ ...WHOLE, description });
+    assert.equal(v.ok, false, description || '(blank)');
+    if (!v.ok) assert.match(v.error, /more about what/i);
+  }
+});
+
+test('the older field names are still read', () => {
+  /* The form sent `message` and `location` before this; a request in flight
+     during a deploy must not be refused for using them. */
+  const v = readAnonContact({
+    name: WHOLE.name, phone: WHOLE.phone, email: WHOLE.email,
+    location: WHOLE.address, message: WHOLE.description,
+  });
+  assert.equal(v.ok, true);
+  if (v.ok) assert.equal(v.contact.address, WHOLE.address);
+});
+
 test('a name is required, because the office rings these back', () => {
-  const v = readAnonContact({ phone: '6032072248' });
+  const v = readAnonContact({ ...WHOLE, name: '' });
   assert.equal(v.ok, false);
   if (!v.ok) assert.match(v.error, /name/i);
 });
 
 test('one error at a time, in the order the form shows them', () => {
   // Everything wrong at once: the name comes first because it is the first field.
-  const v = readAnonContact({ name: '', phone: 'nope', email: 'not-an-email' });
+  const v = readAnonContact({ ...WHOLE, name: '', phone: 'nope', email: 'not-an-email' });
   assert.equal(v.ok, false);
   if (!v.ok) assert.match(v.error, /name/i, 'should not skip ahead to the phone or the email');
 
   // Name fixed: now the phone is the complaint.
-  const w = readAnonContact({ name: 'Jordan', phone: 'nope', email: 'not-an-email' });
+  const w = readAnonContact({ ...WHOLE, phone: 'nope', email: 'not-an-email' });
   assert.equal(w.ok, false);
   if (!w.ok) assert.match(w.error, /phone|ring/i);
 });
 
 test('an empty phone is told it is needed, not that it is malformed', () => {
-  const v = readAnonContact({ name: 'Jordan', phone: '' });
+  const v = readAnonContact({ ...WHOLE, phone: '' });
   assert.equal(v.ok, false);
   // "We need a number" and "that is not a number" are different problems to
   // the person reading them.
   if (!v.ok) assert.doesNotMatch(v.error, /does not look like/i);
 });
 
-test('a supplied email is checked, a missing one is not', () => {
-  assert.equal(readAnonContact({ name: 'Jordan', phone: '6032072248', email: 'j@x.com' }).ok, true);
-  assert.equal(readAnonContact({ name: 'Jordan', phone: '6032072248', email: '' }).ok, true);
-  const bad = readAnonContact({ name: 'Jordan', phone: '6032072248', email: 'j@x' });
+test('a malformed email is told it is malformed, not that it is missing', () => {
+  /* Two different problems to the person reading them. */
+  const bad = readAnonContact({ ...WHOLE, email: 'j@x' });
   assert.equal(bad.ok, false);
-  if (!bad.ok) assert.match(bad.error, /email/i);
+  if (!bad.ok) {
+    assert.match(bad.error, /does not look right/i);
+    assert.doesNotMatch(bad.error, /we need an email/i);
+  }
 });
 
 test('a hostile name is bounded rather than rejected', () => {
   // Somebody with a very long name is a customer, not an attack. It is cut to
   // fit and accepted; what must not happen is an unbounded string reaching a
   // record and an email subject line.
-  const v = readAnonContact({ name: 'x'.repeat(5000), phone: '6032072248' });
+  const v = readAnonContact({ ...WHOLE, name: 'x'.repeat(5000) });
   assert.equal(v.ok, true);
   if (v.ok) assert.ok(v.contact.name.length <= 120, 'the name is not bounded');
 });

@@ -10,6 +10,7 @@
   ],
   "typecheck": {
     "app": 276,
-    "server": 82
+    "server": 82,
+    "harness": 0
   }
 }

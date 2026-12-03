@@ -140,6 +140,17 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
   /** Who to ask for and what to dial, when there is no account to take it from. */
   const [anonName, setAnonName] = useState('');
   const [anonPhone, setAnonPhone] = useState('');
+  /*
+   * Eric, 2026-12-02: "can we please make sure when someone wants a request
+   * for junk removal we get a location address full name phone and email
+   * with a description".
+   *
+   * The form collected a name, a phone and a postcode. The server requires
+   * all five now, so these two have to exist here or every request is
+   * refused — the two halves deploy together.
+   */
+  const [anonEmail, setAnonEmail] = useState('');
+  const [anonAddress, setAnonAddress] = useState('');
   /** Their own read-only link, handed over the moment they ask. */
   const [portalUrl, setPortalUrl] = useState<string | null>(null);
   /**
@@ -376,7 +387,16 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
           estimateId: estimate.id,
           name: anonName,
           phone: anonPhone,
+          email: anonEmail,
+          address: anonAddress,
           zip: zip.trim() || undefined,
+          /*
+           * The description, from whichever box they actually filled in. The
+           * notes field is where somebody explains the pile; `scope` is what
+           * they listed on the capture screen. The server needs twenty
+           * characters of it and does not care which box it came from.
+           */
+          description: notes.trim() || scope.trim(),
           message: notes,
         }),
       });
@@ -710,7 +730,8 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
             ) : (
               <div className="flex-1 space-y-2">
                 <p className="text-xs text-gray-400">
-                  Want us to confirm this price? Leave a name and a number — no account needed.
+                  Want us to confirm this price? Tell us where the job is and how to
+                  reach you — no account needed.
                 </p>
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <input
@@ -726,6 +747,35 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
                     placeholder="Phone number"
                     inputMode="tel"
                     className="flex-1 rounded-xl text-base text-white"
+                    style={{ background: '#0a0a0a', border: '1px solid #2a2a2a', padding: '12px 14px' }}
+                  />
+                </div>
+                {/*
+                  THE ADDRESS AND THE EMAIL, both required by the server.
+
+                  Full width rather than beside each other: an address is long,
+                  and this is read on a phone in somebody's basement. The
+                  address asks for the number explicitly because that is what
+                  the server checks for — a town on its own cannot be driven to,
+                  and `locationOf` records what happens when a bare region is
+                  treated as a place.
+                */}
+                <div className="flex flex-col gap-2">
+                  <input
+                    value={anonAddress}
+                    onChange={(e) => setAnonAddress(e.target.value)}
+                    placeholder="Street address — number, street, town"
+                    autoComplete="street-address"
+                    className="w-full rounded-xl text-base text-white"
+                    style={{ background: '#0a0a0a', border: '1px solid #2a2a2a', padding: '12px 14px' }}
+                  />
+                  <input
+                    value={anonEmail}
+                    onChange={(e) => setAnonEmail(e.target.value)}
+                    placeholder="Email — we send the confirmed price here"
+                    inputMode="email"
+                    autoComplete="email"
+                    className="w-full rounded-xl text-base text-white"
                     style={{ background: '#0a0a0a', border: '1px solid #2a2a2a', padding: '12px 14px' }}
                   />
                   {/*

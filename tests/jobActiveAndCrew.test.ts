@@ -34,9 +34,23 @@ const read = (p: string) => readFileSync(join(root, p), 'utf8').split('\r\n').jo
 const strip = (c: string) => c.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const server = strip(read('supabase/functions/server/index.tsx'));
+/**
+ * THE ACTIVATION, which now starts one function earlier.
+ *
+ * `markJobActiveFromDeposit` used to hold the forward-only rule, the status it
+ * lands on and the `persistWorkRequest` call in its own body. On 2026-12-02 a
+ * junk deposit needed to do the same thing — Eric: "lets make number 3 real" —
+ * so the rule was extracted to `advanceJobToActive` and BOTH deposits call it.
+ *
+ * This slice therefore starts at the shared function and runs through the
+ * quote path that calls it, which is the same ground it covered before. The
+ * alternative was asserting against `markJobActiveFromDeposit` alone, which
+ * would now pass or fail on where the code lives rather than on what it does
+ * — and the note below about asserting both halves makes exactly that point.
+ */
 const activate = server.slice(
-  server.indexOf('async function markJobActiveFromDeposit('),
-  server.indexOf('async function inviteToCustomerPortal(') > server.indexOf('async function markJobActiveFromDeposit(')
+  server.indexOf('async function advanceJobToActive('),
+  server.indexOf('async function inviteToCustomerPortal(') > server.indexOf('async function advanceJobToActive(')
     ? server.indexOf('async function inviteToCustomerPortal(')
     : server.indexOf('async function invitePayerToPortal('),
 );

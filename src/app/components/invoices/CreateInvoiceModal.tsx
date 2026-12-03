@@ -39,7 +39,20 @@ export default function CreateInvoiceModal({
   const [showCustomerSearch, setShowCustomerSearch] = useState(!customerId);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [useManualRecipient, setUseManualRecipient] = useState(false);
-  const [saveAsContact, setSaveAsContact] = useState(false);
+  /**
+   * A name typed here reaches the CRM by default.
+   *
+   * It used to default off, so typing somebody's name and saving left no trace
+   * of them anywhere — the invoice carried the name as loose text and the
+   * contact list never heard of them. Eric, 2026-12-03: *"once i add it it
+   * should go to the crm but not a portal until they create it."* That is two
+   * separate things and they are two separate checkboxes; only the defaults
+   * were wrong.
+   *
+   * `inviteToApp` below stays OFF, which is the other half of the same
+   * sentence: adding a customer must not create a portal account for them.
+   */
+  const [saveAsContact, setSaveAsContact] = useState(true);
   const [inviteToApp, setInviteToApp] = useState(false);
   const [inviteBySms, setInviteBySms] = useState(false);
 
@@ -109,11 +122,15 @@ export default function CreateInvoiceModal({
       }
       setShowCustomerSearch(false);
       setUseManualRecipient(Boolean((invoice.customer_email || invoice.customerEmail) && !invoice.customer_id));
+      // Off when EDITING, unlike a fresh invoice. Saving an edit is not the
+      // moment to quietly add somebody to the contact list — the person doing
+      // it is changing an amount or a date, and a CRM write they did not ask
+      // for is a surprise. Ticking the box still works.
       setSaveAsContact(false);
       setInviteToApp(false);
     } else if (isOpen) {
       setUseManualRecipient(false);
-      setSaveAsContact(false);
+      setSaveAsContact(true);
       setInviteToApp(false);
     }
   }, [isOpen]);
@@ -576,7 +593,7 @@ export default function CreateInvoiceModal({
     ]);
     setSelectedCustomer(null);
     setUseManualRecipient(false);
-    setSaveAsContact(false);
+    setSaveAsContact(true);
     setInviteToApp(false);
     setInviteBySms(false);
     setShowCustomerSearch(false);
@@ -629,17 +646,17 @@ export default function CreateInvoiceModal({
             {useManualRecipient ? (
               <div className="space-y-4 rounded-xl border border-orange-500/30 bg-orange-500/5 p-4">
                 <div className="flex items-start justify-between gap-3">
-                  <div><p className="font-semibold text-white">Portal recipient</p><p className="text-sm text-gray-400">The recipient will see this invoice and pay it from their signed-in portal.</p></div>
+                  <div><p className="font-semibold text-white">New customer</p><p className="text-sm text-gray-400">Type their details. They are added to your contacts when you save — no account is created for them.</p></div>
                   <button type="button" onClick={() => { setUseManualRecipient(false); setShowCustomerSearch(true); setFormData({ ...formData, customer_id: '', customer_name: '', customer_email: '' }); }} className="text-sm font-semibold text-orange-400 hover:text-orange-300">Choose saved customer</button>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="relative">
                     <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                    <input required value={formData.customer_name} onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })} placeholder="Recipient name" className="w-full pl-11 rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] pr-3 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-orange-500/50" />
+                    <input required value={formData.customer_name} onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })} placeholder="Customer name" className="w-full pl-11 rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] pr-3 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-orange-500/50" />
                   </div>
                   <div className="relative">
                     <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                    <input required type="email" value={formData.customer_email} onChange={(e) => setFormData({ ...formData, customer_email: e.target.value })} placeholder="Portal sign-in email" className="w-full pl-11 rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] pr-3 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-orange-500/50" />
+                    <input required type="email" value={formData.customer_email} onChange={(e) => setFormData({ ...formData, customer_email: e.target.value })} placeholder="Email address" className="w-full pl-11 rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] pr-3 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-orange-500/50" />
                   </div>
                   <div className="relative">
                     <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
@@ -661,11 +678,11 @@ export default function CreateInvoiceModal({
                 <div className="space-y-2 border-t border-orange-500/20 pt-3">
                   <label className="flex items-start gap-3 cursor-pointer">
                     <input type="checkbox" checked={saveAsContact} onChange={(e) => setSaveAsContact(e.target.checked)} className="mt-0.5 w-4 h-4 rounded bg-[#0A0A0A] border border-[#2A2A2A] text-orange-600 focus:ring-2 focus:ring-orange-500/50" />
-                    <span className="text-sm text-gray-300 flex items-center gap-1.5"><UserPlus className="w-4 h-4 text-orange-400" /> Save this person as a new contact</span>
+                    <span className="text-sm text-gray-300 flex items-center gap-1.5"><UserPlus className="w-4 h-4 text-orange-400" /> Add them to your contacts (CRM)</span>
                   </label>
                   <label className="flex items-start gap-3 cursor-pointer">
                     <input type="checkbox" checked={inviteToApp} onChange={(e) => setInviteToApp(e.target.checked)} className="mt-0.5 w-4 h-4 rounded bg-[#0A0A0A] border border-[#2A2A2A] text-orange-600 focus:ring-2 focus:ring-orange-500/50" />
-                    <span className="text-sm text-gray-300">Invite them to their portal so their activity links to their account</span>
+                    <span className="text-sm text-gray-300">Also invite them to create a portal account — leave this off and they simply get the invoice</span>
                   </label>
                   {inviteToApp && (
                     <label className="flex items-start gap-3 cursor-pointer pl-7">
@@ -713,8 +730,21 @@ export default function CreateInvoiceModal({
                       className="w-full pl-11 pr-4 py-3 bg-[#0A0A0A] border border-[#2A2A2A] rounded-xl text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-orange-500/50"
                     />
                   </div>
-                  <button type="button" onClick={() => { setUseManualRecipient(true); setSelectedCustomer(null); setShowCustomerSearch(false); setFormData({ ...formData, customer_id: '', status: 'pending', is_draft: false }); }} className="ml-3 px-4 py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-sm font-semibold transition">Invoice a Portal</button>
-                  <button type="button" onClick={() => { setShowCustomerSearch(false); setFormData({ ...formData, is_draft: true, status: 'draft' }); }} className="ml-3 px-4 py-3 bg-[#2A2A2A] hover:bg-[#3A3A3A] text-gray-300 rounded-xl text-sm font-semibold transition">Draft</button>
+                  {/*
+                    "Invoice a Portal", this said, and that is why nobody could
+                    find it. Eric, 2026-12-03: *"why cant i add a name into the
+                    invoice i do need this option"* — the option was right here
+                    and was named after a portal account, which is the thing he
+                    explicitly does NOT want created. Typing a new customer's
+                    name is the ordinary case; invoicing somebody who already
+                    has a portal is the special one. The label now says what
+                    pressing it does.
+                  */}
+                  <button type="button" onClick={() => { setUseManualRecipient(true); setSelectedCustomer(null); setShowCustomerSearch(false); setFormData({ ...formData, customer_id: '', status: 'pending', is_draft: false }); }} className="ml-3 shrink-0 inline-flex items-center gap-1.5 px-4 py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-sm font-semibold transition"><UserPlus className="w-4 h-4" />New customer</button>
+                  {/* `shrink-0` on both: the row is a flex with a `flex-1`
+                      search box, and without it the buttons were compressed
+                      into and behind the input at the modal's own width. */}
+                  <button type="button" onClick={() => { setShowCustomerSearch(false); setFormData({ ...formData, is_draft: true, status: 'draft' }); }} className="ml-3 shrink-0 px-4 py-3 bg-[#2A2A2A] hover:bg-[#3A3A3A] text-gray-300 rounded-xl text-sm font-semibold transition">Draft</button>
                 </div>
 
                 <div className="max-h-60 overflow-y-auto space-y-2">

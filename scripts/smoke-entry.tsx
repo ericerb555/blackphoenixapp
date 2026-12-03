@@ -647,15 +647,63 @@ const MOBILE = params.get('mobile') === '1';
  * as an empty shell and scored as a pass. `unified-project-pipeline`, the
  * page Eric was actually complaining about, rendered none at all.
  *
- * Only under `--mobile`, and that restriction is the point. The commit-time
- * smoke test asks "does this page throw", and a page that throws while
- * handling a real fetch failure SHOULD throw there — feeding it invented rows
- * would hide the class of bug that test exists to catch. The layout audit
- * asks a different question and needs the screen populated to ask it.
+ * THE FETCH FIXTURE stays `--mobile` only, and that restriction is the point.
+ * The commit-time smoke test asks "does this page throw", and a page that
+ * throws while handling a real fetch failure SHOULD throw there — feeding it
+ * invented rows would hide the class of bug that test exists to catch. The
+ * layout audit asks a different question and needs the screen populated to
+ * ask it.
+ *
+ * THE SESSION FIXTURE IS DIFFERENT, and sharing that `if (MOBILE)` was a
+ * mistake that cost this harness its most important page. It invents no rows.
+ * All it says is that somebody is logged in — and these are staff screens, so
+ * without it every one of them takes its signed-out branch instead of the
+ * branch the commit is about.
+ *
+ * On `unified-dashboard` — the screen Eric lands on — that branch is not a
+ * render at all. It is `window.location.href = '/login'`. So a normal sweep
+ * mounted the dashboard, bailed to the login page, and recorded a pass,
+ * because the verdict is posted when the component mounts without throwing
+ * and the redirect happens after. Found 2026-12-02 by driving the harness by
+ * hand and photographing what it had actually drawn: a password field.
+ *
+ * Two things followed from that, and the second is the worse one. The sweep
+ * was vouching for a screen it never rendered — it could not have caught the
+ * failure CLAUDE.md §12 describes, a component mounted past
+ * `UnifiedDashboard`'s `if (!classicLayout)` early return, because it never
+ * reached that branch. And a batch is one document, so the redirect took
+ * every page mounted alongside it that had not yet reported. With `--all`
+ * that is up to fourteen neighbours, counted as "did not report" with no
+ * indication that another page had pulled the floor out.
  */
 const restoreFetch = MOBILE ? installFixtureFetch(REPORT_TO) : null;
-if (MOBILE) installFixtureSession(smokeSupabase);
+installFixtureSession(smokeSupabase);
 void restoreFetch;
+
+/**
+ * A page that navigates the document away fails, and says so.
+ *
+ * The session fixture above removes the one redirect we know about. This is
+ * for the next one: any page that takes the document somewhere else destroys
+ * its whole batch, and until now did it silently — the neighbours just never
+ * reported, which reads identically to a slow chunk.
+ *
+ * `sendBeacon` rather than `publish()`, because a `fetch` started during
+ * unload is abandoned with the page. And reported as `threw` rather than a
+ * status of its own: the runner buckets results into ok/hung/threw and prints
+ * those three counts, so anything else would be dropped from the summary —
+ * which is the same silence this is meant to end.
+ */
+addEventListener('beforeunload', () => {
+  if (!REPORT_TO) return;
+  const gone = `navigated away to ${location.href} — this page, or one in its batch, redirected`;
+  const results: Result[] = slice.map(
+    (name) => verdicts.get(name) || { name, status: 'threw', error: gone },
+  );
+  try {
+    navigator.sendBeacon(REPORT_TO, JSON.stringify({ total: names.length, from, to, results }));
+  } catch { /* nothing further is possible from here */ }
+});
 
 function publish() {
   const results: Result[] = slice.map(

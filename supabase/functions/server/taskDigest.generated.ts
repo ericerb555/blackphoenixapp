@@ -12,7 +12,7 @@
  * PlanSnapshot type and casts on load.
  */
 
-export const GENERATED_AT = "2026-12-02T03:51:49.741Z";
+export const GENERATED_AT = "2026-12-02T23:03:05.286Z";
 export const PLANS = [
   {
     "file": "todo.md",
@@ -138,7 +138,7 @@ export const PLANS = [
     "title": "One place to read and change every price",
     "open": 5,
     "done": 12,
-    "lastTouched": "2026-10-17T16:25:17-04:00"
+    "lastTouched": "2026-12-01T21:35:53-05:00"
   },
   {
     "file": "volume-pricing.md",

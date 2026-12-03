@@ -230,3 +230,70 @@ Two things follow from that:
   they were mounted after `UnifiedDashboard`'s `if (!classicLayout)` early
   return — code that was committed, deployed, typechecked and unreachable.
   Being in the bundle is not being on the screen.
+
+## 13. LOOK AT WHAT IS ALREADY BUILT, BEFORE BUILDING OR PLANNING
+
+Eric, 2026-12-02: *"we need to make a rule that all of these sessions must
+check the exsiting app and what is already built first before building or
+planning."*
+
+This app is large and several sessions work on it at once. The default
+assumption must be **it probably already exists**, and the first job of any
+request is to find out.
+
+### What this cost in a single day — 2026-12-02
+
+| asked for | what was already there |
+|---|---|
+| "an AI agent to promote the junk pricer" | `seo-engine.tsx`: keyword discovery, article writing with an SEO score, a draft→scheduled→published queue, AI-visibility tracking. **Never run once.** A second agent was nearly built beside it. |
+| "add an employee to a job so they can punch in" | deposit→active, crew booking with availability checks, punch-in against a booked job — all shipped by another session **hours earlier**. |
+| a payments reconcile tick | already built, scheduled `*/5 * * * *`, and running: 36 fires in three hours, 249 HTTP replies, every one a 200. The task file still asked for it. |
+| a junk activity screen | `JunkPricerActivityPanel`, already on the owner dashboard. |
+| a junk button in the customer portal | already a `trash-estimate` tab, added on Eric's own earlier instruction. |
+| "invited people get nothing to fill out" | `PortalOnboarding` was complete — checklist, uploads, review, routing. The entire fault was one hardcoded `requiredTasks: []`. |
+
+Six in one day. Each would have shipped a second half-working copy of something
+that existed.
+
+### "Never run" is not "not built"
+
+Four of those were built and **unreachable or unused**, which looks exactly like
+absent from the outside:
+
+- the SEO engine had zero rows in production
+- the needs-you panel and the unconfirmed-payments banner sat after
+  `UnifiedDashboard`'s `if (!classicLayout)` early return, so two days of work
+  never rendered
+- an estimate's `workRequestId` field existed and nothing ever filled it
+
+So the question is never "does this exist" alone. It is **does it exist, is it
+reached, and has it ever written a record.**
+
+### How to check, in the order that pays
+
+1. **`git log --oneline -30`** — another session may have shipped it in the last
+   hour. Merge before judging anything.
+2. **`tasks/*.md`**, especially `found-not-fixed.md` — the thing may be a known
+   gap with the reasoning already done. Entries go stale: verify before acting,
+   and correct the entry when it is done.
+3. **`agentRegistry.ts` and `capabilityRegistry.ts`** — every declared agent and
+   capability, with what it does and whether it is live.
+4. **`src/app/routes.tsx`** — every page that exists, under the name it is
+   reached by.
+5. **Grep for the noun** before writing it. `receipt`, `estimate`, `schedule`,
+   `deposit` — the store, the route and the rule are usually already there.
+6. **Ask production whether it has ever worked**: `ai_call_log` for an agent,
+   a `kv_store_57095a78` prefix for records, `cron.job_run_details` for a tick.
+   A feature with zero rows is a feature nobody has used, which is a different
+   problem from a feature that does not exist.
+
+### And when it does exist
+
+Repair it, extend it, or wire it up. Write a second one only when Eric asks for
+one — see [[repair-dont-duplicate]], which is the same rule at the level of a
+single control: *"not add another one fix the one thats there."*
+
+Extracting a shared rule counts as repair; **copying it does not.** When a
+second caller needs the same logic, pull it into one named, tested place and
+point both at it — and finish the job, because extracting a function and
+leaving the original body in place adds a copy instead of removing one.

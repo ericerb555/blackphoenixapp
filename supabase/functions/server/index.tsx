@@ -121,6 +121,8 @@ import { buildQuoteLinkEmail, buildQuoteLinkSms, buildPaymentRequestEmail, build
 import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentReceiptEmail.ts";
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
 import { acceptanceStampOf, withAcceptanceStamp, stampAlreadyApplied } from "./acceptanceMirror.ts";
+import { requirementsFor, requirementsComplete, portalIsGated, capabilitiesFor } from "./portalRequirements.ts";
+import { isRosterKey, mergeRoster } from "./rosterMerge.ts";
 import { activationNotice } from "./inviteAccepted.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
@@ -518,7 +520,7 @@ import stripeConnectRouter from "./stripe-connect.tsx";
 import {
   STAFF_NOTIFICATION_EVENTS, STAFF_NOTIFICATION_EVENT_LABELS, STAFF_NOTIFICATION_EVENT_DESCRIPTIONS,
   loadStaffRecipients, saveStaffRecipients, ownerEmailsFromEnv, isValidEmail,
-  notifyStaff, notifyStaffInBackground, loadStaffNotificationLog,
+  notifyStaff, notifyStaffInBackground, loadStaffNotificationLog, recordProviderSend,
   type StaffRecipient, type StaffNotificationEvent,
 } from "./staff-notifications.tsx";
 import { verifyResendSignature, applyResendEvent, emailIdOf, recordMatches } from "./resendDelivery.ts";
@@ -3758,21 +3760,23 @@ app.get('/make-server-3eae23a6/portal-access', async (c) => {
   }
 });
 
-function intakeTasks(portalType: string, application?: any) {
-  const base = [{ id: 'identity', label: 'Government-issued photo ID', required: true, status: 'pending' }];
-  const contractorRequest = application?.taxClassification?.requestedPath === 'independent_contractor_1099';
-  if (['employee', 'subcontractor', 'vendor'].includes(portalType)) base.push({ id: 'w9_or_tax', label: contractorRequest ? 'W-9 / 1099 contractor documentation (pending classification approval)' : portalType === 'employee' ? 'Employment tax forms (W-4 path)' : 'W-9 / tax documentation', required: true, status: 'pending' });
-  if (['subcontractor', 'vendor', 'property_manager'].includes(portalType)) base.push({ id: 'insurance', label: 'Certificate of insurance', required: true, status: 'pending' });
-  if (portalType === 'employee') base.push({ id: 'background', label: 'Background-check authorization', required: true, status: 'pending' });
-  return base;
-}
+/*
+ * `intakeTasks` lived here and is now `portalRequirements.ts`, with tests.
+ *
+ * It knew four portal types of twelve and only ever produced document
+ * uploads, and the owner-invite path did not call it at all — every one of
+ * the ten people Eric had invited got an empty checklist. The replacement
+ * keeps its task ids exactly (`identity`, `w9_or_tax`, `insurance`,
+ * `background`) so existing intakes map one to one and nothing anybody
+ * already uploaded is reset.
+ */
 
 async function ensureIntake(application: any) {
   const key = `intake:onboarding:${application.id}`;
   const existing = await kv.get(key) as any;
   if (existing) return existing;
   const now = new Date().toISOString();
-  const intake = { id: application.id, applicationId: application.id, applicantEmail: String(application.email || '').toLowerCase(), applicantName: application.name || 'Applicant', portalType: intakePortalType(application), taxClassification: application.taxClassification || null, status: 'pending_documents', requiredTasks: intakeTasks(intakePortalType(application), application), documents: [], createdAt: now, updatedAt: now };
+  const intake = { id: application.id, applicationId: application.id, applicantEmail: String(application.email || '').toLowerCase(), applicantName: application.name || 'Applicant', portalType: intakePortalType(application), taxClassification: application.taxClassification || null, status: 'pending_documents', requiredTasks: requirementsFor(intakePortalType(application), application), documents: [], createdAt: now, updatedAt: now };
   await kv.set(key, intake);
   await kv.set(`intake:email:${intake.applicantEmail}`, intake.applicationId);
   return intake;
@@ -4891,6 +4895,51 @@ app.post('/make-server-3eae23a6/kv/set', async (c) => {
     if (!key) return c.json({ error: 'Key required' }, 400);
     const refused = await requireKvAccess(c, String(key));
     if (refused) return refused;
+
+    /**
+     * THE EMPLOYEE ROSTER IS MERGED, NOT REPLACED.
+     *
+     * `HREmployeeHub` saves with `saveDual('hr_employees', employees)` on every
+     * state change, so this route receives THE WHOLE ARRAY, last write wins.
+     * Measured 2026-12-02: Codey Parsons was added as w9 at $30/hr pay and
+     * $65/hr billed, and a minute later the roster held a different Codey —
+     * w2, $0, $0 — because the screen had rebuilt its array from its own
+     * defaults and saved the lot over the top.
+     *
+     * The failures that shape had: a rate set anywhere but that screen is
+     * reverted by somebody merely having the screen open; two people editing
+     * lose one edit silently; and a browser whose copy predates a new hire
+     * DELETES that person.
+     *
+     * `mergeRoster` keeps any row the incoming array has never heard of, while
+     * letting a real edit win. That turns the worst outcome — your save
+     * deleted a colleague and their pay rate — into the tolerable one, two
+     * people edited the same row and the later won.
+     *
+     * HERE RATHER THAN IN THE SCREEN because the honest fix is per-person
+     * writes, and that means restructuring a live screen's data flow on live
+     * employee records to remove a hazard that can be removed where the write
+     * lands. The per-person route is still the right end state and is on
+     * `tasks/found-not-fixed.md`.
+     *
+     * Only roster keys. Every other key on this route behaves exactly as it
+     * did — this is a generic endpoint and it stays one.
+     */
+    if (isRosterKey(key)) {
+      const stored = await kv.get(String(key)).catch(() => null);
+      const merged = mergeRoster(stored, value);
+      await kv.set(key, merged.rows);
+      if (merged.kept) {
+        /* Said out loud: a save that would have deleted somebody is the thing
+           this is for, and silence would hide how often it happens. */
+        console.log(
+          `[roster] ${key}: kept ${merged.kept} row(s) the browser did not send`
+          + ` (updated ${merged.updated}, added ${merged.added})`,
+        );
+      }
+      return c.json({ success: true, merged: true, kept: merged.kept });
+    }
+
     await kv.set(key, value);
     return c.json({ success: true });
   } catch (error: any) {
@@ -13907,7 +13956,7 @@ app.post('/make-server-3eae23a6/owner-provisioning/invites', async (c) => {
     const priorProv = isResend ? (await kv.get(`owner_provision:${applicationId}`)) as any : null;
     const intake = existingIntake
       ? { ...existingIntake, applicantEmail: email, applicantName: name, applicantPhone: phone, portalType, updatedAt: now }
-      : { id: applicationId, applicationId, applicantEmail: email, applicantName: name, applicantPhone: phone, portalType, status: 'profile_required', ownerProvisioned: true, provisionedBy: actor.user.email, provisionedAt: now, requiredTasks: [], documents: [], profile: { fullName: name, email, phone, completed: false }, planInterest: 'not_selected', createdAt: now, updatedAt: now };
+      : { id: applicationId, applicationId, applicantEmail: email, applicantName: name, applicantPhone: phone, portalType, status: 'profile_required', ownerProvisioned: true, provisionedBy: actor.user.email, provisionedAt: now, requiredTasks: requirementsFor(portalType), documents: [], profile: { fullName: name, email, phone, completed: false }, planInterest: 'not_selected', createdAt: now, updatedAt: now };
     const access = { id: `ACCESS-${crypto.randomUUID()}`, applicationId, email, portalType, applicantName: name, status: 'onboarding', onboardingStatus: intake.status, freeProvisioned: true, provisionedBy: actor.user.email, createdAt: now, updatedAt: now };
     await kv.set(`intake:onboarding:${applicationId}`, intake); await kv.set(`intake:email:${email}`, applicationId); await kv.set(`portal_access:${email}:${portalType}`, access); await kv.set(`owner_provision:${applicationId}`, { ...intake, inviteStatus: 'pending' });
     /*
@@ -14005,8 +14054,31 @@ app.post('/make-server-3eae23a6/owner-provisioning/invites', async (c) => {
             headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ from: `${COMPANY_NAME} <${FROM_EMAIL}>`, reply_to: REPLY_TO_EMAIL, to: [email], subject, html, text }),
           });
-          if (!res.ok) { const errBody = await res.text().catch(() => ''); throw new Error(`Resend send failed (${res.status}): ${errBody}`); }
+          /*
+           * READ THE BODY ON BOTH PATHS, NOT ONLY ON FAILURE.
+           *
+           * Resend's message id is in the success body, and the delivery
+           * webhook matches events to sends BY that id. Reading it only when
+           * the send failed — which is what this did — meant an invite could
+           * never be matched to a `delivered` or a `bounced`, so three
+           * invitations to Joshua Parson produced `inviteStatus: "sent"` and
+           * no way on earth to tell whether any of them arrived.
+           */
+          const providerBody = await res.text().catch(() => '');
+          if (!res.ok) throw new Error(`Resend send failed (${res.status}): ${providerBody}`);
           invitationSent = true; emailProvider = 'resend';
+          /*
+           * Into the one log the webhook scans. Awaited rather than fired off:
+           * it is a single write, and a row that lands after the delivery
+           * event it was meant to be matched against is a row the webhook has
+           * already walked past.
+           */
+          await recordProviderSend({
+            event: 'portal_invite',
+            subject,
+            recipients: [email],
+            providerResponse: providerBody,
+          });
         } else {
           throw new Error('RESEND_API_KEY not configured — using Supabase invite.');
         }
@@ -14018,6 +14090,18 @@ app.post('/make-server-3eae23a6/owner-provisioning/invites', async (c) => {
         emailFallbackReason = `from="${FROM_EMAIL}" — ${brandedError?.message || brandedError}`;
         inviteNotice = `Invite email could NOT be sent from ${FROM_EMAIL}. Resend error: ${brandedError?.message || brandedError}`;
         invitationSent = false; emailProvider = '';
+        /*
+         * A refusal is recorded too, and for the better reason. `inviteNotice`
+         * is returned to whoever is looking at the screen right now and then
+         * gone; this is the row somebody reads next week when an employee says
+         * they never got anything.
+         */
+        await recordProviderSend({
+          event: 'portal_invite',
+          subject: `Portal invitation to ${email}`,
+          recipients: [email],
+          error: String(brandedError?.message || brandedError),
+        });
         console.log(`❌ [PortalInvite] Branded Resend send failed (NO numbered fallback): ${emailFallbackReason}`);
       }
     }
@@ -14523,7 +14607,20 @@ app.get('/make-server-3eae23a6/intake/my-onboarding', async (c) => {
     }
     if (!applicationId) return c.json({ success: true, intake: null, access: null });
     const intake = await kv.get(`intake:onboarding:${applicationId}`);
-    return c.json({ success: true, intake, access: intake ? { applicationId, portalType: intake.portalType, status: intake.status } : null });
+    /*
+     * WHAT THIS PORTAL IS FOR, sent alongside what they still owe us.
+     *
+     * Eric: "they should give the new person to get the portal full
+     * functioning and offer them what they can do". A checklist on its own
+     * says what somebody must hand over and never what they get for it, which
+     * is the wrong first impression of a tool they are being asked to use.
+     *
+     * Every line is taken from a tab that exists in that portal's own view —
+     * see portalRequirements.ts. A welcome list promising something that is
+     * not there is worse than none.
+     */
+    const can = capabilitiesFor(intake?.portalType);
+    return c.json({ success: true, intake, capabilities: can, gated: portalIsGated(intake?.portalType), access: intake ? { applicationId, portalType: intake.portalType, status: intake.status } : null });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to load onboarding.' }, 500); }
 });
 
@@ -14559,17 +14656,39 @@ app.post('/make-server-3eae23a6/intake/my-onboarding/profile', async (c) => {
       [intake.portalType, ...invitedAccess.map((a: any) => a?.portalType)].filter(Boolean),
     ));
     let access: any = null;
+    /* Per portal inside the loop; this is the one the PAGE is about, which is
+       what decides where it sends them next. */
+    let holdForDocuments = false;
     for (const portalType of portalTypes) {
       const accessKey = `portal_access:${emailLc}:${portalType}`;
       const prior = await kv.get(accessKey) as any;
-      const updated = { ...(prior || {}), applicationId, email: emailLc, portalType, applicantName: fullName, status: 'active', onboardingStatus: 'active', freeProvisioned: Boolean(intake.ownerProvisioned), updatedAt: now, createdAt: prior?.createdAt || now };
+      /**
+       * A FINISHED PROFILE IS NOT A FINISHED ONBOARDING, on a gated portal.
+       *
+       * Eric, asked whether to hold everybody at the checklist or nobody:
+       * "Gate only where it matters." It matters where the paperwork is what
+       * makes the work lawful or insured — an employee must not be taking
+       * shifts before a background authorisation, a subcontractor must not be
+       * on a site before a certificate of insurance. It does not matter for a
+       * customer invited to read a quote.
+       *
+       * Nothing here strands anybody: the document review route already flips
+       * the intake to 'active' once every required task is approved, and
+       * `syncPortalAccess` carries that to the access record. This only stops
+       * the profile step ALONE opening a gated portal.
+       */
+      const outstanding = portalIsGated(portalType) && !requirementsComplete(intake.requiredTasks);
+      const reached = outstanding ? 'onboarding' : 'active';
+      const updated = { ...(prior || {}), applicationId, email: emailLc, portalType, applicantName: fullName, status: reached, onboardingStatus: outstanding ? (intake.status || 'pending_documents') : 'active', freeProvisioned: Boolean(intake.ownerProvisioned), updatedAt: now, createdAt: prior?.createdAt || now };
       await kv.set(accessKey, updated);
       // The response keeps returning the intake's own portal so existing
       // callers (which redirect using `access.portalType`) are unchanged.
-      if (portalType === intake.portalType) access = updated;
+      if (portalType === intake.portalType) { access = updated; holdForDocuments = outstanding; }
     }
     if (['subscription', 'maintenance', 'both'].includes(planInterest)) await kv.set(`plan_interest:${String(user.email).toLowerCase()}`, { email: String(user.email).toLowerCase(), name: fullName, phone, company, address, portalType: intake.portalType, planInterest, source: 'owner-provisioned-onboarding', status: 'requested', applicationId, requestedAt: now });
-    return c.json({ success: true, intake: stripBase64(intake), access, next: 'portal' });
+    /* 'documents' rather than 'portal' when the checklist is still open, so
+       the page lands them on the thing they have left to do. */
+    return c.json({ success: true, intake: stripBase64(intake), access, next: holdForDocuments ? 'documents' : 'portal' });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to save your profile.' }, 500); }
 });
 
@@ -17045,7 +17164,7 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       try { return await load(); } catch { return fallback; }
     };
 
-    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets] = await Promise.all([
+    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets, estimates] = await Promise.all([
       safe(() => kv.getByPrefix('payment:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('quote:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('invoice:') as Promise<any[]>, []),
@@ -17062,6 +17181,8 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       safe(() => kv.getByPrefix('hr_employees_') as Promise<any[] | null>, null),
       /* Where the pay rate payroll multiplies by actually lives. */
       safe(() => kv.getByPrefix('time_employee:') as Promise<any[]>, []),
+      /* Junk prices somebody asked us to confirm. */
+      safe(() => kv.getByPrefix('estimate:') as Promise<any[]>, []),
     ]);
 
     /**
@@ -17084,6 +17205,7 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       portalAccess: access || [],
       employees,
       timesheets: timesheets || [],
+      estimates: estimates || [],
       now: new Date(),
     });
 
@@ -17806,6 +17928,48 @@ async function approveQuoteOnActivation(
  * "is this job active", so the stub is stamped for provenance only and the
  * work request stays the truth. See tasks/found-not-fixed.md.
  */
+/**
+ * ADVANCE ONE JOB TO ACTIVE, and the only place that decides what that means.
+ *
+ * Extracted so a JUNK deposit can do the same thing a quote deposit does.
+ * Eric, 2026-12-02: "lets make number 3 real".
+ *
+ * The two deposits resolve their job differently — a quote deposit through
+ * `payment.quoteId` → `quote.workRequestId`, a junk deposit through
+ * `estimate.workRequestId` — and that is the only difference between them. The
+ * forward-only rule, the status it lands on and the provenance it stamps are
+ * one answer here rather than two that drift. The comment above is emphatic
+ * that there must be one answer to "is this job active"; a second copy keyed
+ * off estimates would have been exactly that.
+ */
+async function advanceJobToActive(
+  workRequestId: string,
+  how: { activatedBy: string; paymentId?: string | null; jobId?: string },
+): Promise<{ moved: boolean; to?: string; workRequestId?: string }> {
+  const wrId = String(workRequestId || '').trim();
+  if (!wrId) return { moved: false };
+
+  const wr = await kv.get(`wr:${wrId}`).catch(() => null) as any;
+  if (!wr?.id) return { moved: false };
+
+  const status = String(wr.status || '').trim().toLowerCase();
+  /* Already active, or further along. Forward only. */
+  if (ACTIVE_OR_LATER.includes(status)) {
+    return { moved: false, to: status, workRequestId: wrId };
+  }
+
+  const now = new Date().toISOString();
+  await persistWorkRequest({
+    ...wr,
+    status: 'approved',
+    depositPaidAt: wr.depositPaidAt || now,
+    activatedBy: how.activatedBy,
+    activatedFromPaymentId: how.paymentId || null,
+    updated_at: now,
+  });
+  return { moved: true, to: 'approved', workRequestId: wrId };
+}
+
 async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean; to?: string; workRequestId?: string }> {
   const quoteId = String(payment?.quoteId || '').trim();
   if (!quoteId) return { moved: false };
@@ -17814,27 +17978,25 @@ async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean;
   const workRequestId = String(quote?.workRequestId || '').trim();
   if (!workRequestId) return { moved: false };
 
-  const wr = await kv.get(`wr:${workRequestId}`).catch(() => null) as any;
-  if (!wr?.id) return { moved: false };
-
-  const status = String(wr.status || '').trim().toLowerCase();
-  /* Already active, or further along. Forward only. */
-  if (ACTIVE_OR_LATER.includes(status)) {
-    return { moved: false, to: status, workRequestId };
-  }
-
-  const now = new Date().toISOString();
-  await persistWorkRequest({
-    ...wr,
-    status: 'approved',
-    depositPaidAt: wr.depositPaidAt || now,
+  /*
+   * Resolving the job is this function's only job now; moving it is
+   * `advanceJobToActive`, shared with the junk deposit. The forward-only rule
+   * and the status it lands on used to be written out here as well, which was
+   * two answers to "is this job active" the moment the junk path needed one.
+   */
+  const moved = await advanceJobToActive(workRequestId, {
     activatedBy: 'deposit',
-    activatedFromPaymentId: payment?.id || null,
-    updated_at: now,
+    paymentId: payment?.id || null,
   });
+  if (!moved.moved) return moved;
 
-  /* Provenance on the stub, so the two records at least agree about when. */
-  const jobId = String(quote?.jobId || wr.jobId || '').trim();
+  const wr = await kv.get(`wr:${workRequestId}`).catch(() => null) as any;
+  const now = new Date().toISOString();
+
+  /* Provenance on the stub, so the two records at least agree about when.
+     `wr?.` because the record is re-read after the move — it was certainly
+     there a moment ago, and a stamp is not worth throwing over. */
+  const jobId = String(quote?.jobId || wr?.jobId || '').trim();
   if (jobId) {
     try {
       const job = await kv.get(`job:${jobId}`).catch(() => null) as any;
@@ -19389,6 +19551,66 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
         ? { ...wr, crewPlannedAt: now, crewBookingId, updated_at: now }
         : { ...wr, status: 'in-progress', crewAssignedAt: now, crewBookingId, updated_at: now };
     await persistWorkRequest(updated);
+
+    /**
+     * AND THE ESTIMATE FOLLOWS, so the customer is not told a different day.
+     *
+     * Eric, 2026-12-02: "4 needs intergration".
+     *
+     * A junk job can be scheduled twice over. The customer picks a slot on
+     * their estimate, which stamps `scheduledFor` and is what their portal
+     * shows them; the office books a crew here, which writes appointments and
+     * is what the board shows. Nothing connected the two, so the moment Eric
+     * moved a crew the customer's page still displayed the slot they chose
+     * last week — two answers to "when are you coming", and the wrong one
+     * facing the customer.
+     *
+     * THE OFFICE'S BOOKING IS THE TRUTH. A slot the customer picked is a
+     * preference; a crew with a named person on a named day is a commitment
+     * somebody has made. So this copies one way, from here to the estimate,
+     * and never back.
+     *
+     * The earliest day booked, because a two-day job starts on the first of
+     * them and that is the day somebody is waiting in for.
+     *
+     * Not done when recording the past: a day already worked is not a day to
+     * tell a customer to expect anybody.
+     */
+    const fromEstimate = String(wr.estimateId || '').trim();
+    if (fromEstimate && made.length && !recordingThePast) {
+      try {
+        const first = made
+          .slice()
+          .sort((a: any, b: any) => String(a.date || '').localeCompare(String(b.date || ''))
+            || String(a.time || '').localeCompare(String(b.time || '')))[0];
+        const est = await kv.get(`estimate:${fromEstimate}`).catch(() => null) as any;
+        if (est?.id && first?.date) {
+          await kv.set(`estimate:${fromEstimate}`, {
+            ...est,
+            scheduledFor: {
+              date: String(first.date),
+              time: String(first.time || ''),
+              employeeId: String(first.employeeId || ''),
+              employeeName: String(first.employeeName || ''),
+              hours: Number(first.estimatedHours) || 0,
+              /* Said on the record, because "who decided this" is the first
+                 question when a customer says they were told another day. */
+              setBy: 'office-crew-booking',
+              setAt: now,
+            },
+            appointmentId: String(first.id || ''),
+            crewBookingId,
+            updatedAt: now,
+          });
+          console.log(`[crew] estimate ${fromEstimate} now says ${first.date} ${first.time || ''}`.trim());
+        }
+      } catch (err: any) {
+        /* The crew is booked either way — that is the durable half. A stale
+           estimate is visible to the customer, which is bad, and losing the
+           booking would be worse. */
+        console.log(`[crew] could not update estimate ${fromEstimate}:`, err?.message || err);
+      }
+    }
 
     try {
       notifyStaffInBackground('work_request', {
@@ -22229,7 +22451,16 @@ async function settleJunkDeposit(opts: {
   paymentId: string;
   session: any;
   estimateId: string;
-}): Promise<{ ok: boolean; already: boolean; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  already: boolean;
+  error?: string;
+  /* Whether the deposit moved the job to active, and which job — see the
+     activation block below. Optional because the early refusals never got
+     far enough to know. */
+  jobActivated?: boolean;
+  workRequestId?: string | null;
+}> {
   const { paymentId, session, estimateId } = opts;
 
   if (String(session?.payment_status || '') !== 'paid') {
@@ -22251,6 +22482,51 @@ async function settleJunkDeposit(opts: {
   if (!stamped.changed) return { ok: true, already: true };
 
   await kv.set(`estimate:${estimate.id}`, stamped.record);
+
+  /**
+   * AND THE JOB GOES ACTIVE, the same way a quote deposit does it.
+   *
+   * Eric, 2026-12-02: "lets make number 3 real".
+   *
+   * `junkDeposit.ts` is keyed entirely on the estimate — `junk_estimate_id`,
+   * `estimate.deposit.paidAt` — so a paid junk deposit marked the estimate and
+   * left the job `pending`. On the construction side a paid deposit is what
+   * makes a job active and opens crew booking, so the junk path had money in
+   * and a job nobody could put a crew on.
+   *
+   * `advanceJobToActive` is the shared rule: forward only, lands on
+   * `approved`, stamps why it moved, and writes through `persistWorkRequest`
+   * so the record the dashboard counts is the one that changes. A second copy
+   * keyed off estimates would have been a second answer to "is this job
+   * active", which the note on that function is emphatic about.
+   *
+   * Best effort AFTER the estimate and before the office is told: the money is
+   * recorded either way, and a job that failed to advance is visible as a paid
+   * deposit on a pending job rather than as silence.
+   */
+  let jobMoved: { moved: boolean; to?: string; workRequestId?: string } = { moved: false };
+  const junkJobId = String(estimate.workRequestId || '').trim();
+  if (junkJobId) {
+    try {
+      jobMoved = await advanceJobToActive(junkJobId, {
+        activatedBy: 'junk-deposit',
+        paymentId,
+      });
+      console.log(
+        `[junk-deposit] estimate ${estimate.id} paid — job ${junkJobId} `
+        + (jobMoved.moved ? 'is now approved' : `left at ${jobMoved.to || 'unknown'}`),
+      );
+    } catch (err: any) {
+      console.log(`[junk-deposit] could not advance job ${junkJobId}:`, err?.message || err);
+    }
+  } else {
+    /*
+     * An estimate priced before the conversion existed has no job behind it.
+     * Said out loud rather than passed over: the deposit is real and somebody
+     * has to open the work by hand.
+     */
+    console.log(`[junk-deposit] estimate ${estimate.id} paid with no job attached — nothing to advance`);
+  }
 
   /* The payment record follows the estimate, not the other way round. */
   const payment = await kv.get(`payment:${paymentId}`) as any;
@@ -22310,7 +22586,10 @@ async function settleJunkDeposit(opts: {
   }
 
   console.log(`[junk-deposit] ${estimateId} deposit paid ($${JUNK_DEPOSIT_DOLLARS})`);
-  return { ok: true, already: false };
+  /* Whether the job moved travels with the result, so a caller can say "booked
+     and active" rather than guessing, and so a job that did not advance is
+     visible to whoever is reading the response. */
+  return { ok: true, already: false, jobActivated: jobMoved.moved, workRequestId: junkJobId || null };
 }
 
 /**

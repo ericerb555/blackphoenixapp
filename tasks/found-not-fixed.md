@@ -1573,6 +1573,32 @@ route on the money path, and Eric was mid-incident. It should be done deliberate
 rather than at the end of a diagnosis — and the webhook should be fixed first, so
 the sweep is a safety net rather than the primary mechanism.
 
+### DONE — verified running, 2026-12-02
+
+Built by another session on Eric's "build the tick", and measured here rather
+than taken on trust:
+
+- `cron.job` holds `payments-reconcile-tick`, `*/5 * * * *`, active.
+- `cron.job_run_details` for it: **36 runs in the last three hours, all
+  succeeded** — which is exactly every five minutes with none missed.
+- But pg_cron reports success merely for QUEUEING an async `net.http_post`,
+  which is the trap recorded against the storage backup above. So the
+  responses were checked too: `net._http_response` holds **249 replies in
+  three hours and every one is 200**, no failures at all.
+- One body reads `{"success":true,"verdict":"alive","minutesSince":6.96}` —
+  so the webhook that had been dead for 21 hours is delivering again.
+
+The route is `/payments/cron-reconcile`, gated on `X-Payments-Cron-Secret`
+against `private_cron_config` and on the public allowlist, which is the shape
+this entry asked for.
+
+LEFT AS-IS deliberately: `/payments/reconcile-pending` is still
+admin-only and still the right thing for a person pressing a button. The tick
+is the safety net, not its replacement.
+
+**Do not build this again.** The entry above is kept because the reasoning is
+worth reading, not because the work is outstanding.
+
 
 ---
 
@@ -1738,6 +1764,20 @@ live database. It writes no customer data and changes no effective privilege
 on production, but it is not the kind of thing to apply unasked — and the way
 to prove the claim first is a branch, which is where it was measured.
 
+**And a second limitation, found 2026-12-02 trying to use a branch again.**
+Even with the grants fixed, a preview branch cannot AUTHENTICATE anybody
+through this server, so every admin route is unreachable. A freshly minted
+access token for a branch user with `app_metadata.role = owner` was refused:
+
+    [authgate] BLOCK POST /make-server-3eae23a6/owner-provisioning/invites tier=user signedIn=false
+
+The token was valid — it was issued by that branch seconds earlier, and the
+legacy service-role key created the user fine. What the server resolves it
+with is the INJECTED `sb_secret_...` key, and `intakeActor` came back empty.
+So a branch can exercise public routes and the store, and stops at anything
+behind the auth gate. Worth establishing properly rather than assumed: the
+last guess about this key format was wrong.
+
 ## `ad-studio` hangs the smoke run, intermittently
 
 Noticed 2026-12-02 while running `npm run precommit` three times over the same
@@ -1815,9 +1855,40 @@ minimum a version check so a stale array is refused instead of applied.
 `'1099'`. Line 245 coerces anything that is not `'w9'` back to `'w2'`, so
 writing the literal "1099" silently files a contractor as a W-2 employee.
 
-**Why it is not fixed here:** it is a rewrite of how an existing screen
+**Why it was not fixed when found:** it is a rewrite of how an existing screen
 persists, on live employee records, and Eric had asked for one person's rates
 rather than a refactor.
+
+### PARTLY FIXED — 2026-12-02, the deleting half
+
+`/kv/set` now MERGES a roster write instead of replacing it
+(`rosterMerge.ts`, 14 tests). Any row the incoming array has never heard of
+survives; a real edit still wins.
+
+That removes the failure that actually happened — a browser loaded before Codey
+existed, sent an array without him, and took him and both his rates with it —
+and turns it into the tolerable one: two people edit the same row and the later
+save wins.
+
+Done at the route rather than in the screen because the honest fix means
+restructuring a live screen's data flow on live employee records, to remove a
+hazard that can be removed where the write lands. Only roster keys are
+affected; `/kv/set` serves 113 keys and every other one behaves exactly as it
+did.
+
+Also handled: an EMPTY incoming array is no longer a delete-all. React state
+initialises to `[]` and the save effect fires on mount, so a screen whose load
+failed would previously have wiped the roster on its first save.
+
+**Still outstanding, and still the right end state:** per-person writes, so two
+people editing the same row cannot silently lose one of the edits. The merge
+makes that a lost field rather than a lost colleague, which is the difference
+between a nuisance and a payroll error.
+
+**And the same shape exists elsewhere.** `saveDual` posts whole arrays for
+every key it owns — `hr_payroll` is right beside the roster and has had no
+equivalent protection. Worth auditing which of those keys are lists that more
+than one person edits.
 ## Invite emails are sent through a path that records nothing
 
 Found 2026-12-02, chasing why Joshua Parson could not sign in. He was invited
@@ -1869,3 +1940,4 @@ the endpoint being registered in Resend:
 
 **Not a live-data task.** Step 2 is a backend change on a live sending path, so
 it wants a branch first per §12. Step 1 writes no customer data.
+

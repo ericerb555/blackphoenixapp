@@ -533,3 +533,89 @@ test('rubbish in the timesheet list is skipped, and absent says nothing', () => 
   assert.deepEqual(rateItems(undefined), []);
   assert.deepEqual(rateItems([]), []);
 });
+
+/* ── a junk estimate asking to be confirmed ──────────────────────────────── */
+
+/*
+ * Eric, 2026-12-02, looking at the junk activity: "why am i not getting the
+ * requests?" Because asking for confirmation wrote an alert and sent an email
+ * and nothing else -- workRequestId was null on all eight estimates in
+ * production, so four requests sat unread since 14 November.
+ */
+const NOW_EST = new Date("2026-12-02T23:00:00.000Z");
+const estItems = (estimates) =>
+  attentionItems({ estimates, payments: [], quotes: [], invoices: [], workRequests: [], now: NOW_EST })
+    .filter((i) => i.kind === 'estimates-awaiting-confirmation');
+
+test('A REQUEST NOBODY ANSWERED IS RAISED', () => {
+  const items = estItems([{
+    id: 'est_1', status: 'confirmation-requested',
+    confirmationRequestedAt: '2026-11-20T01:15:29.017Z',
+  }]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].count, 1);
+  assert.equal(items[0].severity, 'urgent', 'twelve days is not a soon');
+  assert.match(items[0].title, /1 junk estimate asked us to confirm a price/);
+  assert.match(String(items[0].detail), /waited 12 days/);
+  /*
+   * The REQUESTS, not the pricer. Eric: "when i click it it brings me to the
+   * pricer it self? it should bring me to veiw the requests?" The pricer makes
+   * a price; JunkPricerActivityPanel lists what people have asked for, and it
+   * lives in the owner dashboard's Junk & Demo Rates tab.
+   */
+  assert.equal(items[0].route, 'admin-dashboard?tab=trash-rates');
+});
+
+test('ONE THAT OPENED A JOB DROPS OFF — the rule clears itself', () => {
+  /*
+   * This is what makes the item worth having rather than a permanent badge:
+   * the moment a request converts it gains a workRequestId, leaves here, and
+   * the work request takes over through 'work-requests-unquoted'.
+   */
+  assert.deepEqual(estItems([{
+    id: 'est_1', status: 'confirmation-requested',
+    confirmationRequestedAt: '2026-11-20T01:15:29.017Z',
+    workRequestId: 'wr_123',
+  }]), []);
+});
+
+test('today reads as soon, not urgent', () => {
+  const items = estItems([{
+    id: 'est_1', status: 'confirmation-requested',
+    confirmationRequestedAt: '2026-12-02T09:00:00.000Z',
+  }]);
+  assert.equal(items[0].severity, 'soon');
+  assert.match(String(items[0].detail), /Came in today/);
+});
+
+test('an estimate nobody asked us to confirm is not a request', () => {
+  for (const status of ['priced', 'needs-visit', 'expired', 'closed', '']) {
+    assert.deepEqual(estItems([{ id: 'e', status }]), [], status || '(blank)');
+  }
+});
+
+test('the age falls back to createdAt when nobody stamped the ask', () => {
+  const items = estItems([{
+    id: 'est_1', status: 'confirmation-requested', createdAt: '2026-11-30T01:00:00.000Z',
+  }]);
+  assert.match(String(items[0].detail), /waited 2 days/);
+});
+
+test('four of them reads as four, which is what Eric actually has', () => {
+  const four = [1, 2, 3, 4].map((n) => ({
+    id: `est_${n}`,
+    status: 'confirmation-requested',
+    confirmationRequestedAt: '2026-11-14T17:24:18.856Z',
+  }));
+  const items = estItems(four);
+  assert.equal(items[0].count, 4);
+  assert.match(items[0].title, /4 junk estimates asked us to confirm/);
+  assert.match(String(items[0].detail), /waited 18 days/);
+});
+
+test('rubbish and absence say nothing', () => {
+  assert.deepEqual(estItems(undefined), []);
+  assert.deepEqual(estItems([]), []);
+  assert.deepEqual(estItems([null, undefined, {}, 'junk', { status: 'confirmation-requested' }]), [],
+    'a record with no id is not a request');
+});

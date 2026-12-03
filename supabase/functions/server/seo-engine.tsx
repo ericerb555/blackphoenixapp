@@ -15,6 +15,9 @@ import { Hono } from "npm:hono@4.13.19";
 import * as kv from "./kv_store.tsx";
 import { loadBrandContext } from "./content-studio.tsx";
 import { recordedOpenAIFetch } from "./aiLedger.ts";
+import {
+  verdictFor, pricerCallToAction, PRICER_PATH, linksToPricer,
+} from "./junkSeoGuard.ts";
 
 export const seoEngineRouter = new Hono();
 
@@ -321,6 +324,59 @@ seoEngineRouter.post(`${PREFIX}/seo-engine/articles/generate`, async (c) => {
       createdAt: now,
       updatedAt: now,
     };
+    /**
+     * JUNK REMOVAL PAGES ARE CHECKED, AND THEY END AT THE PRICER.
+     *
+     * Eric, 2026-12-02: he asked for an agent to promote the junk pricer. This
+     * engine already wrote articles and had never been run — zero keywords and
+     * zero articles in production — and it did not know the pricer existed, so
+     * a page about junk removal gave the reader nowhere to go.
+     *
+     * The CALL TO ACTION IS BUILT IN CODE (`pricerCallToAction`), not left to
+     * the model: it is a URL and a sentence that have to be exactly right, and
+     * the same division holds here as everywhere else in this codebase — the
+     * model writes prose, code decides anything that has to be true.
+     *
+     * Then `verdictFor` reads what the model actually wrote. Three sentences
+     * it must never produce: a price (only the pricer may quote, and the rates
+     * moved at 00:13 this morning), invented proof, or a promise about when a
+     * truck turns up. The problems are STORED ON THE ARTICLE rather than
+     * thrown, because a draft nobody can see is worse than a flagged one — the
+     * queue is draft → scheduled → published and a human is the next step
+     * either way.
+     *
+     * Only junk pages are touched. This engine writes for the whole business
+     * and a bathroom article has no reason to carry a junk link.
+     */
+    const aboutJunk = /\b(?:junk|rubbish|debris|haul[- ]?away|clear[- ]?out|cleanout|demo(?:lition)?|dumpster|trash)\b/i
+      .test(`${keyword} ${article.title} ${article.contentHtml}`);
+
+    if (aboutJunk) {
+      const site = String(website || "https://theblackphoenixcompany.com");
+      if (!linksToPricer(article.contentHtml)) {
+        const cta = pricerCallToAction(site, body.town);
+        article.contentHtml = `${article.contentHtml}\n<p>${cta}</p>`;
+      }
+      const verdict = verdictFor(
+        { title: article.title, body: article.contentHtml, town: body.town, zip: body.zip },
+        { milesFromBase: Number(body.milesFromBase), radiusMiles: Number(body.radiusMiles) },
+      );
+      (article as any).junkGuard = {
+        ok: verdict.ok,
+        problems: verdict.problems,
+        pricerPath: PRICER_PATH,
+        checkedAt: now,
+      };
+      /* Said out loud, because a flagged draft that looks like a clean one is
+         how something unchecked reaches a public page. */
+      if (!verdict.ok) {
+        console.log(
+          `[SEO Engine] junk draft ${article.id} has ${verdict.problems.length} problem(s): `
+          + verdict.problems.map((pr: any) => pr.kind).join(", "),
+        );
+      }
+    }
+
     await kv.set(`${ART_PREFIX}${article.id}`, JSON.stringify(article));
     return c.json({ success: true, article });
   } catch (error) {
