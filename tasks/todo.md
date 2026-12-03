@@ -12707,3 +12707,101 @@ sender.
 ## Status
 
 PLAN ONLY — not started, pending Eric's go-ahead.
+
+---
+
+# Quote → actual → learn: plan, 2026-12-03
+
+Eric: *"once he is added to a job it should track this acutal rate and the bill
+out rate i set, and then it will be comparied to the quote so we can learn an
+grow better at quoting so the ai generator agent needs to learn and tweet
+quote to how we enter them so we can make money and learn the materails needed
+to build out certain projects"*.
+
+## Most of this is already built — survey first
+
+- **Both rates already exist** on `time_employee:<id>`: `payRate` and
+  `billRate`, admin-only to set, with fields in the HR hub.
+- **`jobOutcome.ts` already compares quoted against actual**, and is tested.
+  Its governing rule is the right one and must not be weakened: *unknown is
+  not zero*. A job missing its labour or materials reports "not enough data"
+  rather than a number, because the report it replaced said every job was 100%
+  profitable by treating missing costs as zero.
+- **Labour is already measured from the punch clock.** `labourOnJob` reads
+  time entries and their allocations — so tagging Codey's shift to a job (the
+  panel shipped today) already feeds this comparison. A missing pay rate is
+  counted as missing, not as free labour.
+- **`varianceByTask` already groups variance by trade**, and **`proposeRate`
+  already writes the recommendation in plain English** — "across N finished
+  jobs, framing took 41h against 30h quoted, 37% over" — gated behind
+  `MIN_JOBS_TO_LEARN = 5`.
+- A route exists at `/work-orders/completion-reports`.
+
+So this is not a build from scratch. It is four gaps.
+
+## The gaps
+
+**1. The bill-out rate is tracked nowhere.** `billRate` is settable in the HR
+hub and read by nothing — every figure in `jobOutcome` uses `payRate`. So the
+system knows what a job COST and never what it should have BILLED, which is
+half of Eric's sentence and the half that decides whether a quote made money.
+
+**2. The learning loop is open.** `proposeRate` produces proposals and nothing
+applies them; the quote generator does not read them. Worse, the endpoint
+takes the CURRENT hours-per-unit as a query parameter
+(`Number(c.req.query('rate_' + v.key)) || 0`), and `proposeRate` returns null
+when that is 0 — so unless a caller passes every current rate, it proposes
+nothing at all and looks like it has learned nothing.
+
+**3. Materials are not learned.** They are only "measured" when a purchase
+order happens to be linked to the job. Nothing accumulates "a deck of this
+size took this much lumber", which is the second half of what Eric asked for.
+
+**4. There is not enough data yet, and that is fine.** `MIN_JOBS_TO_LEARN = 5`
+and a job only enters the report once it has a PAID invoice. Michael's job has
+a deposit, not a paid invoice. So the learning pays off after roughly five
+finished jobs — which is the argument for building the CAPTURE now and the
+proposals later, not the other way round.
+
+## Steps, smallest first
+
+**1. Make the bill rate real.** Carry `billRate` through `jobOutcome`
+alongside `payRate`: cost at pay, revenue at bill, and the gap between them as
+the margin the quote assumed. Keep "unknown is not zero" — an employee with no
+bill rate is counted as missing, not as zero revenue.
+*Server, pure arithmetic in a tested module. Extend `jobOutcome.test`.*
+
+**2. Close the query-parameter hole.** The endpoint should read the current
+hours-per-unit from wherever the estimator actually keeps them rather than
+expecting the caller to pass them, so a proposal is possible without the
+caller already knowing every rate.
+*Server. Test: a request with no query parameters still returns proposals.*
+
+**3. One screen that shows quoted against actual per job,** with the
+measured/estimated/unknown labels intact, so "did we make money on Michael's"
+is a lookup. Mount on the tab that owns the job, not a new route.
+*Frontend only.*
+
+**4. Apply a proposal, deliberately.** A proposal becomes a new quoting rate
+only when Eric presses something — never automatically. Record who applied it
+and what it was before, because a rate that changed itself is a rate nobody
+can explain to a customer.
+*Server + small UI.*
+
+**5. Materials, last.** Accumulate what a finished job actually consumed from
+its linked purchase orders and receipts, keyed by project type, so a deck of a
+given size proposes a materials list. Needs several finished jobs before it
+says anything, same as rates.
+*Design this properly once 1–4 are in and there is data to look at.*
+
+## The rule to hold on to
+
+No arithmetic in a language model. `jobOutcome.ts` says it already: quoted
+against actual is subtraction, and a model doing subtraction on money is a
+worse calculator with a confident tone. The model's job is to read a finished
+variance and say why — not to compute it, and not to set a margin.
+
+## Status
+
+PLAN ONLY — not started, pending Eric's go-ahead. Step 1 is the one that
+unblocks the rest.
