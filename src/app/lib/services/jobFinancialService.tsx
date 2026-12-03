@@ -2,10 +2,27 @@
  * Job Financial Service
  * Real-time tracking of hours, purchases, materials, and vendors per job
  *
- * Persistence model: localStorage acts as a synchronous hot cache so the (sync)
- * public API keeps working, while every write is mirrored to the server and the
- * whole dataset can be re-hydrated from the server on app load. This makes job
- * financial data durable and shared across devices instead of browser-local.
+ * PERSISTENCE: THE SERVER. THE CACHE IS MEMORY, NOT DISK.
+ *
+ * It used to be `localStorage`, as a synchronous hot cache behind a sync public
+ * API, mirrored to the server on every write. The server half was right and is
+ * unchanged. The disk half was not: CodeQL raised
+ * `js/clear-text-storage-of-sensitive-data` (high) on 2026-12-02 for writing
+ * `employeeName` to browser storage in clear text, and it was correct to. An
+ * employee's name, the hours they worked and what they were paid for them is
+ * exactly what that rule exists for, and it was sitting unencrypted on whatever
+ * machine happened to open the screen — including a shared office desktop.
+ *
+ * The alert was NEW rather than latent noise: `addTimeEntry` had no callers at
+ * all until the job detail view gave it some, so nothing had ever flowed
+ * through it. The feature is what made the exposure real.
+ *
+ * A `Map` keeps the API synchronous exactly as `localStorage` did — the reason
+ * the cache existed — while `hydrateFromServer()` fills it on load and every
+ * write still mirrors to `/job-financials/kv`. What is lost is survival across
+ * a page reload without a round trip, which the hydrate already does anyway.
+ *
+ * NOTHING OUTSIDE THIS FILE READ THOSE KEYS; checked before the change.
  */
 
 import { publicAnonKey } from '../../utils/supabase/info';
@@ -13,6 +30,20 @@ import { supabase } from '../../lib/supabase';
 import { API_BASE_URL } from '../apiConfig';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
+
+/**
+ * The hot cache. Memory, so nothing sensitive is written to disk.
+ *
+ * Module scope rather than instance, because the service is a singleton and a
+ * second instance sharing one server store but not one cache would read stale
+ * values it had just written.
+ */
+const cache = new Map<string, unknown>();
+
+/** Read a cached family. Shape is the caller's business, as it was. */
+function cacheGet<T>(key: string, fallback: T): T {
+  return cache.has(key) ? (cache.get(key) as T) : fallback;
+}
 /**
  * The signed-in user's token, not the publishable key.
  *
@@ -187,12 +218,12 @@ class JobFinancialService {
   private logsKey = 'job_activity_logs';
   private foldersKey = 'job_folders';
 
-  // Write-through: update the synchronous localStorage cache and mirror to server.
+  // Write-through: update the synchronous in-memory cache and mirror to server.
   private write(key: string, value: any): void {
     try {
-      localStorage.setItem(key, JSON.stringify(value));
+      cache.set(key, value);
     } catch (err) {
-      console.error(`[jobFinancialService] localStorage write failed for ${key}:`, err);
+      console.error(`[jobFinancialService] cache write failed for ${key}:`, err);
     }
     // Fire-and-forget server persistence so the sync API is not blocked.
     // The header is resolved in a `then` rather than awaited, because this
@@ -208,7 +239,7 @@ class JobFinancialService {
       );
   }
 
-  // Pull the full server snapshot into the localStorage cache. Call on app load
+  // Pull the full server snapshot into the in-memory cache. Call on app load
   // before reading so the sync getters return server-backed data.
   async hydrateFromServer(): Promise<void> {
     try {
@@ -223,7 +254,7 @@ class JobFinancialService {
       for (const entry of json.entries) {
         if (entry && typeof entry.key === 'string') {
           try {
-            localStorage.setItem(entry.key, JSON.stringify(entry.value));
+            cache.set(entry.key, entry.value);
           } catch (err) {
             console.error(`[jobFinancialService] cache write failed for ${entry.key}:`, err);
           }
@@ -236,7 +267,7 @@ class JobFinancialService {
 
   // Get all job financials
   getAllJobs(): JobFinancialSummary[] {
-    const data = localStorage.getItem(this.storageKey);
+    const data = cacheGet<JobFinancialSummary[] | null>(this.storageKey, null);
     /*
      * NO JOBS IS NO JOBS.
      *
@@ -251,7 +282,7 @@ class JobFinancialService {
      * An empty tracker reads as empty now, which is the truth until somebody
      * logs an hour against a real job.
      */
-    return data ? JSON.parse(data) : [];
+    return data || [];
   }
 
   // Get single job
@@ -333,8 +364,7 @@ class JobFinancialService {
   }
 
   getTimeEntries(jobId: string): TimeEntry[] {
-    const data = localStorage.getItem(`time_entries_${jobId}`);
-    return data ? JSON.parse(data) : [];
+    return cacheGet(`time_entries_${jobId}`, []);
   }
 
   /**
@@ -392,8 +422,7 @@ class JobFinancialService {
    * is a picture with a sentence attached.
    */
   getNotes(jobId: string): JobNote[] {
-    const data = localStorage.getItem(`notes_${jobId}`);
-    return data ? JSON.parse(data) : [];
+    return cacheGet(`notes_${jobId}`, []);
   }
 
   addNote(jobId: string, note: Omit<JobNote, 'id' | 'at'>): void {
@@ -432,8 +461,7 @@ class JobFinancialService {
   }
 
   getPurchases(jobId: string): PurchaseEntry[] {
-    const data = localStorage.getItem(`purchases_${jobId}`);
-    return data ? JSON.parse(data) : [];
+    return cacheGet(`purchases_${jobId}`, []);
   }
 
   // Material usage
@@ -459,8 +487,7 @@ class JobFinancialService {
   }
 
   getMaterials(jobId: string): MaterialUsage[] {
-    const data = localStorage.getItem(`materials_${jobId}`);
-    return data ? JSON.parse(data) : [];
+    return cacheGet(`materials_${jobId}`, []);
   }
 
   // Vendor transactions
@@ -551,8 +578,7 @@ class JobFinancialService {
   }
 
   getActivityLogs(jobId: string): ActivityLog[] {
-    const data = localStorage.getItem(`${this.logsKey}_${jobId}`);
-    return data ? JSON.parse(data) : [];
+    return cacheGet(`${this.logsKey}_${jobId}`, []);
   }
 
   // Folders
@@ -575,8 +601,8 @@ class JobFinancialService {
   }
 
   getFolders(jobId: string): JobFolder[] {
-    const data = localStorage.getItem(`${this.foldersKey}_${jobId}`);
-    if (data) return JSON.parse(data);
+    const data = cacheGet<JobFolder[] | null>(`${this.foldersKey}_${jobId}`, null);
+    if (data) return data;
     
     // Create default folders
     const defaultFolders: JobFolder[] = [
