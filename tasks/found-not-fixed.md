@@ -2021,3 +2021,49 @@ report deletions, and each is a live list. Doing them all at once with nobody
 to test them is how a quiet bug gets several times bigger. `hr_payroll` is the
 one to do next of the three, because it is payroll and it is empty today — the
 cheapest moment to change how it is written is before it holds anything.
+
+---
+
+## An invite can say "sent" when no email was sent
+
+Found 2026-12-03, chasing why Joshua Parson could not sign in. Replaces an
+earlier entry here that claimed Supabase Auth email was broken project-wide —
+that was wrong, and the correction is the useful part.
+
+**What is NOT wrong.** `POST /auth/v1/recover` returns 500 for every real
+user, which looks alarming and is expected: this app does not use Supabase
+Auth's mailer for anything. Signups are created with `email_confirm: true`
+(commented "Auto-confirm since email server not configured"),
+`resetPasswordForEmail` was removed from `/auth/forgot-password` long ago, and
+`inviteUserByEmail` was deliberately abandoned so invites would not come from
+Supabase's numbered no-reply sender. Real mail goes out through Resend from
+the edge function. Probed live: the app's own `/auth/forgot-password` for a
+real account returned `{"success":true}` and left a live `pwreset:` token,
+which that route deletes when the send fails — so the Resend path works.
+
+**What IS wrong.** `inviteStatus` is set to `'sent'` when EITHER the email or
+the SMS went:
+
+    inviteStatus: priorAccepted ? 'accepted' : (invitationSent || smsSent ? 'sent' : '…')
+
+So "sent" does not mean emailed. Joshua's record is
+`inviteStatus: "sent"` with `provider: null` and no `email_log:` row for his
+address anywhere — the invite reported success and he never got an email. From
+the desk that is indistinguishable from an invite that arrived and was
+ignored, which is why it cost a week.
+
+**Three gaps behind it, smallest first:**
+
+1. **`inviteStatus` should say which channel.** One field cannot answer "did
+   the email go" and "did the text go" at once. Record them separately; the
+   send code already knows both.
+2. **`/auth/forgot-password` does not write to `email_log:`.** The invite path
+   does, through `recordProviderSend`, which is what the delivery webhook
+   scans. A reset email therefore cannot be matched to a delivery or a bounce
+   afterwards — the exact hole that made Joshua's invite unanswerable.
+3. **Nothing watches the mail path.** A probe that sends through the real
+   sender and fails loudly would have caught this the day it broke. Note it
+   must probe the RESEND path, not `/auth/v1/recover` — that one is supposed
+   to fail here, and a probe pointed at it would cry wolf for ever.
+
+**Not a live-data task.** All three are code in this repo.
