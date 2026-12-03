@@ -25,6 +25,7 @@ import {
   acknowledgementsFrom,
   unacknowledged,
   deletionTombstone,
+  pipelineRowsWithoutQuote,
 } from '../supabase/functions/server/quoteDeletion.ts';
 
 const draft = { id: 'q1', status: 'draft', totalCost: 4000 };
@@ -164,4 +165,54 @@ test('the tombstone finds the total wherever the quote kept it', () => {
   assert.equal(by({ total: 20 }), 20);
   assert.equal(by({ grandTotal: 30 }), 30);
   assert.equal(by({}), 0);
+});
+
+/* ── what happens to the pipeline row ────────────────────────────────────── */
+
+const NOW = '2026-12-02T22:00:00.000Z';
+const rowFor = (quoteId: string | null, extra: Record<string, unknown> = {}) => ({
+  key: `pipeline_wr-${quoteId || 'none'}`,
+  row: {
+    id: `wr-${quoteId || 'none'}`,
+    customerName: 'Sarah',
+    stage: 'quote-sent',
+    ...(quoteId ? { quote: { id: quoteId, total: 15730.56 } } : {}),
+    ...extra,
+  },
+});
+
+test('the opportunity survives the quote', () => {
+  // Eric, on four rows left by four deletions: "denise can be closed out and
+  // the other three are open". Deleting a quote kills the price, not the job.
+  const [out] = pipelineRowsWithoutQuote([rowFor('qt-1')], 'qt-1', NOW);
+  assert.ok(out, 'the row was dropped instead of kept');
+  assert.equal(out.row.customerName, 'Sarah', 'the opportunity lost its customer');
+  assert.equal(out.row.stage, 'quote-draft', 'the row did not go back to needing a quote');
+  assert.equal(out.row.quoteDeletedAt, NOW);
+});
+
+test('and the copy the editor reads goes with it', () => {
+  // pipeline_<id>.quote is a full copy and it is what the editor opens. Left
+  // behind, a deleted quote stays readable on the one screen the office uses.
+  const [out] = pipelineRowsWithoutQuote([rowFor('qt-1')], 'qt-1', NOW);
+  assert.equal('quote' in out.row, false, 'the deleted quote is still on the row');
+});
+
+test('rows about other quotes are left alone', () => {
+  const rows = [rowFor('qt-1'), rowFor('qt-2')];
+  const out = pipelineRowsWithoutQuote(rows, 'qt-1', NOW);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].key, 'pipeline_wr-qt-1');
+});
+
+test('A ROW WITH NO WORK REQUEST IS NOT AN ORPHAN', () => {
+  // The obvious rule — delete rows whose wr: is gone — would have destroyed
+  // the three Eric called open: they carry no work request and never did.
+  // Nothing here reads a work request at all, and that is the point.
+  const [out] = pipelineRowsWithoutQuote([rowFor('qt-1')], 'qt-1', NOW);
+  assert.ok(out, 'a work-request-less row was treated as rubbish');
+});
+
+test('a row with no quote on it is untouched', () => {
+  assert.equal(pipelineRowsWithoutQuote([rowFor(null)], 'qt-1', NOW).length, 0);
 });

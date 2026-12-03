@@ -77,6 +77,8 @@ interface MobileFindings {
   bleed: number;
   /** The worst offender, named, so the finding is actionable without a rerun. */
   bleedWorst?: string;
+  /** Up to eight bleeding elements, named, so a fix does not start with a hunt. */
+  bleeders?: string[];
   /** Form fields under 16px — every one of these zooms iOS Safari on focus. */
   tinyFields: number;
   /** A field that does it, named. */
@@ -195,11 +197,39 @@ function clippedByAnAncestor(el: HTMLElement): boolean {
   return false;
 }
 
+/**
+ * Is this element, or anything it sits inside, mid-transform?
+ *
+ * The element-only check missed the commonest case by far. A framer-motion
+ * entrance — `initial={{ x: 20 }}` on a wrapper — shifts every DESCENDANT
+ * right without any of them carrying a transform of their own, so each one
+ * reports a right edge of 390 + however far the animation has got.
+ *
+ * `customer-registration` showed 25 "bleeding" elements at 409px, then 401,
+ * then 396 across three runs — the whole subtree at one identical number,
+ * drifting toward 390 as the animation settled. That is the signature this
+ * file already names for the single-element case: a real layout bug does not
+ * land on the same number everywhere, and it does not move between runs.
+ *
+ * Walking to the page root rather than the document: the harness's own
+ * container is not transformed, and stopping there keeps this honest if a
+ * future wrapper ever is.
+ */
+function insideATransform(el: HTMLElement, root: HTMLElement): boolean {
+  let node: HTMLElement | null = el;
+  while (node && node !== root) {
+    if (getComputedStyle(node).transform !== 'none') return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+
 function measure(root: HTMLElement): MobileFindings {
   const vw = 390;
   let widest = 0;
   let bleed = 0;
   let bleedWorst: string | undefined;
+  const bleeders: string[] = [];
   let worstRight = 0;
 
   const rootLeft = root.getBoundingClientRect().left;
@@ -260,7 +290,7 @@ function measure(root: HTMLElement): MobileFindings {
      * is it right now". That still catches an element genuinely too wide, and
      * stops reporting one that is merely in motion.
      */
-    const transformed = getComputedStyle(el).transform !== 'none';
+    const transformed = insideATransform(el, root);
     if (transformed) {
       /*
        * CONTAINED COUNTS HERE TOO, AND NOT CHECKING IT COST 25 OF 39.
@@ -320,13 +350,28 @@ function measure(root: HTMLElement): MobileFindings {
     if (clippedByAnAncestor(el)) continue;
 
     bleed++;
+    /*
+     * EVERY BLEEDER, NOT JUST THE WIDEST.
+     *
+     * `bleedWorst` alone named one element per page, so fixing a page meant
+     * guessing which component held it and grepping for a class name — on
+     * `portal-global-settings` that was a chain of three files before the
+     * input turned up. Twenty-five bleeding elements and one clue between
+     * them. Eric asked for an audit of every page followed by the fixes;
+     * the audit is only actionable if it says where to look.
+     *
+     * Capped at eight because a page bleeding more than that has one cause,
+     * not eight, and the list is for finding it rather than enumerating it.
+     */
+    const named = `${el.tagName.toLowerCase()}${
+      el.className && typeof el.className === 'string'
+        ? '.' + el.className.trim().split(/\s+/).slice(0, 3).join('.')
+        : ''
+    } reaches ${Math.round(right)}px`;
+    if (bleeders.length < 8) bleeders.push(named);
     if (right > worstRight) {
       worstRight = right;
-      bleedWorst = `${el.tagName.toLowerCase()}${
-        el.className && typeof el.className === 'string'
-          ? '.' + el.className.trim().split(/\s+/).slice(0, 3).join('.')
-          : ''
-      } reaches ${Math.round(right)}px`;
+      bleedWorst = named;
     }
   }
 
@@ -539,7 +584,7 @@ function measure(root: HTMLElement): MobileFindings {
   }
 
   return {
-    widest: Math.round(widest), bleed, bleedWorst,
+    widest: Math.round(widest), bleed, bleedWorst, bleeders,
     tinyFields, tinyFieldWorst, smallTargets, covered, coveredWorst,
     crowded, crowdedAcross, crowdedDown, crowdedWorst, flush, controls: targets.length,
   };
