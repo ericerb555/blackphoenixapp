@@ -104,39 +104,42 @@ export default function SocialMediaHub() {
     return session?.access_token || publicAnonKey;
   };
 
+  /**
+   * THE SERVER OWNS WHICH ACCOUNTS ARE CONNECTED. The browser only caches it.
+   *
+   * This used to read localStorage, then merge the server's answer OVER it —
+   * but only `if (Object.keys(data.accounts).length > 0)`. So a server reply of
+   * "nothing is connected" was indistinguishable from no reply at all, and the
+   * cached entry survived it. Absent is not zero. Nothing ever cleared that
+   * cache either, so a disconnect on the server left the screen claiming a
+   * connection for ever, and there was no path back.
+   *
+   * Now: the cache is shown while the request is in flight, and a reply that
+   * ARRIVED replaces it outright — an empty reply included, because that reply
+   * is the answer. The cache is only kept when we could not ask.
+   */
   const loadConnectedAccounts = async () => {
+    // Show the last known answer immediately, so the panel is not blank.
     try {
-      // Load locally saved connections first
       const saved = localStorage.getItem(brandKey);
-      if (saved) {
-        try { setAccounts(JSON.parse(saved)); } catch {}
-      }
-      // Try server too
+      if (saved) setAccounts(JSON.parse(saved));
+    } catch {}
+
+    try {
       const token = await getToken();
       const res = await fetch(`${API}/social/accounts`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.accounts && Object.keys(data.accounts).length > 0) {
-          setAccounts(prev => ({ ...prev, ...data.accounts }));
-        }
-      }
-    } catch {}
-  };
-
-  const markConnected = (platform: string, handle?: string) => {
-    const updated = {
-      ...accounts,
-      [platform]: {
-        platform: platform as any,
-        connected: true,
-        handle: handle || `@${platform}account`,
-        connectedAt: new Date().toISOString(),
-      }
-    };
-    setAccounts(updated);
-    localStorage.setItem(brandKey, JSON.stringify(updated));
+      if (!res.ok) return; // could not ask — keep showing the cache
+      const data = await res.json();
+      const fromServer = (data?.accounts && typeof data.accounts === 'object')
+        ? data.accounts as Record<string, SocialAccount>
+        : {};
+      setAccounts(fromServer);
+      localStorage.setItem(brandKey, JSON.stringify(fromServer));
+    } catch {
+      /* could not ask — keep showing the cache */
+    }
   };
 
   const connectPlatform = async (platform: string) => {
@@ -147,33 +150,29 @@ export default function SocialMediaHub() {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       });
 
-      // Handle non-JSON responses gracefully (e.g. 404 plain text)
+      /*
+       * A reply we cannot parse is a FAILURE, and says so.
+       *
+       * This branch used to do something far worse than report an error: for
+       * Facebook it built its own authorise URL from an app id hardcoded here,
+       * asked for `public_profile` ALONE — which cannot post to anything — and
+       * then polled for the popup closing and announced "Facebook connected
+       * successfully!", writing a connected: true entry into localStorage.
+       *
+       * Closing the window is not consenting. That path marked the account
+       * connected when the user cancelled, when they never signed in, and when
+       * the token it did get could not have posted either way — and it did it
+       * with no server record at all, so every later publish would fail
+       * against an account the screen insisted was live.
+       *
+       * The connection is the server's to make. If it did not answer properly,
+       * the honest outcome is that nothing is connected.
+       */
       const text = await res.text();
       let data: any = {};
       try { data = JSON.parse(text); } catch {
-        // Server not yet updated — build direct OAuth URL from known credentials
-        if (platform === 'facebook') {
-          const fbAppId = '27556978723912796';
-          const redirectUri = encodeURIComponent(`${API}/social/callback/facebook`);
-          const scopes = 'public_profile';
-          const authUrl = `https://www.facebook.com/v18.0/dialog/oauth?client_id=${fbAppId}&redirect_uri=${redirectUri}&scope=${scopes}&response_type=code`;
-          const popup = window.open(authUrl, 'Connect Facebook', 'width=600,height=700,scrollbars=yes');
-          if (popup) {
-            toast.success('Facebook authorization window opened — approve access then come back here');
-            // Poll for popup close and mark connected
-            const checkClosed = setInterval(() => {
-              if (popup.closed) {
-                clearInterval(checkClosed);
-                markConnected('facebook', 'Facebook Page');
-                toast.success('✅ Facebook connected successfully!');
-              }
-            }, 500);
-          } else {
-            toast.error('Popup blocked — please allow popups for this site and try again');
-          }
-          return;
-        }
-        toast.error(`${platform.charAt(0).toUpperCase() + platform.slice(1)} connection requires a server update.`);
+        console.error('[Social] /social/connect returned non-JSON:', text.slice(0, 200));
+        toast.error(`Could not start the ${platform} connection — the server did not answer properly.`);
         return;
       }
 

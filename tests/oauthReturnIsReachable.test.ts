@@ -194,3 +194,59 @@ test('and it does not read a Page field it has no permission for', () => {
   assert.match(social, /platform === 'instagram'\s*\n?\s*\? \['instagram_business_account/,
     'the IG page field has to be conditional too');
 });
+
+/* ── and the screen must not claim a connection the server does not have ──── */
+
+test('THE HUB NEVER FABRICATES A CONNECTION', () => {
+  /*
+   * Eric connected his Page on 2026-12-03 and it saved properly. Reading the
+   * code around that flow turned up the opposite failure waiting to happen.
+   *
+   * `SocialMediaHub` had a fallback for a reply it could not parse: it built
+   * its own Facebook authorise URL from an app id hardcoded in the bundle,
+   * asked for `public_profile` ALONE — which cannot post to a Page — then
+   * polled for the popup closing and announced "Facebook connected
+   * successfully!", writing `connected: true` to localStorage.
+   *
+   * Closing a window is not consenting. That marked the account connected when
+   * the user cancelled, when they never signed in, and when the token could not
+   * have posted anyway — with no server record, so every later publish would
+   * fail against an account the screen insisted was live.
+   */
+  const hub = readFileSync('src/app/components/SocialMediaHub.tsx', 'utf8').split('\r\n').join('\n');
+
+  assert.ok(!/markConnected/.test(hub),
+    'nothing may write a connected account from the browser');
+  assert.ok(!/popup\.closed/.test(hub),
+    'a closed window is not a granted permission');
+  assert.ok(!/27556978723912796/.test(hub),
+    'the app id belongs in Supabase secrets, not in the bundle');
+  assert.ok(!/facebook\.com\/v\d+\.\d+\/dialog\/oauth/.test(hub),
+    'the authorise URL is the server’s to build — it is the only place that'
+    + ' knows which scopes this app may ask for');
+});
+
+test('AN EMPTY ANSWER FROM THE SERVER IS AN ANSWER', () => {
+  /*
+   * The cache was read first and the server merged OVER it, but only
+   * `if (Object.keys(data.accounts).length > 0)` — so "nothing is connected"
+   * was indistinguishable from "we could not ask", and a stale entry survived
+   * for ever. Absent is not zero, the same fault this codebase keeps finding.
+   * Nothing cleared the cache on disconnect either, so there was no way back.
+   */
+  const hub = readFileSync('src/app/components/SocialMediaHub.tsx', 'utf8').split('\r\n').join('\n');
+  const load = hub.slice(
+    hub.indexOf('const loadConnectedAccounts'),
+    hub.indexOf('const connectPlatform'),
+  );
+  assert.ok(load.length > 0, 'loadConnectedAccounts moved — re-read this file');
+
+  assert.ok(!/Object\.keys\(data\.accounts\)\.length > 0/.test(load),
+    'an empty list from the server must not be treated as no reply');
+  assert.ok(!/setAccounts\(prev =>/.test(load),
+    'the server replaces the cache rather than being merged on top of it');
+  assert.match(load, /if \(!res\.ok\) return;/,
+    'a failed request is the one case that keeps the cache');
+  assert.match(load, /localStorage\.setItem\(brandKey, JSON\.stringify\(fromServer\)\)/,
+    'and the cache is rewritten from the server, so a disconnect clears it');
+});
