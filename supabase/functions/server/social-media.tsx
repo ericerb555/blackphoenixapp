@@ -1125,6 +1125,39 @@ socialRouter.get(`${PREFIX}/social/callback/:platform`, async (c) => {
     }
     await saveAccounts(userId, accounts);
 
+    /**
+     * ASKING FOR INSTAGRAM AND GETTING FACEBOOK IS A FAILURE, AND SAYS SO.
+     *
+     * Eric, 2026-12-03, after finally getting Meta to grant the scopes: the
+     * window said "✅ Connected! The Black Phoenix Company is now connected."
+     * and NOTHING had been stored for Instagram — only the facebook entry,
+     * with no `igUserId`.
+     *
+     * The old line reported success either way and appended "(Instagram
+     * linked)" when it worked. The absence of a parenthesis is not a message.
+     * Somebody who clicked "Connect Instagram" was shown a tick and a green
+     * heading, and would only have found out at the first failed post.
+     *
+     * This is the fault this codebase keeps meeting from a new angle: a thing
+     * that looks connected and is not. The Facebook half DID succeed and is
+     * saved above — the authorisation was real — so the message says that too
+     * rather than implying nothing happened.
+     *
+     * BOTH CAUSES ARE NAMED because they produce an identical symptom and the
+     * fix differs: the Page has no Instagram linked, OR the linked account is
+     * a personal one. `instagram_business_account` is null for a personal
+     * account even when it is properly linked, so "I already linked it" does
+     * not rule the second one out.
+     */
+    if (platform === "instagram" && !ig?.id) {
+      return c.html(callbackHtml(platform, false,
+        `${page.name} is connected on Facebook, but no Instagram Business account is `
+        + `linked to that Page — so Instagram was NOT connected. Either the Page has no `
+        + `Instagram account linked (Page settings → Linked accounts), or the linked `
+        + `account is a personal one rather than Business or Creator. Fix that, then `
+        + `connect Instagram again.`));
+    }
+
     const linkedIg = ig?.id ? " (Instagram linked)" : "";
     return c.html(callbackHtml(platform, true, `${page.name} is now connected${linkedIg}.`));
   } catch (error) {

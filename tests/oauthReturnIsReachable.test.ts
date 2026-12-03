@@ -250,3 +250,59 @@ test('AN EMPTY ANSWER FROM THE SERVER IS AN ANSWER', () => {
   assert.match(load, /localStorage\.setItem\(brandKey, JSON\.stringify\(fromServer\)\)/,
     'and the cache is rewritten from the server, so a disconnect clears it');
 });
+
+/* ── asking for Instagram and getting Facebook is a failure ──────────────── */
+
+test('AN INSTAGRAM CONNECT THAT STORES NO INSTAGRAM MUST REPORT FAILURE', () => {
+  /*
+   * Eric, 2026-12-03, once Meta finally granted the scopes: the window said
+   * "✅ Connected! The Black Phoenix Company is now connected." and the store
+   * held only a `facebook` entry — no `igUserId`, no instagram account at all,
+   * because the Page had no Instagram Business account linked.
+   *
+   * The code DID detect it. It appended "(Instagram linked)" on success and
+   * said nothing on failure, which is not a message — it reported `ok: true`
+   * either way, so the browser got a green tick and a postMessage of
+   * `social_connected` for a connection that did not exist.
+   */
+  const social = readFileSync('supabase/functions/server/social-media.tsx', 'utf8')
+    .split('\r\n').join('\n');
+
+  const guard = social.slice(
+    social.indexOf('if (platform === "instagram" && !ig?.id)'),
+    social.indexOf('const linkedIg ='),
+  );
+  assert.ok(guard.length > 0,
+    'an instagram connection that found no IG account has to be caught');
+  assert.match(guard, /callbackHtml\(platform, false,/,
+    'and reported as a FAILURE — ok:false, so the page posts social_error');
+
+  /* Both causes are named: they look identical and the fix differs. */
+  assert.match(guard, /personal/i, 'a personal account yields a null field even when linked');
+  assert.match(guard, /Linked accounts/i, 'and the other cause is nothing linked at all');
+
+  /*
+   * The Facebook half genuinely did succeed and is saved, so the message must
+   * not imply the whole thing failed.
+   */
+  assert.match(guard, /connected on Facebook/i);
+
+  /* The guard has to sit AFTER the save, or it would discard a real Page. */
+  assert.ok(social.indexOf('await saveAccounts(userId, accounts)')
+          < social.indexOf('if (platform === "instagram" && !ig?.id)'),
+    'the Facebook connection is real and must be stored before we report');
+});
+
+test('a facebook connection is still a success when the Page has no Instagram', () => {
+  /*
+   * The guard is narrowed to `platform === "instagram"` on purpose. Somebody
+   * connecting FACEBOOK has no reason to be told off about Instagram, and
+   * failing their connection over it would be a regression.
+   */
+  const social = readFileSync('supabase/functions/server/social-media.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(social, /if \(platform === "instagram" && !ig\?\.id\)/,
+    'the failure is conditional on instagram having been what was asked for');
+  assert.match(social, /const linkedIg = ig\?\.id \? " \(Instagram linked\)" : "";/,
+    'and the facebook path still reports success either way');
+});
