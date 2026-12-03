@@ -80,6 +80,25 @@ export default function ServiceScheduling() {
   const [selectedTechnician, setSelectedTechnician] = useState('');
   /** Where the van goes. Required — see handleConfirmAppointment. */
   const [serviceAddress, setServiceAddress] = useState('');
+  /**
+   * THE STEPS — what actually has to be done on this visit.
+   *
+   * Eric, 2026-12-03: *"we need to make the Steps editable in the scheduling
+   * sercive section so i can write or add tasks"*. The only "Steps" this
+   * screen had was the button text "Complete All Steps to Continue", meaning
+   * fill in the address, date, time and technician — nothing a job's work
+   * could be written into. A booking said when somebody was coming and never
+   * what they were coming to do.
+   *
+   * They ride along in the POST body. `/schedule/appointments` spreads the
+   * whole body into the stored record (`...stripBase64(body)`), and
+   * `stripBase64` only nulls strings that start with `data:` while walking
+   * arrays and objects intact — checked before relying on it, because a field
+   * silently dropped between a form and its record is a bug this project has
+   * had more than once. So this needs no server change and no deploy.
+   */
+  const [tasks, setTasks] = useState<Array<{ id: string; text: string; done: boolean }>>([]);
+  const [taskDraft, setTaskDraft] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [appointments, setAppointments] = useState<ServiceAppointment[]>([]);
@@ -329,18 +348,35 @@ export default function ServiceScheduling() {
           time: selectedTime,
           employeeId: selectedTechnician,
           status: 'scheduled',
+          /*
+           * Trimmed, and empties dropped. A row left blank after someone
+           * tabbed through it is not a step, and storing it would put an empty
+           * line on the crew's list that nobody can tell from a missing one.
+           */
+          tasks: tasks
+            .map((task) => ({ ...task, text: task.text.trim() }))
+            .filter((task) => task.text.length > 0),
         }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Unable to schedule this appointment.');
       const appointment = result.appointment as ServiceAppointment;
       setAppointments((current) => [...current.filter((item) => item.id !== appointment.id), appointment]);
+      const saved = Array.isArray((appointment as any)?.tasks) ? (appointment as any).tasks.length : 0;
       toast.success('Appointment scheduled successfully!', {
-        description: 'It is saved to the master schedule.',
+        // Counted off the RECORD THE SERVER RETURNED, not off the form. If the
+        // steps ever stopped being stored this line says "no steps" and the
+        // loss is visible, rather than reading back what was typed and
+        // agreeing with itself.
+        description: saved
+          ? `Saved to the master schedule, with ${saved} step${saved === 1 ? '' : 's'}.`
+          : 'It is saved to the master schedule.',
       });
       setSelectedDate('');
       setSelectedTime('');
       setSelectedTechnician('');
+      setTasks([]);
+      setTaskDraft('');
     } catch (error) {
       console.error('Error scheduling appointment:', error);
       toast.error(error instanceof Error ? error.message : 'Failed to schedule appointment.');
@@ -838,6 +874,97 @@ export default function ServiceScheduling() {
               )}
             </div>
           )}
+
+          {/* Steps — the work itself, as opposed to when somebody turns up */}
+          <div className="bg-[#1A1A1A] rounded-xl border border-[#2A2A2A] p-6">
+            <h3 className="text-lg font-bold text-white mb-1 flex items-center gap-2">
+              <Check className="w-5 h-5 text-[#ea580c]" />
+              Steps
+            </h3>
+            <p className="text-sm text-gray-400 mb-4">
+              What needs doing on this visit. Saved with the appointment, so the crew sees the list.
+            </p>
+
+            {/*
+              Enter adds, because this is a list somebody types several things
+              into one after another and reaching for the mouse between each
+              one is the difference between writing five steps and writing two.
+              `form` rather than an onKeyDown so the phone keyboard shows a
+              "go" key — and `type="button"` is not needed on the submit.
+            */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const text = taskDraft.trim();
+                if (!text) return;
+                setTasks((current) => [...current, { id: `t_${Date.now()}_${current.length}`, text, done: false }]);
+                setTaskDraft('');
+              }}
+              className="flex gap-2 mb-4"
+            >
+              {/* text-base: iOS Safari zooms into a focused field under 16px
+                  and does not zoom back out. Same reason as the address field
+                  above it. */}
+              <input
+                type="text"
+                value={taskDraft}
+                onChange={(e) => setTaskDraft(e.target.value)}
+                placeholder="Add a step — e.g. replace the capacitor"
+                className="flex-1 min-w-0 rounded-xl border border-[#2A2A2A] bg-[#0A0A0A] px-4 py-3 text-base text-white placeholder-gray-600 outline-none focus:ring-2 focus:ring-orange-500/50"
+              />
+              <button
+                type="submit"
+                disabled={!taskDraft.trim()}
+                className="shrink-0 flex items-center gap-2 rounded-xl bg-orange-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-orange-500 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Plus className="w-4 h-4" />
+                Add
+              </button>
+            </form>
+
+            {tasks.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                No steps yet. The appointment can still be booked without them.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {tasks.map((task, index) => (
+                  <li key={task.id} className="flex items-center gap-3 rounded-xl border border-[#2A2A2A] bg-[#0A0A0A] p-3">
+                    <span className="w-6 shrink-0 text-center text-sm font-bold text-gray-500">{index + 1}</span>
+                    <input
+                      type="checkbox"
+                      checked={task.done}
+                      onChange={() => setTasks((current) => current.map((t) => t.id === task.id ? { ...t, done: !t.done } : t))}
+                      className="h-5 w-5 shrink-0 rounded border border-[#2A2A2A] bg-[#0A0A0A] text-orange-600 focus:ring-2 focus:ring-orange-500/50"
+                    />
+                    {/*
+                      The text stays editable after it is added. A step typed
+                      in a hurry gets a word wrong, and retyping the whole line
+                      to fix one is the reason lists like this go stale.
+                    */}
+                    <input
+                      type="text"
+                      value={task.text}
+                      onChange={(e) => setTasks((current) => current.map((t) => t.id === task.id ? { ...t, text: e.target.value } : t))}
+                      aria-label={`Step ${index + 1}`}
+                      className={`flex-1 min-w-0 bg-transparent text-base outline-none ${task.done ? 'text-gray-500 line-through' : 'text-white'}`}
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Remove step ${index + 1}`}
+                      onClick={() => setTasks((current) => current.filter((t) => t.id !== task.id))}
+                      /* 40px square: a delete sitting beside a text field on a
+                         phone must not be reachable by a thumb aiming at the
+                         field. */
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-gray-500 transition hover:bg-red-600/20 hover:text-red-400"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
 
           {/* Confirmation */}
           <div className="bg-gradient-to-br from-[#1A1A1A] to-[#0F0F0F] rounded-xl border border-[#2A2A2A] p-6">
