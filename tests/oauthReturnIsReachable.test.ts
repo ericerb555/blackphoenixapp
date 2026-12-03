@@ -151,3 +151,46 @@ test('the destinations are covered by the public prefixes', () => {
     assert.ok(exempt(path), `${path} would answer "Sign in required." to a redirect`);
   }
 });
+
+/* ── the scopes Meta will actually accept ────────────────────────────────── */
+
+test('FACEBOOK DOES NOT ASK FOR INSTAGRAM PERMISSIONS', () => {
+  /*
+   * Eric, 2026-12-03, connecting his Page:
+   *
+   *   "Invalid Scopes: instagram_basic, instagram_content_publish."
+   *
+   * Those two need the Instagram product added to the Meta app and a
+   * Business-type app, and Meta refuses the WHOLE dialog over them — so two
+   * permissions that have nothing to do with posting to a Facebook Page were
+   * blocking the Facebook connection entirely.
+   */
+  const social = readFileSync('supabase/functions/server/social-media.tsx', 'utf8').split('\r\n').join('\n');
+
+  const block = social.slice(
+    social.indexOf('const scopes = ['),
+    social.indexOf('const authUrl ='),
+  );
+  assert.ok(block.length > 0, 'the facebook scope list moved — re-read this file');
+
+  assert.match(block, /platform === "instagram"\s*\n?\s*\? \["instagram_basic", "instagram_content_publish"\]/,
+    'the Instagram scopes have to be conditional on connecting Instagram');
+
+  /* The Page scopes are what post to Facebook, and they stay unconditional. */
+  for (const scope of ['public_profile', 'pages_show_list', 'pages_read_engagement',
+    'pages_manage_posts', 'business_management']) {
+    assert.ok(block.includes(`"${scope}"`), `${scope} must still be requested`);
+  }
+});
+
+test('and it does not read a Page field it has no permission for', () => {
+  /*
+   * `instagram_business_account` needs `instagram_basic`. Asking for a field
+   * the token cannot read risks Graph refusing the whole call, which would
+   * turn a working Facebook connection into a failed one.
+   */
+  const social = readFileSync('supabase/functions/server/social-media.tsx', 'utf8').split('\r\n').join('\n');
+  assert.match(social, /const pageFields = \[/);
+  assert.match(social, /platform === 'instagram'\s*\n?\s*\? \['instagram_business_account/,
+    'the IG page field has to be conditional too');
+});

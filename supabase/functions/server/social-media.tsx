@@ -274,8 +274,31 @@ socialRouter.post(`${PREFIX}/social/connect/:platform`, async (c) => {
           error: "Facebook is not configured. Add FACEBOOK_APP_ID and FACEBOOK_APP_SECRET secrets.",
         }, 400);
       }
-      // Instagram publishing runs through the Facebook Page, so both use the
-      // Facebook login with the extra IG + Pages scopes.
+      /*
+       * Instagram publishing runs through the Facebook Page, so both use the
+       * Facebook login — but the INSTAGRAM SCOPES ARE ONLY ASKED FOR WHEN
+       * INSTAGRAM IS WHAT IS BEING CONNECTED.
+       *
+       * Eric, 2026-12-03, trying to connect his Page:
+       *
+       *   "Invalid Scopes: instagram_basic, instagram_content_publish. This
+       *    message is only shown to developers."
+       *
+       * Those two need the Instagram product added to the Meta app and a
+       * Business-type app. His has neither yet — and Meta refuses the WHOLE
+       * dialog over them, so two permissions he does not need for a Facebook
+       * Page were blocking the Facebook connection entirely.
+       *
+       * Splitting them costs nothing he had. The Page scopes are what post to
+       * Facebook; the Instagram account is still discovered from
+       * `instagram_business_account` on each Page afterwards, and that lookup
+       * already guards on finding nothing, so a Facebook-only connection
+       * simply does not produce an Instagram one. When he adds the Instagram
+       * product he connects Instagram and gets both.
+       *
+       * `business_management` stays on both: it was not in the refusal, and it
+       * is what lets a Page owned by a Business Manager be listed at all.
+       */
       const state = crypto.randomUUID();
       await saveState(state, { userId, platform });
       const scopes = [
@@ -283,8 +306,9 @@ socialRouter.post(`${PREFIX}/social/connect/:platform`, async (c) => {
         "pages_show_list",
         "pages_read_engagement",
         "pages_manage_posts",
-        "instagram_basic",
-        "instagram_content_publish",
+        ...(platform === "instagram"
+          ? ["instagram_basic", "instagram_content_publish"]
+          : []),
         "business_management",
       ].join(",");
       const authUrl =
@@ -1041,9 +1065,25 @@ socialRouter.get(`${PREFIX}/social/callback/:platform`, async (c) => {
       if (llRes.ok && llData.access_token) userAccessToken = llData.access_token;
     } catch { /* keep short-lived token */ }
 
-    // 3) List the user's Pages (page tokens don't expire while the user token is valid)
+    /*
+     * 3) List the user's Pages (page tokens don't expire while the user token
+     * is valid).
+     *
+     * THE INSTAGRAM FIELD IS ONLY ASKED FOR WHEN INSTAGRAM WAS AUTHORISED.
+     * Reading `instagram_business_account` needs `instagram_basic`, and those
+     * scopes are now requested only on an Instagram connection — see the note
+     * in the authorise route. Asking for a field the token has no permission
+     * for risks Graph refusing the whole call, which would turn a working
+     * Facebook connection into a failed one over something nobody asked for.
+     */
+    const pageFields = [
+      'name', 'access_token', 'followers_count', 'picture{url}',
+      ...(platform === 'instagram'
+        ? ['instagram_business_account{id,username,profile_picture_url,followers_count}']
+        : []),
+    ].join(',');
     const pagesRes = await fetch(
-      `${GRAPH}/me/accounts?fields=name,access_token,followers_count,picture{url},instagram_business_account{id,username,profile_picture_url,followers_count}&access_token=${userAccessToken}`,
+      `${GRAPH}/me/accounts?fields=${pageFields}&access_token=${userAccessToken}`,
     );
     const pagesData = await pagesRes.json();
     const page = pagesData?.data?.[0];
