@@ -1909,3 +1909,46 @@ the endpoint being registered in Resend:
 
 **Not a live-data task.** Step 2 is a backend change on a live sending path, so
 it wants a branch first per §12. Step 1 writes no customer data.
+
+---
+
+## The smoke sweep reports `unified-dashboard` as rendered, and it renders the login page
+
+Found 2026-12-02 while trying to photograph a new button on the command
+centre.
+
+`npm run smoke` says `unified-dashboard` rendered and did not throw. Drive the
+harness by hand — `smoke.html?only=unified-dashboard` in headless Edge over
+CDP — and the tab ends up at `/login`, showing "Welcome Back" and a password
+field. The verdict is posted before that, so the sweep records a pass.
+
+`installFixtureSession` in `scripts/smokeFixtures.ts` stubs `getSession`,
+`getUser` and `onAuthStateChange` on the imported supabase client, and that is
+evidently not enough for whatever gate this screen sits behind — something
+performs a real redirect rather than rendering a signed-out state.
+
+**Why it matters.** This is the screen Eric lands on, and the sweep is the
+thing standing between a broken one and production. A pass here currently
+proves the login page mounts. It would not have caught the failure CLAUDE.md
+§12 describes — a component mounted after `UnifiedDashboard`'s
+`if (!classicLayout)` early return, committed and deployed and unreachable —
+because the sweep never gets as far as that branch. The same doubt applies to
+any other page in the sweep that requires a session; `unified-dashboard` is
+simply the one that got looked at.
+
+**Not fixed because** it is the test harness's own auth story, well outside
+"add a button", and worth someone deciding deliberately rather than patching
+blind. Two plausible directions: find what redirects and give the fixture
+enough to satisfy it, or have the harness count a redirect away from
+`smoke.html` as a failure rather than letting the early verdict stand — the
+second is cheap and would at least stop the false pass.
+
+**Workaround that did work**, if someone needs to photograph a screen before
+this is sorted: mount the page component directly with props on its own Vite
+page. `CommandCenterHome` takes everything it needs as props, so it renders
+with no session at all. Driving it over CDP (not `--virtual-time-budget` —
+the dashboard polls, so virtual time never goes idle and the screenshot never
+fires, exactly as `scripts/smoke-entry.tsx` warns) gives a real screenshot and
+lets you click a control and read back what it called.
+
+**Not a live-data task.** Test harness only.
