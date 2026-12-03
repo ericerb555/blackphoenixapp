@@ -48,6 +48,15 @@ export interface JobDetailProps {
   jobId: string;
   jobName: string;
   status: string;
+  /**
+   * What the customer agreed to, so the costs have something to sit against.
+   *
+   * Eric, 2026-12-03: *"the job tracker needs to bring all the details from
+   * the quote to be able to track"*. Passed in from the list, which reads it
+   * off the pipeline item's quote, rather than fetched again here — one read
+   * of one source, and no third copy of the agreed figure.
+   */
+  quotedTotal?: number;
   onBack: () => void;
 }
 
@@ -98,7 +107,7 @@ async function uploadPhoto(dataUrl: string, folder: string): Promise<string | nu
   return String(data.url);
 }
 
-export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailProps) {
+export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack }: JobDetailProps) {
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [purchases, setPurchases] = useState<PurchaseEntry[]>([]);
   const [notes, setNotes] = useState<JobNote[]>([]);
@@ -349,18 +358,41 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {/*
+        QUOTED, SPENT, LEFT — the three numbers a job is actually tracked by.
+        Costs with nothing to sit against are a list, not tracking.
+      */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className={CARD}>
+          <p className="text-xs text-zinc-400">Quoted</p>
+          <p className="text-xl font-bold text-white">
+            {quotedTotal ? money(quotedTotal) : '—'}
+          </p>
+        </div>
         <div className={CARD}>
           <p className="text-xs text-zinc-400">Hours logged</p>
           <p className="text-xl font-bold text-white">{loggedHours}</p>
         </div>
         <div className={CARD}>
-          <p className="text-xs text-zinc-400">Labour</p>
-          <p className="text-xl font-bold text-white">{money(labourCost)}</p>
+          <p className="text-xs text-zinc-400">Spent</p>
+          <p className="text-xl font-bold text-white">{money(labourCost + spentOnParts)}</p>
+          <p className="text-[11px] text-zinc-500 mt-0.5">
+            {money(labourCost)} labour · {money(spentOnParts)} receipts
+          </p>
         </div>
         <div className={CARD}>
-          <p className="text-xs text-zinc-400">Receipts</p>
-          <p className="text-xl font-bold text-white">{money(spentOnParts)}</p>
+          <p className="text-xs text-zinc-400">Left of the quote</p>
+          {quotedTotal ? (
+            <p className={`text-xl font-bold ${
+              quotedTotal - (labourCost + spentOnParts) < 0 ? 'text-red-400' : 'text-emerald-400'
+            }`}>
+              {money(quotedTotal - (labourCost + spentOnParts))}
+            </p>
+          ) : (
+            /* No quote figure is not zero pounds left — it is unknown, and a
+               red -$1,240 against a job nobody quoted would be a lie. */
+            <p className="text-xl font-bold text-zinc-500">—</p>
+          )}
         </div>
       </div>
 

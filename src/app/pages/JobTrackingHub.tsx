@@ -125,56 +125,76 @@ export default function JobTrackingHub() {
   };
 
   /**
-   * THE JOBS ARE WORK REQUESTS, AND ONLY THE ONES THAT WENT ACTIVE.
+   * THE QUOTE IS WHAT THE JOB IS TRACKED AGAINST.
    *
-   * Eric, 2026-12-02: *"yes only jobs that go active"*.
+   * Eric, 2026-12-03: *"the job tracker needs to bring all the details from
+   * the quote to be able to track why isnt it?"*. It did not, and the reason
+   * was the same shape as everything else here: `createJob` exists in the
+   * service and has ZERO callers, so no job ever had a financial summary, so
+   * budget and contract were 0 on every row and `recalculateJobFinancials`
+   * computed profit against nothing. Costs could be logged with nothing to
+   * log them against.
    *
-   * The tracker used to keep its own list — `jobfin:job_financials` — which
-   * meant hours could be logged against a job that nothing else in the system
-   * had heard of. Three id spaces for one thing: the tracker's own, the
-   * `job:<uuid>` stubs that carry no status and are read by nothing, and the
-   * work request, which is what the dashboard counts, the crew books against
-   * and the quote belongs to.
+   * READ, NOT COPIED. The figures are taken from the pipeline item's quote on
+   * every load rather than written into a second record. A copy would be a
+   * third answer to "what did we agree" beside `quote:<id>` and
+   * `pipeline_<wr>.quote` — and those two already drifted far enough to leave
+   * Michael's job looking unapproved for two days.
    *
-   * So the work request IS the job here. `ACTIVE` mirrors the server's own
-   * `ACTIVE_OR_LATER` — the list a deposit, a crew booking and the Accept as
-   * active job button all move a request into. A pending enquiry is not a job
-   * to log hours against; one click of Accept makes it one.
-   *
-   * Hours and purchases key on the work request id with no change to
-   * `jobFinancialService`, which was always generic in its `jobId`.
+   * `agreedTotal` first, then the plain total: an agreed figure is what the
+   * customer accepted, and `quoteTotal` prefers it everywhere else for the
+   * same reason.
    */
   const ACTIVE = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
 
   const loadJobs = async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/work-requests`, {
-        headers: await authedHeaders(),
-      });
-      if (!res.ok) throw new Error(`work-requests ${res.status}`);
-      const all = await res.json();
+      const headers = await authedHeaders();
+      const [wrRes, pipeRes] = await Promise.all([
+        fetch(`${API_BASE_URL}/make-server-3eae23a6/work-requests`, { headers }),
+        fetch(`${API_BASE_URL}/make-server-3eae23a6/pipeline/items`, { headers }).catch(() => null),
+      ]);
+      if (!wrRes.ok) throw new Error(`work-requests ${wrRes.status}`);
+      const all = await wrRes.json();
       const rows = Array.isArray(all) ? all : (all.workRequests || all.records || []);
+
+      /* The quote for each job, by work request id. A pipeline item is keyed
+         `pipeline_<work request id>`, which is the id these rows carry. */
+      const quoteFor = new Map<string, any>();
+      if (pipeRes && pipeRes.ok) {
+        const data = await pipeRes.json().catch(() => ({}));
+        for (const item of (data.items || [])) {
+          const id = String(item?.id || '');
+          if (id && item?.quote) quoteFor.set(id, item.quote);
+        }
+      }
+
       const active = rows.filter((w: any) =>
         ACTIVE.includes(String(w?.status || '').trim().toLowerCase()));
 
       return active.map((w: any) => {
-        /* Spent is what has actually been logged. Budget is only claimed when
-           a summary exists for this job — a zero budget rendered as $0 reads
-           as "no money on this job" rather than "nobody has said yet". */
         const entries = jobFinancialService.getTimeEntries(w.id);
         const bought = jobFinancialService.getPurchases(w.id);
         const spent = entries.reduce((n: number, e: any) => n + (Number(e.total) || 0), 0)
           + bought.reduce((n: number, b: any) => n + (Number(b.totalCost) || 0), 0);
-        const summary = jobFinancialService.getJob(w.id);
+
+        const quote = quoteFor.get(String(w.id));
+        const agreed = Number(quote?.agreedTotal) > 0
+          ? Number(quote.agreedTotal)
+          : Number(quote?.total ?? quote?.totalCost ?? quote?.grandTotal) || 0;
+
         const customer = w.client_name || w.clientName || w.customer_name || '';
         const title = w.project_name || w.projectName || w.title || w.serviceType || 'Job';
         return {
           id: String(w.id),
           name: customer ? `${title} — ${customer}` : String(title),
           status: String(w.status || ''),
-          budget: Number(summary?.budgetedAmount || summary?.contractAmount || 0),
+          budget: Math.round(agreed * 100) / 100,
           spent: Math.round(spent * 100) / 100,
-          progress: Number(summary?.percentComplete || 0),
+          /* Spend against the agreed figure. Not a completion percentage —
+             nothing on a job here knows how much of the work is done, and a
+             made-up one on a money screen is worse than none. */
+          progress: agreed > 0 ? Math.min(100, Math.round((spent / agreed) * 100)) : 0,
         };
       });
     } catch (err) {
@@ -182,6 +202,8 @@ export default function JobTrackingHub() {
       return [];
     }
   };
+
+
 
   /* What the stage filter leaves. Derived, never a second copy of the list. */
   const shownJobs = stageFilter === 'all'
@@ -257,6 +279,7 @@ export default function JobTrackingHub() {
             jobId={openJobId}
             jobName={jobs.find((j) => j.id === openJobId)?.name || 'Job'}
             status={jobs.find((j) => j.id === openJobId)?.status || ''}
+            quotedTotal={jobs.find((j) => j.id === openJobId)?.budget || undefined}
             onBack={() => { setOpenJobId(''); loadFinancialData(openJobId); }}
           />
         )}
