@@ -79,23 +79,57 @@ office put a crew on it (`jobActiveAndCrew`, built 2026-12-01). The junk path
 has its own $20 deposit that marks the estimate and leaves the job `pending`,
 so the crew-booking flow never opens for it.
 
-**Left for Eric to decide, not fixed here**, because it changes what a $20
-payment does: whether a junk deposit should activate the job the way a
-construction deposit does, or whether junk jobs become active when he schedules
-them. Both are defensible and it is a money decision.
+**DONE.** Eric, 2026-12-02: *"lets make number 3 real"*. A paid junk deposit
+now advances the job exactly as a quote deposit does.
+
+The forward-only rule was extracted to `advanceJobToActive` and BOTH deposits
+call it — the quote path no longer keeps its own copy. The only difference
+between them is how each finds its job: a quote deposit through
+`payment.quoteId` → `quote.workRequestId`, a junk deposit through
+`estimate.workRequestId`. The note on that function insists there be one
+answer to "is this job active", and adding a second keyed off estimates would
+have been exactly that.
+
+Order matters and is asserted: the estimate is stamped before the activation is
+attempted, so a failure leaves a paid deposit on a pending job — visible —
+rather than losing the payment. An estimate priced before the conversion
+existed has no job behind it, and that is logged rather than passed over.
 
 ### 4. Two schedules that do not know about each other
 
 The estimate books its own slot and stamps `scheduledFor`. The job has crew
-appointments. Both write `appointment:` keys, in different shapes. Fixing seam
-2 makes them point at the same job, which is the precondition for ever
-reconciling them — but "which of these two is the schedule" is still unanswered,
-and the honest answer is probably that the estimate slot is a customer's
-preference and the crew appointment is the commitment.
+appointments. Both write `appointment:` keys.
+
+**DONE.** Eric: *"4 needs intergration"*.
+
+Most of it fell out of seams 2 and 3 rather than needing new machinery.
+`appointmentsForJob` already matches on `workRequestId || estimateId ||
+jobId`, so a slot appointment carrying the job id appears on the board, and
+`jobNeedsCrew` stops flagging a job that has somebody booked. And
+`boardJobView().active` requires `approved` — which is what the deposit now
+sets, so a junk job reaches the board at all.
+
+What remained was the one record that went stale. The customer's portal reads
+the estimate's `scheduledFor`; the office reads appointments. Moving a crew
+left the customer looking at the slot they picked last week — two answers to
+"when are you coming", with the wrong one facing the customer.
+
+So booking a crew now writes the earliest booked day back onto the estimate,
+stamped `setBy: 'office-crew-booking'`. **One direction only:** a slot the
+customer picked is a preference, a crew with a named person on a named day is a
+commitment somebody made, so the office's booking is the truth and nothing
+reads `scheduledFor` back out to decide a day. Recording a day that has
+already gone updates nothing — a day already worked is not a day to expect
+anybody.
 
 ## What was done
 
-Seams 1 and 2, with tests. Seam 3 is Eric's call and seam 4 depends on it.
+All four, with tests — `tests/junkFlowSeams.test.ts`.
+
+The tests read source deliberately. Every one of these faults was a field never
+written, a record never created, or two records disagreeing; none is visible
+from a pure function, and the lesson of 2026-12-02 twice over is that code can
+be correct and unreachable.
 
 ## What is deliberately not in this rebuild
 

@@ -17881,6 +17881,48 @@ async function approveQuoteOnActivation(
  * "is this job active", so the stub is stamped for provenance only and the
  * work request stays the truth. See tasks/found-not-fixed.md.
  */
+/**
+ * ADVANCE ONE JOB TO ACTIVE, and the only place that decides what that means.
+ *
+ * Extracted so a JUNK deposit can do the same thing a quote deposit does.
+ * Eric, 2026-12-02: "lets make number 3 real".
+ *
+ * The two deposits resolve their job differently — a quote deposit through
+ * `payment.quoteId` → `quote.workRequestId`, a junk deposit through
+ * `estimate.workRequestId` — and that is the only difference between them. The
+ * forward-only rule, the status it lands on and the provenance it stamps are
+ * one answer here rather than two that drift. The comment above is emphatic
+ * that there must be one answer to "is this job active"; a second copy keyed
+ * off estimates would have been exactly that.
+ */
+async function advanceJobToActive(
+  workRequestId: string,
+  how: { activatedBy: string; paymentId?: string | null; jobId?: string },
+): Promise<{ moved: boolean; to?: string; workRequestId?: string }> {
+  const wrId = String(workRequestId || '').trim();
+  if (!wrId) return { moved: false };
+
+  const wr = await kv.get(`wr:${wrId}`).catch(() => null) as any;
+  if (!wr?.id) return { moved: false };
+
+  const status = String(wr.status || '').trim().toLowerCase();
+  /* Already active, or further along. Forward only. */
+  if (ACTIVE_OR_LATER.includes(status)) {
+    return { moved: false, to: status, workRequestId: wrId };
+  }
+
+  const now = new Date().toISOString();
+  await persistWorkRequest({
+    ...wr,
+    status: 'approved',
+    depositPaidAt: wr.depositPaidAt || now,
+    activatedBy: how.activatedBy,
+    activatedFromPaymentId: how.paymentId || null,
+    updated_at: now,
+  });
+  return { moved: true, to: 'approved', workRequestId: wrId };
+}
+
 async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean; to?: string; workRequestId?: string }> {
   const quoteId = String(payment?.quoteId || '').trim();
   if (!quoteId) return { moved: false };
@@ -17889,27 +17931,25 @@ async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean;
   const workRequestId = String(quote?.workRequestId || '').trim();
   if (!workRequestId) return { moved: false };
 
-  const wr = await kv.get(`wr:${workRequestId}`).catch(() => null) as any;
-  if (!wr?.id) return { moved: false };
-
-  const status = String(wr.status || '').trim().toLowerCase();
-  /* Already active, or further along. Forward only. */
-  if (ACTIVE_OR_LATER.includes(status)) {
-    return { moved: false, to: status, workRequestId };
-  }
-
-  const now = new Date().toISOString();
-  await persistWorkRequest({
-    ...wr,
-    status: 'approved',
-    depositPaidAt: wr.depositPaidAt || now,
+  /*
+   * Resolving the job is this function's only job now; moving it is
+   * `advanceJobToActive`, shared with the junk deposit. The forward-only rule
+   * and the status it lands on used to be written out here as well, which was
+   * two answers to "is this job active" the moment the junk path needed one.
+   */
+  const moved = await advanceJobToActive(workRequestId, {
     activatedBy: 'deposit',
-    activatedFromPaymentId: payment?.id || null,
-    updated_at: now,
+    paymentId: payment?.id || null,
   });
+  if (!moved.moved) return moved;
 
-  /* Provenance on the stub, so the two records at least agree about when. */
-  const jobId = String(quote?.jobId || wr.jobId || '').trim();
+  const wr = await kv.get(`wr:${workRequestId}`).catch(() => null) as any;
+  const now = new Date().toISOString();
+
+  /* Provenance on the stub, so the two records at least agree about when.
+     `wr?.` because the record is re-read after the move — it was certainly
+     there a moment ago, and a stamp is not worth throwing over. */
+  const jobId = String(quote?.jobId || wr?.jobId || '').trim();
   if (jobId) {
     try {
       const job = await kv.get(`job:${jobId}`).catch(() => null) as any;
@@ -19464,6 +19504,66 @@ app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
         ? { ...wr, crewPlannedAt: now, crewBookingId, updated_at: now }
         : { ...wr, status: 'in-progress', crewAssignedAt: now, crewBookingId, updated_at: now };
     await persistWorkRequest(updated);
+
+    /**
+     * AND THE ESTIMATE FOLLOWS, so the customer is not told a different day.
+     *
+     * Eric, 2026-12-02: "4 needs intergration".
+     *
+     * A junk job can be scheduled twice over. The customer picks a slot on
+     * their estimate, which stamps `scheduledFor` and is what their portal
+     * shows them; the office books a crew here, which writes appointments and
+     * is what the board shows. Nothing connected the two, so the moment Eric
+     * moved a crew the customer's page still displayed the slot they chose
+     * last week — two answers to "when are you coming", and the wrong one
+     * facing the customer.
+     *
+     * THE OFFICE'S BOOKING IS THE TRUTH. A slot the customer picked is a
+     * preference; a crew with a named person on a named day is a commitment
+     * somebody has made. So this copies one way, from here to the estimate,
+     * and never back.
+     *
+     * The earliest day booked, because a two-day job starts on the first of
+     * them and that is the day somebody is waiting in for.
+     *
+     * Not done when recording the past: a day already worked is not a day to
+     * tell a customer to expect anybody.
+     */
+    const fromEstimate = String(wr.estimateId || '').trim();
+    if (fromEstimate && made.length && !recordingThePast) {
+      try {
+        const first = made
+          .slice()
+          .sort((a: any, b: any) => String(a.date || '').localeCompare(String(b.date || ''))
+            || String(a.time || '').localeCompare(String(b.time || '')))[0];
+        const est = await kv.get(`estimate:${fromEstimate}`).catch(() => null) as any;
+        if (est?.id && first?.date) {
+          await kv.set(`estimate:${fromEstimate}`, {
+            ...est,
+            scheduledFor: {
+              date: String(first.date),
+              time: String(first.time || ''),
+              employeeId: String(first.employeeId || ''),
+              employeeName: String(first.employeeName || ''),
+              hours: Number(first.estimatedHours) || 0,
+              /* Said on the record, because "who decided this" is the first
+                 question when a customer says they were told another day. */
+              setBy: 'office-crew-booking',
+              setAt: now,
+            },
+            appointmentId: String(first.id || ''),
+            crewBookingId,
+            updatedAt: now,
+          });
+          console.log(`[crew] estimate ${fromEstimate} now says ${first.date} ${first.time || ''}`.trim());
+        }
+      } catch (err: any) {
+        /* The crew is booked either way — that is the durable half. A stale
+           estimate is visible to the customer, which is bad, and losing the
+           booking would be worse. */
+        console.log(`[crew] could not update estimate ${fromEstimate}:`, err?.message || err);
+      }
+    }
 
     try {
       notifyStaffInBackground('work_request', {
@@ -22274,7 +22374,16 @@ async function settleJunkDeposit(opts: {
   paymentId: string;
   session: any;
   estimateId: string;
-}): Promise<{ ok: boolean; already: boolean; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  already: boolean;
+  error?: string;
+  /* Whether the deposit moved the job to active, and which job — see the
+     activation block below. Optional because the early refusals never got
+     far enough to know. */
+  jobActivated?: boolean;
+  workRequestId?: string | null;
+}> {
   const { paymentId, session, estimateId } = opts;
 
   if (String(session?.payment_status || '') !== 'paid') {
@@ -22296,6 +22405,51 @@ async function settleJunkDeposit(opts: {
   if (!stamped.changed) return { ok: true, already: true };
 
   await kv.set(`estimate:${estimate.id}`, stamped.record);
+
+  /**
+   * AND THE JOB GOES ACTIVE, the same way a quote deposit does it.
+   *
+   * Eric, 2026-12-02: "lets make number 3 real".
+   *
+   * `junkDeposit.ts` is keyed entirely on the estimate — `junk_estimate_id`,
+   * `estimate.deposit.paidAt` — so a paid junk deposit marked the estimate and
+   * left the job `pending`. On the construction side a paid deposit is what
+   * makes a job active and opens crew booking, so the junk path had money in
+   * and a job nobody could put a crew on.
+   *
+   * `advanceJobToActive` is the shared rule: forward only, lands on
+   * `approved`, stamps why it moved, and writes through `persistWorkRequest`
+   * so the record the dashboard counts is the one that changes. A second copy
+   * keyed off estimates would have been a second answer to "is this job
+   * active", which the note on that function is emphatic about.
+   *
+   * Best effort AFTER the estimate and before the office is told: the money is
+   * recorded either way, and a job that failed to advance is visible as a paid
+   * deposit on a pending job rather than as silence.
+   */
+  let jobMoved: { moved: boolean; to?: string; workRequestId?: string } = { moved: false };
+  const junkJobId = String(estimate.workRequestId || '').trim();
+  if (junkJobId) {
+    try {
+      jobMoved = await advanceJobToActive(junkJobId, {
+        activatedBy: 'junk-deposit',
+        paymentId,
+      });
+      console.log(
+        `[junk-deposit] estimate ${estimate.id} paid — job ${junkJobId} `
+        + (jobMoved.moved ? 'is now approved' : `left at ${jobMoved.to || 'unknown'}`),
+      );
+    } catch (err: any) {
+      console.log(`[junk-deposit] could not advance job ${junkJobId}:`, err?.message || err);
+    }
+  } else {
+    /*
+     * An estimate priced before the conversion existed has no job behind it.
+     * Said out loud rather than passed over: the deposit is real and somebody
+     * has to open the work by hand.
+     */
+    console.log(`[junk-deposit] estimate ${estimate.id} paid with no job attached — nothing to advance`);
+  }
 
   /* The payment record follows the estimate, not the other way round. */
   const payment = await kv.get(`payment:${paymentId}`) as any;
@@ -22355,7 +22509,10 @@ async function settleJunkDeposit(opts: {
   }
 
   console.log(`[junk-deposit] ${estimateId} deposit paid ($${JUNK_DEPOSIT_DOLLARS})`);
-  return { ok: true, already: false };
+  /* Whether the job moved travels with the result, so a caller can say "booked
+     and active" rather than guessing, and so a job that did not advance is
+     visible to whoever is reading the response. */
+  return { ok: true, already: false, jobActivated: jobMoved.moved, workRequestId: junkJobId || null };
 }
 
 /**
