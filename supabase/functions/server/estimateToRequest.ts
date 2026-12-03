@@ -128,11 +128,38 @@ export function workRequestFromEstimate(estimate: any, opts: RequestOptions): an
       : '',
   ].filter(Boolean).join('\n\n');
 
+  /**
+   * OWNERSHIP IS NOT A TYPED-IN EMAIL ADDRESS.
+   *
+   * `ownsWorkRequest` grants portal access to any signed-in account whose
+   * email matches `client_email`. And `confirm-anonymous` deliberately keeps
+   * an unverified address OUT of `customerEmail` — "that would let anybody
+   * claim somebody else's job".
+   *
+   * The first version of this file copied the anonymous address straight into
+   * `client_email`, which handed that same hole to the work request: sign up
+   * as jordan@example.com and Jordan's job is yours. Found while answering
+   * Eric's "does that work".
+   *
+   * So `client_email` is only ever the OWNED address — `customerEmail`, which
+   * is set by a signed-in estimate or by `auth/verify-email` proving the
+   * inbox. The contact address the office rings and emails lives beside it as
+   * contact detail, which is what it is. `verify-email` attaches the job at
+   * the moment the address is proved.
+   */
+  const owned = str(estimate?.customerEmail).toLowerCase();
+
   return {
     id: opts.id,
-    client_email: contact.email,
+    client_email: owned,
     client_name: contact.name || 'Junk removal enquiry',
     client_phone: contact.phone,
+    /*
+     * What they gave us, for the office. NOT an ownership claim — see above.
+     * Kept under its own name so nothing mistakes it for one.
+     */
+    contactEmail: contact.email,
+    contactEmailVerified: Boolean(owned && owned === contact.email),
     user_id: str(estimate.userId),
     /* The same category the intake form uses, so it is priced and routed like
        every other junk job rather than becoming a special case. */

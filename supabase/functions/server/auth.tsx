@@ -14,6 +14,9 @@ import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { linkInvoicesByEmail } from "./invoice-linking.tsx";
 import { putIntoCrmSafely } from "./crmContacts.ts";
+/* Claiming a job writes through the single work-request writer, so the index,
+   the legacy array and the table all move together. */
+import { persistWorkRequest } from "./workRequests.ts";
 import { notifyStaffInBackground } from "./staff-notifications.tsx";
 
 const authRouter = new Hono();
@@ -453,6 +456,46 @@ authRouter.post("/make-server-3eae23a6/auth/verify-email", async (c) => {
           claimedBy: "email-verification",
         });
         claimed += 1;
+
+        /**
+         * AND THE JOB BEHIND IT, which is the half that was missing.
+         *
+         * Eric, 2026-12-02, describing the flow: "when i approve a quote and
+         * schedule it they will need to sign in the the customer portal and
+         * accept it does that work."
+         *
+         * It did not, quite. A confirmation request opens a work request, and
+         * `ownsWorkRequest` grants portal access by matching `client_email` —
+         * which `estimateToRequest` deliberately leaves EMPTY, because an
+         * address somebody typed is not proof they own the inbox. So the job
+         * existed, the customer could sign in, and the job was not theirs.
+         *
+         * Proving the address is the moment it becomes theirs. Here, not at
+         * conversion, for the same reason the estimate is claimed here.
+         *
+         * Best effort inside the loop that is already best effort: the
+         * estimate is claimed above whether or not this succeeds, and a job
+         * that failed to attach is visible to the office either way.
+         */
+        const wrId = String(est.workRequestId || "").trim();
+        if (wrId) {
+          try {
+            const wr = (await kv.get(`wr:${wrId}`)) as any;
+            if (wr && !String(wr.client_email || "").trim()) {
+              await persistWorkRequest({
+                ...wr,
+                client_email: email,
+                contactEmailVerified: true,
+                claimedAt: nowIso,
+                claimedBy: "email-verification",
+                updated_at: nowIso,
+              });
+              console.log(`[verify] ${email} now owns job ${wrId} from estimate ${est.id}`);
+            }
+          } catch (err: any) {
+            console.log(`[verify] could not attach job ${wrId} to ${email}:`, err?.message || err);
+          }
+        }
       }
     } catch (err: any) {
       /* The address is proved either way; that is the thing that had to

@@ -259,10 +259,41 @@ const whole = () => ({
 test('ALL FIVE FIELDS REACH THE REQUEST', () => {
   const wr = workRequestFromEstimate(whole(), { id: 'wr_1', now: NOW });
   assert.equal(wr.client_name, 'Jordan Smith');
-  assert.equal(wr.client_email, 'jordan@example.com');
   assert.equal(wr.client_phone, '(603) 207-2248');
   assert.equal(wr.location, '12 Elm Street, Salem NH 03079');
   assert.match(wr.description, /Garage cleanout, mostly timber offcuts/);
+  /* The email is there as contact detail — see the ownership test below. */
+  assert.equal(wr.contactEmail, 'jordan@example.com');
+});
+
+test('AN UNVERIFIED EMAIL IS CONTACT DETAIL, NOT OWNERSHIP', () => {
+  /*
+   * `ownsWorkRequest` grants portal access to any signed-in account whose
+   * email matches `client_email`. And `confirm-anonymous` deliberately keeps
+   * an unverified address out of `customerEmail` — "that would let anybody
+   * claim somebody else's job".
+   *
+   * The first version of this conversion copied the typed-in address straight
+   * into `client_email`, handing that same hole to the work request: sign up
+   * as jordan@example.com and Jordan's job is yours. Found while answering
+   * Eric's "does that work".
+   */
+  const wr = workRequestFromEstimate(whole(), { id: 'wr_1', now: NOW });
+  assert.equal(wr.client_email, '', 'nobody owns it until the inbox is proved');
+  assert.equal(wr.contactEmail, 'jordan@example.com');
+  assert.equal(wr.contactEmailVerified, false);
+});
+
+test('a CLAIMED estimate does own its job', () => {
+  /*
+   * `auth/verify-email` sets `customerEmail` once the link in the inbox is
+   * clicked, and attaches the job at the same moment. A signed-in estimate
+   * has it from the start.
+   */
+  const claimed = { ...whole(), customerEmail: 'Jordan@Example.com' };
+  const wr = workRequestFromEstimate(claimed, { id: 'wr_1', now: NOW });
+  assert.equal(wr.client_email, 'jordan@example.com', 'lowercased, and theirs');
+  assert.equal(wr.contactEmailVerified, true);
 });
 
 test('THE ADDRESS IS WRITTEN UNDER EVERY SPELLING THE SCREENS READ', () => {
