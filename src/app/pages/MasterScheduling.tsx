@@ -65,7 +65,7 @@ interface Job {
   id: string;
   title: string;
   customer: string;
-  status: 'scheduled' | 'in-progress' | 'pending' | 'completed';
+  status: 'scheduled' | 'in-progress' | 'pending' | 'completed' | 'cancelled';
   priority: 'low' | 'medium' | 'high' | 'urgent';
   startDate: string;
   endDate: string;
@@ -246,7 +246,20 @@ export default function MasterScheduling() {
           appointmentId: String(appointment.id),
           title: String(appointment.serviceTitle || appointment.title || 'Service appointment'),
           customer: String(appointment.customerName || appointment.customer_name || appointment.customerEmail || 'Customer'),
-          status: ['scheduled', 'pending', 'completed', 'in-progress'].includes(appointment.status) ? appointment.status : 'scheduled',
+          /*
+           * 'cancelled' BELONGS IN THIS LIST, and leaving it out undid every
+           * cancellation on reload.
+           *
+           * Anything unrecognised falls through to 'scheduled', so an
+           * appointment cancelled from the modal below — which offers
+           * Cancelled as an option — was written to the store correctly,
+           * read back here, and shown as Scheduled again. From the desk it
+           * looked as though cancelling did nothing; worse, a job that had
+           * been called off reappeared on the board as live work somebody
+           * could be sent to. Found 2026-12-03 after Eric cancelled an HVAC
+           * booking and it would not stay cancelled.
+           */
+          status: ['scheduled', 'pending', 'completed', 'in-progress', 'cancelled'].includes(appointment.status) ? appointment.status : 'scheduled',
           priority: ['low', 'medium', 'high', 'urgent'].includes(appointment.priority) ? appointment.priority : 'medium',
           startDate: String(appointment.date),
           endDate: String(appointment.date),
@@ -327,6 +340,52 @@ export default function MasterScheduling() {
     } catch (error) {
       console.error('Error updating appointment status:', error);
       toast.error(error instanceof Error ? error.message : 'Unable to update appointment status.');
+    }
+  };
+
+  /**
+   * Move a job to another day.
+   *
+   * The start date on this screen was read-only text, and the PATCH route
+   * accepted only `status` and `employeeId`, so an appointment sat on the day
+   * it was booked for ever. Eric, 2026-12-03: *"how do i set a start date?"*
+   * — and, from the other side of the same gap, *"i scheduled hvac by
+   * accident and cant change it"*. A job's start date IS its appointment's
+   * date, so one closed door answered both and cancel-and-rebook was the only
+   * way round it.
+   *
+   * The list is updated from the record the server returns rather than from
+   * what was typed, so a refused or adjusted date shows the stored truth
+   * instead of an optimistic guess that quietly disagrees with the store.
+   */
+  const updateAppointmentDate = async (job: Job, date: string) => {
+    if (!job.appointmentId || !date || date === job.startDate) return;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) {
+      toast.error('Please sign in to move this appointment.');
+      return;
+    }
+    try {
+      const response = await fetch(`${API_BASE}/schedule/appointments/${job.appointmentId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ date }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to move this appointment.');
+      const moved = String(result.appointment?.date || date);
+      setJobs((current) => current.map((item) => item.appointmentId === job.appointmentId
+        ? { ...item, startDate: moved, endDate: moved }
+        : item));
+      setSelectedJob((current) => current && current.appointmentId === job.appointmentId
+        ? { ...current, startDate: moved, endDate: moved }
+        : current);
+      toast.success('Appointment moved', {
+        description: new Date(`${moved}T00:00:00`).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }),
+      });
+    } catch (error) {
+      console.error('Error moving appointment:', error);
+      toast.error(error instanceof Error ? error.message : 'Unable to move this appointment.');
     }
   };
 
@@ -951,11 +1010,12 @@ export default function MasterScheduling() {
           <div className="p-4 border-b border-[#2A2A2A]">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-sm font-bold text-gray-400 uppercase">Upcoming Jobs</h3>
-              <span className="text-sm text-orange-400 font-medium">{jobs.filter(j => j.status !== 'completed').length}</span>
+              <span className="text-sm text-orange-400 font-medium">{jobs.filter(j => j.status !== 'completed' && j.status !== 'cancelled').length}</span>
             </div>
             
             <div className="space-y-2 max-h-64 overflow-y-auto">
-              {jobs.filter(j => j.status !== 'completed').map(job => (
+              {/* Cancelled is as done-with as completed: off the open list. */}
+              {jobs.filter(j => j.status !== 'completed' && j.status !== 'cancelled').map(job => (
                 <button
                   key={job.id}
                   onClick={() => setSelectedJob(job)}
@@ -1191,6 +1251,7 @@ export default function MasterScheduling() {
           onClose={() => setSelectedJob(null)}
           onAssign={handleAssignEmployee}
           onUpdateAppointmentStatus={updateSharedAppointmentStatus}
+          onUpdateAppointmentDate={updateAppointmentDate}
         />
       )}
 
@@ -1937,7 +1998,7 @@ function CombinedScheduleView({ weekDays, employees, jobs, shifts, getShiftsForE
           Active Jobs This Week
         </h2>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {jobs.filter((job: any) => job.status !== 'completed').map((job: any) => (
+          {jobs.filter((job: any) => job.status !== 'completed' && job.status !== 'cancelled').map((job: any) => (
             <div key={job.id} className="bg-[#1A1A1A] border border-[#2A2A2A] rounded-xl p-4 hover:border-orange-500/30 transition">
               <div className="flex items-start justify-between mb-3">
                 <div className="flex items-start gap-2">
@@ -2001,7 +2062,7 @@ function CombinedScheduleView({ weekDays, employees, jobs, shifts, getShiftsForE
 }
 
 // Job Details Modal
-function JobDetailsModal({ job, employees, onClose, onAssign, onUpdateAppointmentStatus }: any) {
+function JobDetailsModal({ job, employees, onClose, onAssign, onUpdateAppointmentStatus, onUpdateAppointmentDate }: any) {
   const assignedEmps = employees.filter((e: any) => job.assignedEmployees.includes(e.id));
   const availableEmps = employees.filter((e: any) => !job.assignedEmployees.includes(e.id));
 
@@ -2039,6 +2100,7 @@ function JobDetailsModal({ job, employees, onClose, onAssign, onUpdateAppointmen
             <div className="p-4 bg-[#0F0F0F] rounded-lg">
               <div className="text-sm text-gray-400 mb-1">Status</div>
               <div className={`text-sm font-medium px-2 py-1 rounded inline-block ${
+                job.status === 'cancelled' ? 'bg-red-500/20 text-red-400 line-through' :
                 job.status === 'in-progress' ? 'bg-orange-500/20 text-orange-400' :
                 job.status === 'scheduled' ? 'bg-blue-500/20 text-blue-400' :
                 'bg-yellow-500/20 text-yellow-400'
@@ -2059,11 +2121,32 @@ function JobDetailsModal({ job, employees, onClose, onAssign, onUpdateAppointmen
               </div>
             </div>
             
+            {/*
+              A field, not a caption — but only where there is something to
+              write to. A job on this screen is either a saved appointment,
+              which has an id and a PATCH route, or a local row that exists
+              nowhere; offering a date picker on the second kind would be the
+              same lie as the "Schedule New Job" form, which announces success
+              and saves nothing.
+
+              `text-base` for the same reason as the invoice fields: iOS Safari
+              zooms into a focused control under 16px and does not zoom back.
+            */}
             <div className="p-4 bg-[#0F0F0F] rounded-lg">
-              <div className="text-sm text-gray-400 mb-1">Start Date</div>
-              <div className="text-sm font-medium text-white">
-                {new Date(job.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-              </div>
+              <label htmlFor="job-start-date" className="block text-sm text-gray-400 mb-1">Start Date</label>
+              {job.appointmentId ? (
+                <input
+                  id="job-start-date"
+                  type="date"
+                  value={job.startDate || ''}
+                  onChange={(event) => onUpdateAppointmentDate?.(job, event.target.value)}
+                  className="w-full bg-transparent text-base font-medium text-white outline-none focus:ring-2 focus:ring-orange-500/50 rounded"
+                />
+              ) : (
+                <div className="text-sm font-medium text-white">
+                  {new Date(job.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                </div>
+              )}
             </div>
             
             <div className="p-4 bg-[#0F0F0F] rounded-lg">

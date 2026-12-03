@@ -2003,7 +2003,18 @@ when deleting an employee silently stopped working.
   everything back. The guard existed to stop an empty array wiping the library,
   which the server now does properly.
 
-Still open: `companies`, `bp_properties`, `hr_payroll`.
+- **`hr_payroll`** is merged, and needed a rule the others did not. Payroll runs
+  are money records with a lifecycle — draft → approved → paid — and merging by
+  id with "the incoming row wins" is WRONG for them in a way it is right for an
+  employee: two tabs, one marks a run paid, the other still shows it as a draft
+  and saves for an unrelated reason, and the stale copy reverts it. So payroll
+  rows are reconciled FORWARD ONLY, the same shape as `ACTIVE_OR_LATER` on job
+  activation. The rest of the incoming row still wins — a corrected gross total
+  is an ordinary edit; only the status is held back, and it records what it
+  refused. No removal list: nothing deletes a run, which is checked by a test
+  that fails if `setPayroll` ever starts filtering.
+
+Still open: `companies` and `bp_properties`.
 
 **Why those three are not fixed here:** each needs its own screen taught to
 report deletions, and each is a live list. Doing them all at once with nobody

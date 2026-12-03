@@ -122,7 +122,7 @@ import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentRecei
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
 import { acceptanceStampOf, withAcceptanceStamp, stampAlreadyApplied } from "./acceptanceMirror.ts";
 import { requirementsFor, requirementsComplete, portalIsGated, capabilitiesFor } from "./portalRequirements.ts";
-import { isRosterKey, mergeRoster } from "./rosterMerge.ts";
+import { isRosterKey, mergeRoster, reconcilerFor } from "./rosterMerge.ts";
 import { activationNotice } from "./inviteAccepted.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
@@ -4929,7 +4929,7 @@ app.post('/make-server-3eae23a6/kv/set', async (c) => {
       const stored = await kv.get(String(key)).catch(() => null);
       /* `removedIds` is what tells a deletion apart from a stale array — only
          the client knows which it meant. See the note in rosterMerge.ts. */
-      const merged = mergeRoster(stored, value, removedIds);
+      const merged = mergeRoster(stored, value, removedIds, reconcilerFor(key) || undefined);
       await kv.set(key, merged.rows);
       if (merged.kept) {
         /* Said out loud: a save that would have deleted somebody is the thing

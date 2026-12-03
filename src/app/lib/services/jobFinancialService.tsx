@@ -99,6 +99,13 @@ export interface PurchaseEntry {
   unitCost: number;
   totalCost: number;
   receiptUrl?: string;
+  /**
+   * Every photo of this receipt, when there is more than one — a second page,
+   * the total on the back, three tickets from one trip. `receiptUrl` holds the
+   * first and is left alone, so rows written before this and every screen that
+   * reads that one field keep working.
+   */
+  receiptUrls?: string[];
   invoiceNumber?: string;
   paymentMethod: string;
   paidBy: string;

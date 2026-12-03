@@ -59,7 +59,52 @@ export const MERGED_LISTS = [
   'hr_employees',
   'customer_portal_clients',
   'media_library_items',
+  'hr_payroll',
 ] as const;
+
+/**
+ * HOW FAR A PAYROLL RUN HAS GOT, which may only ever increase.
+ *
+ * `hr_payroll` holds money records with a lifecycle — draft, approved, paid —
+ * and merging by id with "the incoming row wins" is WRONG for them in a way it
+ * is right for an employee. Two tabs: one marks a run paid, the other is still
+ * showing it as a draft and saves for an unrelated reason. The stale copy
+ * wins, and a run that has been paid reads as a draft again.
+ *
+ * That is the same shape as `ACTIVE_OR_LATER` on job activation: forward only,
+ * because a second write must never drag a record backwards. An employee's pay
+ * rate has no such order — a change is a change, in either direction — which
+ * is why this is a per-list rule and not something the merge does to
+ * everything.
+ */
+const PAYROLL_STAGES = ['draft', 'approved', 'paid'];
+
+function payrollStage(row: any): number {
+  return PAYROLL_STAGES.indexOf(str(row?.status).toLowerCase());
+}
+
+/**
+ * The row to store when both copies know this payroll run.
+ *
+ * The incoming row, except that its status cannot go backwards: whichever copy
+ * has got further wins the status, and a status nobody recognises never beats
+ * one that is known.
+ */
+export function reconcilePayrollRow(incoming: any, stored: any): any {
+  const ahead = payrollStage(stored);
+  const behind = payrollStage(incoming);
+  if (ahead > behind) {
+    return { ...incoming, status: str(stored.status), statusHeldFrom: str(incoming.status) || null };
+  }
+  return incoming;
+}
+
+/** Which lists need a per-row rule beyond "the incoming row wins". */
+export function reconcilerFor(key: unknown): ((incoming: any, stored: any) => any) | null {
+  const name = String(key ?? '').trim();
+  if (name === 'hr_payroll' || name.startsWith('hr_payroll_')) return reconcilePayrollRow;
+  return null;
+}
 
 /** Is this one of the lists above, under any owner's suffix? */
 export function isRosterKey(key: unknown): boolean {
@@ -134,6 +179,14 @@ export function mergeRoster(
    * is dropped; a row merely absent survives.
    */
   removedIds?: unknown,
+  /**
+   * An optional per-row rule for when both copies know a row.
+   *
+   * Default is "the incoming row wins", which is right for an employee: a rate
+   * change is a change. `hr_payroll` needs more — see `reconcilePayrollRow` —
+   * because a paid run must never read as a draft again.
+   */
+  reconcile?: (incoming: any, stored: any) => any,
 ): MergeOutcome {
   const storedRows = (Array.isArray(stored) ? stored : []).filter(Boolean);
   const incomingRows = (Array.isArray(incoming) ? incoming : []).filter(Boolean);
@@ -175,8 +228,15 @@ export function mergeRoster(
      */
     if (!key) { rows.push(row); added += 1; continue; }
     seen.add(key);
-    if (storedByKey.has(key)) updated += 1; else added += 1;
-    rows.push(row);
+    const already = storedByKey.get(key);
+    if (already) {
+      updated += 1;
+      /* The per-list rule decides, where there is one. */
+      rows.push(reconcile ? reconcile(row, already) : row);
+    } else {
+      added += 1;
+      rows.push(row);
+    }
   }
 
   let kept = 0;

@@ -137,10 +137,23 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
   };
 
   /* ── receipts ──────────────────────────────────────────────────────────── */
-    /* Everything the reader can fill, plus what a person types over it. */
+  /**
+   * `photos`, plural, and it used to be one `photoUrl`.
+   *
+   * Eric, 2026-12-03: *"i should be able to add mutiple pictures too"*. A
+   * receipt runs onto a second page, or the total is on the back, or there are
+   * three tickets from the same trip — attaching the second one used to
+   * replace the first silently, because a single string has nowhere else to
+   * put it.
+   *
+   * The rest is what the reader fills: store, branch, date, time, subtotal,
+   * tax, total, payment type, receipt number and the line items. All of it is
+   * typed over freely — the photograph suggests and the person decides.
+   */
   const EMPTY_RECEIPT = {
     vendor: '', storeNumber: '', description: '', totalCost: '', subtotal: '', tax: '',
-    date: today(), time: '', paidBy: '', photoUrl: '', paymentType: '', invoiceNumber: '',
+    date: today(), time: '', paidBy: '', photos: [] as string[], paymentType: '',
+    invoiceNumber: '',
     lineItems: [] as Array<{ name: string; quantity?: number | null; price?: number | null }>,
   };
   const [receipt, setReceipt] = useState({ ...EMPTY_RECEIPT });
@@ -211,6 +224,38 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
     }
   };
 
+  /**
+   * Several photos onto one receipt, uploaded one at a time.
+   *
+   * Sequential rather than `Promise.all`: these are phone photos on a van's
+   * signal, and firing four multi-megabyte uploads at once is how you get
+   * three of them failing together. A failure part-way keeps the ones that
+   * already landed — `uploadPhoto` has already said what went wrong.
+   *
+   * Only the FIRST photo of an empty form is read. Reading every page of a
+   * receipt would have each one overwriting nothing (the reader only fills
+   * blanks) but would cost a model call per picture for no gain, and the
+   * total is on page one.
+   */
+  const addReceiptPhotos = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const chosen = Array.from(files);
+    setBusy(true);
+    try {
+      let first = receipt.photos.length === 0;
+      for (const file of chosen) {
+        const dataUrl = await toDataUrl(file);
+        const url = await uploadPhoto(dataUrl, 'job-receipts');
+        if (!url) continue;
+        setReceipt((r) => (r.photos.includes(url) ? r : { ...r, photos: [...r.photos, url] }));
+        if (first) { first = false; await readReceipt(dataUrl); }
+      }
+      toast.success(chosen.length > 1 ? `${chosen.length} photos attached.` : 'Photo attached.');
+    } catch (err: any) {
+      toast.error(err?.message || 'That photo could not be read.');
+    } finally { setBusy(false); }
+  };
+
   const saveReceipt = () => {
     const cost = Number(receipt.totalCost) || 0;
     if (!receipt.vendor.trim()) { toast.error('Say who it was bought from.'); return; }
@@ -224,7 +269,11 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
       quantity: 1,
       unitCost: cost,
       totalCost: cost,
-      receiptUrl: receipt.photoUrl || undefined,
+      /* `receiptUrl` stays, holding the first photo, because every other
+         screen that shows a purchase reads that field and older rows only
+         ever had one. `receiptUrls` carries the rest. */
+      receiptUrl: receipt.photos[0] || undefined,
+      receiptUrls: receipt.photos.length ? receipt.photos : undefined,
       paymentMethod: receipt.paymentType,
       paidBy: receipt.paidBy.trim(),
       /* What the photograph said, kept beside what was typed. Blank stays
@@ -412,10 +461,50 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
               value={receipt.paidBy} onChange={(e) => setReceipt({ ...receipt, paidBy: e.target.value })} />
             <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer">
               <Camera className="w-4 h-4" />
-              {reading ? 'Reading the receipt…' : busy ? 'Uploading…' : receipt.photoUrl ? 'Photo attached' : 'Photograph the receipt'}
-              <input type="file" accept="image/*" capture="environment" className="hidden"
-                onChange={(e) => pickPhoto(e.target.files?.[0], (url) => setReceipt((r) => ({ ...r, photoUrl: url })), 'job-receipts', true)} />
+              {reading ? 'Reading the receipt…' : busy ? 'Uploading…'
+                : receipt.photos.length ? `Add another (${receipt.photos.length})` : 'Photograph the receipt'}
+              {/*
+                `multiple` so a whole trip's tickets go on in one go, and the
+                handler takes a LIST — picking two files used to call the
+                single-file handler once and drop the rest on the floor.
+                `capture="environment"` still opens the back camera straight
+                onto the paper in their hand.
+              */}
+              <input type="file" accept="image/*" capture="environment" multiple className="hidden"
+                onChange={(e) => { void addReceiptPhotos(e.target.files); e.target.value = ''; }} />
             </label>
+
+            {/*
+              THE PHOTOS, VISIBLE. Attaching one used to change the button's
+              label to "Photo attached" and show nothing — so there was no way
+              to check that the picture was in focus, or that the one you meant
+              went on, until after the receipt was saved. Each thumbnail opens
+              full size, and each can be taken off again before saving.
+            */}
+            {receipt.photos.length > 0 && (
+              <div className="sm:col-span-2 flex flex-wrap gap-2">
+                {receipt.photos.map((url, i) => (
+                  <div key={url} className="relative">
+                    <a href={url} target="_blank" rel="noreferrer" title="Open full size">
+                      <img src={url} alt={`Receipt photo ${i + 1}`}
+                        className="h-20 w-20 rounded-lg border border-zinc-700 object-cover hover:border-[#ea580c] transition" />
+                    </a>
+                    <button
+                      type="button"
+                      aria-label={`Remove photo ${i + 1}`}
+                      onClick={() => setReceipt((r) => ({ ...r, photos: r.photos.filter((p) => p !== url) }))}
+                      /* 28px, not the 16px an X glyph wants to be: this is
+                         used one-handed on a phone, next to a link that opens
+                         the photo, and the two must not share a tap target. */
+                      className="absolute -right-2 -top-2 flex h-7 w-7 items-center justify-center rounded-full bg-zinc-900 border border-zinc-600 text-zinc-300 hover:bg-red-600 hover:text-white transition"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {receipt.lineItems.length > 0 && (
               <div className="sm:col-span-2 rounded-lg border border-zinc-800 bg-[#0A0A0A] p-3">
                 <p className="text-xs text-zinc-400 mb-2">Read off the receipt ({receipt.lineItems.length})</p>
@@ -445,10 +534,22 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
               <div className="min-w-0">
                 <p className="text-sm text-white font-medium truncate">{p.vendor}</p>
                 <p className="text-xs text-zinc-500">{p.date}{p.description ? ` · ${p.description}` : ''}{p.paidBy ? ` · paid by ${p.paidBy}` : ''}</p>
-                {p.receiptUrl && (
-                  <a href={p.receiptUrl} target="_blank" rel="noreferrer"
-                    className="text-xs text-[#ea580c] hover:underline">View photo</a>
-                )}
+                {/* `receiptUrls` when it is there, falling back to the single
+                    `receiptUrl` every row written before today has. */}
+                {(() => {
+                  const shots = p.receiptUrls?.length ? p.receiptUrls : (p.receiptUrl ? [p.receiptUrl] : []);
+                  if (!shots.length) return null;
+                  return (
+                    <div className="flex flex-wrap items-center gap-2 mt-1">
+                      {shots.map((url, i) => (
+                        <a key={url} href={url} target="_blank" rel="noreferrer" title={`Photo ${i + 1} of ${shots.length}`}>
+                          <img src={url} alt={`Receipt photo ${i + 1}`}
+                            className="h-12 w-12 rounded border border-zinc-700 object-cover hover:border-[#ea580c] transition" />
+                        </a>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="text-sm text-white">{money(p.totalCost)}</span>

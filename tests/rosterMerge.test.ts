@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  isRosterKey, rowKeyOf, mergeRoster,
+  isRosterKey, rowKeyOf, mergeRoster, reconcilePayrollRow, reconcilerFor,
 } from '../supabase/functions/server/rosterMerge.ts';
 
 /** The two rows actually in production, in the fields that matter. */
@@ -32,11 +32,12 @@ test('only the roster keys, and nothing else', () => {
   assert.equal(isRosterKey('hr_employees_1a9f3ae4-0d46-4824-8d13-05c2193ca5e9'), true);
   assert.equal(isRosterKey('hr_employees'), true);
   /*
-   * `customer_portal_clients_x` was in this list and has been taken out: the
-   * audit added that list to the merge deliberately, because losing a row
-   * takes a customer's portal access. The full coverage test is below.
+   * This list keeps shrinking as more lists are protected — `hr_employees`
+   * first, then `customer_portal_clients` and `media_library_items`, then
+   * `hr_payroll`. Each removal was deliberate, and the full coverage test
+   * below is the one that says what IS merged.
    */
-  for (const key of ['hr_payroll_x', 'quote:abc', '', null, undefined]) {
+  for (const key of ['quote:abc', 'hr_payrollX', 'companies', '', null, undefined]) {
     assert.equal(isRosterKey(key as any), false, JSON.stringify(key));
   }
 });
@@ -181,8 +182,13 @@ test('THE MERGE IS WIRED INTO /kv/set, not sitting beside it', () => {
   /* Three arguments now: the removed list is what separates a deletion from a
      stale array, and asserting the two-arg form would pass while deleting an
      employee silently failed. */
-  assert.match(route, /mergeRoster\(stored, value, removedIds\)/,
-    'merge rather than replace, and honour an explicit removal');
+  /*
+   * Four arguments now. The last is the per-list rule — payroll needs one
+   * because a paid run must never read as a draft again — and pinning the
+   * three-arg form would pass while that rule was never handed in.
+   */
+  assert.match(route, /mergeRoster\(stored, value, removedIds, reconcilerFor\(key\) \|\| undefined\)/,
+    'merge, honour an explicit removal, and apply the per-list rule');
 
   /* EVERY OTHER KEY IS UNTOUCHED. This is a generic endpoint used by 113 keys
      and it stays one — the roster branch returns before the plain write. */
@@ -281,13 +287,14 @@ test('THE SCREEN SENDS WHAT IT DELETED, and the route passes it on', () => {
 
   const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
   assert.match(server, /const \{ key, value, removedIds \} = await c\.req\.json\(\)/);
-  assert.match(server, /mergeRoster\(stored, value, removedIds\)/);
+  assert.match(server, /mergeRoster\(stored, value, removedIds, reconcilerFor\(key\)/);
 });
 
 /* ── the other two lists, added on "we are getting rid of bugs its a must" ── */
 
-test('ALL THREE MERGED LISTS ARE COVERED, and nothing else is', () => {
-  for (const list of ['hr_employees', 'customer_portal_clients', 'media_library_items']) {
+test('EVERY MERGED LIST IS COVERED, and nothing else is', () => {
+  for (const list of ['hr_employees', 'customer_portal_clients',
+    'media_library_items', 'hr_payroll']) {
     assert.equal(isRosterKey(list), true, list);
     assert.equal(isRosterKey(`${list}_1a9f3ae4-0d46-4824-8d13-05c2193ca5e9`), true, `${list} suffixed`);
   }
@@ -296,7 +303,7 @@ test('ALL THREE MERGED LISTS ARE COVERED, and nothing else is', () => {
    * deletions first. And never the settings objects — last-write-wins on one
    * of those loses a field, not a record.
    */
-  for (const key of ['companies', 'bp_properties', 'hr_payroll',
+  for (const key of ['companies', 'bp_properties',
     'service_area_settings_x', 'bp_pai_profile', 'company_data_backup',
     'media_library', 'hr_employeesX']) {
     assert.equal(isRosterKey(key), false, key);
@@ -342,4 +349,96 @@ test('saveDual can carry the removal list at all', () => {
   assert.match(db, /extra\?: Record<string, unknown>/, 'saveDual needs the extra body');
   assert.match(db, /JSON\.stringify\(\{ key: userKey, value, \.\.\.\(extra \|\| \{\}\) \}\)/,
     'and it has to reach the request');
+});
+
+/* ── payroll: money records, and a status that only goes forward ─────────── */
+
+/** A run in each stage, in the shape HREmployeeHub stores. */
+const run = (id, status) => ({
+  id, periodStart: '2026-11-16', periodEnd: '2026-11-30',
+  status, totalGross: 4200, employeeCount: 2,
+});
+
+test('hr_payroll is merged, and gets the payroll rule', () => {
+  assert.equal(isRosterKey('hr_payroll'), true);
+  assert.equal(isRosterKey('hr_payroll_1a9f3ae4-0d46-4824-8d13-05c2193ca5e9'), true);
+  assert.ok(reconcilerFor('hr_payroll'), 'payroll needs a per-row rule');
+  assert.ok(reconcilerFor('hr_payroll_abc'), 'under any owner suffix');
+  assert.equal(reconcilerFor('hr_employees'), null, 'an employee edit is just a change');
+  assert.equal(reconcilerFor('media_library_items'), null);
+});
+
+test('A PAID RUN NEVER READS AS A DRAFT AGAIN', () => {
+  /*
+   * The case merge-by-id does not fix on its own. Two tabs: one marks a run
+   * paid, the other is still showing it as a draft and saves for an
+   * unrelated reason. "The incoming row wins" would revert it.
+   */
+  const kept = reconcilePayrollRow(run('r1', 'draft'), run('r1', 'paid'));
+  assert.equal(kept.status, 'paid');
+  assert.equal(kept.statusHeldFrom, 'draft', 'and it says what was refused');
+});
+
+test('but a run that moves FORWARD is honoured', () => {
+  assert.equal(reconcilePayrollRow(run('r1', 'approved'), run('r1', 'draft')).status, 'approved');
+  assert.equal(reconcilePayrollRow(run('r1', 'paid'), run('r1', 'approved')).status, 'paid');
+  assert.equal(reconcilePayrollRow(run('r1', 'paid'), run('r1', 'draft')).status, 'paid');
+});
+
+test('the same stage twice changes nothing', () => {
+  const out = reconcilePayrollRow(run('r1', 'approved'), run('r1', 'approved'));
+  assert.equal(out.status, 'approved');
+  assert.equal(out.statusHeldFrom, undefined, 'nothing was refused, so nothing is recorded');
+});
+
+test('A STATUS NOBODY RECOGNISES NEVER BEATS ONE THAT IS KNOWN', () => {
+  /* Both directions: an unknown incoming status loses to a real stored one,
+     and an unknown STORED status does not block a real incoming one. */
+  assert.equal(reconcilePayrollRow(run('r1', 'nonsense'), run('r1', 'paid')).status, 'paid');
+  assert.equal(reconcilePayrollRow(run('r1', 'draft'), run('r1', 'nonsense')).status, 'draft');
+  assert.equal(reconcilePayrollRow(run('r1', ''), run('r1', 'approved')).status, 'approved');
+});
+
+test('the rest of the incoming row still wins', () => {
+  /* Only the status is held back. A corrected gross total or employee count
+     is an edit like any other. */
+  const incoming = { ...run('r1', 'draft'), totalGross: 4350, employeeCount: 3 };
+  const out = reconcilePayrollRow(incoming, run('r1', 'paid'));
+  assert.equal(out.totalGross, 4350);
+  assert.equal(out.employeeCount, 3);
+  assert.equal(out.status, 'paid');
+});
+
+test('A STALE TAB CANNOT UNDO A PAID RUN THROUGH THE MERGE EITHER', () => {
+  /* End to end: the stored list has r1 paid and r2 which the browser has
+     never seen; the browser sends r1 as a draft plus a new r3. */
+  const stored = [run('r1', 'paid'), run('r2', 'approved')];
+  const incoming = [run('r1', 'draft'), run('r3', 'draft')];
+
+  const out = mergeRoster(stored, incoming, undefined, reconcilePayrollRow);
+  const byId = Object.fromEntries(out.rows.map((r) => [r.id, r.status]));
+  assert.equal(byId.r1, 'paid', 'the paid run stays paid');
+  assert.equal(byId.r2, 'approved', 'the unseen run survives');
+  assert.equal(byId.r3, 'draft', 'the new run is added');
+  assert.equal(out.rows.length, 3);
+});
+
+test('payroll needs no removal list, because nothing deletes a run', () => {
+  /*
+   * Checked, not assumed: HREmployeeHub only ever prepends a run or maps its
+   * status to approved or paid. If a delete ever appears, this list needs the
+   * removedIds treatment and this test should fail first.
+   */
+  const hub = readFileSync('src/app/pages/HREmployeeHub.tsx', 'utf8');
+  const payrollWrites = [...hub.matchAll(/setPayroll\(([^)]*)/g)].map((m) => m[1]);
+  assert.ok(payrollWrites.length >= 3, 'expected the payroll mutations to still be there');
+  for (const write of payrollWrites) {
+    assert.ok(!/\bfilter\b/.test(write),
+      `setPayroll now filters — payroll can delete, so it needs removedIds: ${write}`);
+  }
+});
+
+test('the route hands the per-list rule in', () => {
+  const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+  assert.match(server, /mergeRoster\(stored, value, removedIds, reconcilerFor\(key\) \|\| undefined\)/);
 });
