@@ -714,7 +714,37 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
         style={{ top: 'var(--app-header-h, 0px)' }}
       >
         <div className="max-w-[1920px] mx-auto px-6">
-          <div className="flex gap-2 sm:gap-1 overflow-x-auto scrollbar-thin scrollbar-thumb-[#2A2A2A] scrollbar-track-transparent">
+          {/*
+            ON A PHONE THIS IS A SELECT, NOT A 2,934px SCROLLER.
+            
+            Eric, 2026-12-03: *"the owners dash is hard to access on mobile …
+            i cant scroll easy"*.
+
+            Measured at 390x844: nothing bled past the screen, but the tab row
+            reached 2,934px inside its `overflow-x-auto` — seven and a half
+            screens of sideways scrolling to reach the last tab. And the row is
+            STICKY, so it sits under the thumb at the top of the page: a drag
+            that starts on it pans the tabs sideways instead of scrolling the
+            page. That is both halves of what he reported.
+
+            A native select is one tap, renders as the iOS wheel, and takes the
+            horizontal scroller out of the top of the page entirely. The row
+            itself is kept from `sm:` up, where it has the width to work and
+            where its own overlap fix still applies.
+          */}
+          <select
+            value={activeTab}
+            onChange={(e) => setActiveTab(e.target.value as MainTab)}
+            aria-label="Dashboard section"
+            className="sm:hidden w-full my-2 bg-[#0A0A0A] border border-[#2A2A2A] text-white rounded-lg px-3 py-3 text-base"
+          >
+            {tabs.map((tab) => (
+              <option key={tab.id} value={tab.id}>
+                {tab.label}{tab.badge ? ` (${tab.badge})` : ''}
+              </option>
+            ))}
+          </select>
+          <div className="hidden sm:flex gap-2 sm:gap-1 overflow-x-auto scrollbar-thin scrollbar-thumb-[#2A2A2A] scrollbar-track-transparent">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               return (

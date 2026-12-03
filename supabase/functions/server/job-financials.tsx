@@ -167,15 +167,33 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
     const prompt = [
       "You are reading a photograph of a purchase receipt for a building company.",
       "Return JSON of exactly this shape and nothing else:",
-      '{"vendor":<string|null>,"date":<"YYYY-MM-DD"|null>,"total":<number|null>,',
-      '"paymentType":<"card"|"cash"|"cheque"|"account"|"other"|null>,',
-      '"description":<string|null>,"items":[<string>]}',
+      '{"vendor":<string|null>,"storeNumber":<string|null>,"date":<"YYYY-MM-DD"|null>,',
+      '"time":<"HH:MM"|null>,"subtotal":<number|null>,"tax":<number|null>,"total":<number|null>,',
+      '"paymentType":<"credit"|"debit"|"cash"|"cheque"|"account"|"other"|null>,',
+      '"invoiceNumber":<string|null>,"description":<string|null>,',
+      '"items":[{"name":<string>,"quantity":<number|null>,"price":<number|null>}]}',
       "",
-      "total is the FINAL amount paid including tax, as a number with no currency symbol.",
-      "description is a short phrase naming what was bought, e.g. 'framing lumber and fixings'.",
-      "items lists the material lines you can read, at most eight, each a short phrase.",
-      "paymentType: read it from the tender line — VISA/MC/DEBIT mean card, 'CHANGE DUE' means cash.",
-      "If you cannot read a field, use null. Never guess a vendor, a total or a date.",
+      "vendor is the trading name. storeNumber is the branch if one is printed,",
+      "like 'Store #417' or a town name beside the logo — otherwise null.",
+      "time is the 24-hour clock time printed on the receipt.",
+      "total is the FINAL amount paid including tax, a number, no currency symbol.",
+      "subtotal and tax are the printed lines; leave either null if not shown.",
+      "invoiceNumber is the receipt, invoice or transaction number if printed.",
+      "description is a short phrase naming what was bought overall, e.g.",
+      "'framing lumber and fixings'.",
+      "items are the material lines, at most twenty, each with its own quantity",
+      "and price where the receipt prints them.",
+      "",
+      "paymentType, read from the tender line at the bottom:",
+      "  VISA, MASTERCARD, AMEX, 'CREDIT'        -> credit",
+      "  DEBIT, INTERAC, 'CHEQUING', 'SAVINGS'   -> debit",
+      "  'CHANGE DUE', 'CASH TEND'               -> cash",
+      "  CHEQUE / CHECK                          -> cheque",
+      "  'ON ACCOUNT', 'CHARGE', a trade account -> account",
+      "Never report a card number, not even the last four digits.",
+      "",
+      "If you cannot read a field, use null. Never guess a vendor, a total,",
+      "a date or a payment type.",
     ].join("\n");
 
     const response = await recordedOpenAIFetch(
@@ -193,7 +211,8 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
               { type: "image_url", image_url: { url: dataUrl, detail: "high" } },
             ],
           }],
-          max_tokens: 600,
+          /* Twenty line items with names and prices do not fit in 600. */
+          max_tokens: 1500,
           response_format: { type: "json_object" },
         }),
       },
@@ -212,23 +231,55 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
     if (!parsed || typeof parsed !== "object") {
       return c.json({ success: false, error: "The receipt could not be read." }, 502);
     }
-
     /* Shaped here, so the screen never sees whatever the model felt like
-       sending. A total that is not a positive number is no total. */
-    const num = Number(parsed.total);
-    const PAYMENTS = ["card", "cash", "cheque", "account", "other"];
+       sending. A figure that is not a positive number is no figure. */
+    const money = (v: unknown): number | null => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+    };
+    const text = (v: unknown, max: number): string | null =>
+      v == null || String(v).trim() === "" ? null : String(v).trim().slice(0, max);
+
+    const PAYMENTS = ["credit", "debit", "cash", "cheque", "account", "other"];
     const payment = String(parsed.paymentType || "").toLowerCase();
+
+    /*
+     * A CARD NUMBER IS NEVER CARRIED, whatever the model returns.
+     *
+     * The prompt says not to read one, and this is the belt: any run of four
+     * or more digits is stripped from the free-text fields before they leave
+     * the server. A receipt prints a masked PAN, a model will happily repeat
+     * it, and the one question anybody asks later — card or account — is
+     * answered by paymentType.
+     */
+    const noCardDigits = (v: string | null): string | null =>
+      v == null ? null : v.replace(/[\d*x\u2022]{4,}/gi, "").replace(/\s{2,}/g, " ").trim() || null;
+
+    const items = Array.isArray(parsed.items) ? parsed.items.slice(0, 20) : [];
+
     return c.json({
       success: true,
       reading: {
-        vendor: parsed.vendor ? String(parsed.vendor).slice(0, 120) : null,
+        vendor: noCardDigits(text(parsed.vendor, 120)),
+        storeNumber: noCardDigits(text(parsed.storeNumber, 60)),
         date: /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.date || "")) ? String(parsed.date) : null,
-        total: Number.isFinite(num) && num > 0 ? Math.round(num * 100) / 100 : null,
+        time: /^([01]\d|2[0-3]):[0-5]\d$/.test(String(parsed.time || "")) ? String(parsed.time) : null,
+        subtotal: money(parsed.subtotal),
+        tax: money(parsed.tax),
+        total: money(parsed.total),
         paymentType: PAYMENTS.includes(payment) ? payment : null,
-        description: parsed.description ? String(parsed.description).slice(0, 200) : null,
-        items: Array.isArray(parsed.items)
-          ? parsed.items.slice(0, 8).map((i: any) => String(i).slice(0, 80))
-          : [],
+        invoiceNumber: noCardDigits(text(parsed.invoiceNumber, 60)),
+        description: noCardDigits(text(parsed.description, 200)),
+        items: items
+          .map((i: any) => (typeof i === "string"
+            ? { name: noCardDigits(text(i, 80)), quantity: null, price: null }
+            : {
+              name: noCardDigits(text(i?.name, 80)),
+              quantity: Number.isFinite(Number(i?.quantity)) && Number(i?.quantity) > 0
+                ? Number(i.quantity) : null,
+              price: money(i?.price),
+            }))
+          .filter((i: any) => i.name),
       },
     });
   } catch (err: any) {
