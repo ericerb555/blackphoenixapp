@@ -557,7 +557,13 @@ test('A REQUEST NOBODY ANSWERED IS RAISED', () => {
   assert.equal(items[0].severity, 'urgent', 'twelve days is not a soon');
   assert.match(items[0].title, /1 junk estimate asked us to confirm a price/);
   assert.match(String(items[0].detail), /waited 12 days/);
-  assert.equal(items[0].route, 'junk-pricer');
+  /*
+   * The REQUESTS, not the pricer. Eric: "when i click it it brings me to the
+   * pricer it self? it should bring me to veiw the requests?" The pricer makes
+   * a price; JunkPricerActivityPanel lists what people have asked for, and it
+   * lives in the owner dashboard's Junk & Demo Rates tab.
+   */
+  assert.equal(items[0].route, 'admin-dashboard?tab=trash-rates');
 });
 
 test('ONE THAT OPENED A JOB DROPS OFF — the rule clears itself', () => {

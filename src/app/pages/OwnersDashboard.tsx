@@ -152,7 +152,30 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
     checkAuth();
   }, []);
 
-  const [activeTab, setActiveTab] = useState<MainTab>('overview');
+  /**
+   * THE TAB CAN BE LINKED TO.
+   *
+   * Eric, 2026-12-02, about the alert for four junk price requests: "when i
+   * click it it brings me to the pricer it self? it should bring me to veiw
+   * the requests?"
+   *
+   * It did, because there was nowhere better to send him. The requests are
+   * shown by `JunkPricerActivityPanel`, which lives in this page's
+   * `trash-rates` tab — and this page read no query string at all, so no
+   * link could open it. A light that lands somebody on the wrong screen is
+   * barely better than no light.
+   *
+   * Read once, at mount. Not kept in sync with the URL afterwards: the tabs
+   * set their own state and a watcher would fight them.
+   */
+  const [activeTab, setActiveTab] = useState<MainTab>(() => {
+    try {
+      const asked = new URLSearchParams(window.location.search).get('tab');
+      return asked ? (asked as MainTab) : 'overview';
+    } catch {
+      return 'overview';
+    }
+  });
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
   const [showGiftModal, setShowGiftModal] = useState(false);
   const [showGiftManagement, setShowGiftManagement] = useState(false);

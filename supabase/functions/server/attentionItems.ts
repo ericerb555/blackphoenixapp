@@ -435,7 +435,15 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
       detail: oldest >= 1
         ? `The oldest has waited ${oldest} day${oldest === 1 ? '' : 's'}. No job was opened for ${unanswered.length === 1 ? 'it' : 'these'} — usually because no phone or email was left.`
         : 'Came in today. No job was opened, so nothing else will raise it.',
-      route: 'junk-pricer',
+      /*
+       * NOT 'junk-pricer'. Eric: "when i click it it brings me to the pricer
+       * it self? it should bring me to veiw the requests?" The pricer is the
+       * tool for MAKING a price; the requests are listed by
+       * JunkPricerActivityPanel, in the owner dashboard's Junk & Demo Rates
+       * tab. The query string is honoured as of this change — before it, no
+       * link could open that tab at all.
+       */
+      route: 'admin-dashboard?tab=trash-rates',
     });
   }
 

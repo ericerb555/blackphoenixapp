@@ -79,7 +79,13 @@ test('every route the attention panel can send someone to is a real page', async
   const routes = readFileSync('src/app/routes.tsx', 'utf8');
   const rules = readFileSync('supabase/functions/server/attentionItems.ts', 'utf8');
 
-  const used = [...rules.matchAll(/route:\s*'([a-z0-9-]+)'/g)].map((m) => m[1]);
+  /*
+   * A route may carry a query string now — `admin-dashboard?tab=trash-rates`
+   * opens the tab holding the junk requests, because landing on the page
+   * alone showed the wrong one. Only the path is a route; the query is the
+   * page's own business.
+   */
+  const used = [...rules.matchAll(/route:\s*'([a-z0-9-]+)(?:\?[^']*)?'/g)].map((m) => m[1]);
   assert.ok(used.length >= 5, `expected the attention rules to name routes, found ${used.length}`);
 
   for (const route of used) {
