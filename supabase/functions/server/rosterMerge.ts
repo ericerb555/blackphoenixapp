@@ -35,9 +35,36 @@
  * Pure. The route does the reading and the writing.
  */
 
-/** Keys this applies to: `hr_employees_<owner uuid>`, and nothing else. */
+/**
+ * The lists this protects.
+ *
+ * Named one at a time rather than "every array", because the decision is per
+ * list and not a property of the shape: a merge is right where losing a row is
+ * worse than losing an edit, and that is a judgement about what the rows are.
+ *
+ *   hr_employees             somebody's pay rate, and the fault that started it
+ *   customer_portal_clients  a customer's portal access. No screen can delete
+ *                            one, so an absent row is ALWAYS a stale array
+ *                            here — no removal list needed.
+ *   media_library_items      written by TWO screens, MediaLibraryManager and
+ *                            PhotoImporter, so the race is the normal path
+ *
+ * Audited 2026-12-02 on Eric's "audit the saveDual keys". Deliberately NOT
+ * included yet: `companies`, `bp_properties`, `hr_payroll` — each needs its own
+ * screen taught to report deletions first, and five at once with nobody to
+ * test them is how a quiet bug gets five times bigger. The settings objects
+ * are not here at all: last-write-wins on those loses a field, not a record.
+ */
+export const MERGED_LISTS = [
+  'hr_employees',
+  'customer_portal_clients',
+  'media_library_items',
+] as const;
+
+/** Is this one of the lists above, under any owner's suffix? */
 export function isRosterKey(key: unknown): boolean {
-  return /^hr_employees(_|$)/.test(String(key ?? '').trim());
+  const name = String(key ?? '').trim();
+  return MERGED_LISTS.some((list) => name === list || name.startsWith(`${list}_`));
 }
 
 const str = (v: unknown): string => String(v ?? '').trim();

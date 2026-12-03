@@ -31,7 +31,12 @@ const codey = () => ({
 test('only the roster keys, and nothing else', () => {
   assert.equal(isRosterKey('hr_employees_1a9f3ae4-0d46-4824-8d13-05c2193ca5e9'), true);
   assert.equal(isRosterKey('hr_employees'), true);
-  for (const key of ['hr_payroll_x', 'customer_portal_clients_x', 'quote:abc', '', null, undefined]) {
+  /*
+   * `customer_portal_clients_x` was in this list and has been taken out: the
+   * audit added that list to the merge deliberately, because losing a row
+   * takes a customer's portal access. The full coverage test is below.
+   */
+  for (const key of ['hr_payroll_x', 'quote:abc', '', null, undefined]) {
     assert.equal(isRosterKey(key as any), false, JSON.stringify(key));
   }
 });
@@ -277,4 +282,64 @@ test('THE SCREEN SENDS WHAT IT DELETED, and the route passes it on', () => {
   const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
   assert.match(server, /const \{ key, value, removedIds \} = await c\.req\.json\(\)/);
   assert.match(server, /mergeRoster\(stored, value, removedIds\)/);
+});
+
+/* ── the other two lists, added on "we are getting rid of bugs its a must" ── */
+
+test('ALL THREE MERGED LISTS ARE COVERED, and nothing else is', () => {
+  for (const list of ['hr_employees', 'customer_portal_clients', 'media_library_items']) {
+    assert.equal(isRosterKey(list), true, list);
+    assert.equal(isRosterKey(`${list}_1a9f3ae4-0d46-4824-8d13-05c2193ca5e9`), true, `${list} suffixed`);
+  }
+  /*
+   * Deliberately NOT yet: each needs its own screen taught to report
+   * deletions first. And never the settings objects — last-write-wins on one
+   * of those loses a field, not a record.
+   */
+  for (const key of ['companies', 'bp_properties', 'hr_payroll',
+    'service_area_settings_x', 'bp_pai_profile', 'company_data_backup',
+    'media_library', 'hr_employeesX']) {
+    assert.equal(isRosterKey(key), false, key);
+  }
+});
+
+test('a customer portal client cannot be deleted, so absence is always stale', () => {
+  /*
+   * `CustomerPortal.tsx` has no delete path at all — checked, not assumed —
+   * which is why this list needs no removal list. Every absent row is a stale
+   * array, and losing one takes a customer's portal access.
+   */
+  const portal = readFileSync('src/app/pages/CustomerPortal.tsx', 'utf8');
+  assert.ok(!/removeClient|deleteClient|save\(clients\.filter/.test(portal),
+    'a delete path appeared — this list now needs removedIds like the others');
+});
+
+test('THE MEDIA LIBRARY REPORTS ITS DELETIONS', () => {
+  const lib = readFileSync('src/app/components/MediaLibraryManager.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(lib, /removedMediaIds\.current = \[\.\.\.removedMediaIds\.current, \.\.\.selectedItems\]/,
+    'deleting has to record the ids before the state change');
+  assert.match(lib, /removed\.length \? \{ removedIds: removed \} : undefined/,
+    'and the save has to carry them');
+});
+
+test('DELETING THE LAST MEDIA ITEM NOW PERSISTS', () => {
+  /*
+   * The save effect was guarded `if (mediaItems.length > 0)`, so emptying the
+   * library skipped the write entirely: the list cleared on screen and a
+   * reload brought everything back. The guard existed to stop an empty array
+   * wiping the library, which the server now handles properly.
+   */
+  const lib = readFileSync('src/app/components/MediaLibraryManager.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  const effect = lib.slice(lib.indexOf('const removedMediaIds'), lib.indexOf('}, [mediaItems]);'));
+  assert.ok(!/if \(mediaItems\.length > 0\)/.test(effect),
+    'the empty-list guard has to go, or the last deletion never saves');
+});
+
+test('saveDual can carry the removal list at all', () => {
+  const db = readFileSync('src/app/lib/database.ts', 'utf8');
+  assert.match(db, /extra\?: Record<string, unknown>/, 'saveDual needs the extra body');
+  assert.match(db, /JSON\.stringify\(\{ key: userKey, value, \.\.\.\(extra \|\| \{\}\) \}\)/,
+    'and it has to reach the request');
 });

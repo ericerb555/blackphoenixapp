@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Image as ImageIcon, Video, Upload, Download, Folder, Grid, List,
   Filter, Search, Calendar, Tag, Star, Trash2, Plus, X, Check,
@@ -91,14 +91,36 @@ export default function MediaLibraryManager({
     })();
   }, []);
 
-  // Save media items to database whenever they change
+  /**
+   * Save the library, and say what was deleted.
+   *
+   * TWO THINGS CHANGED HERE, both because `/kv/set` now merges this list
+   * instead of replacing it (see `rosterMerge.ts`). This key is written by two
+   * different screens — this one and `PhotoImporter` — so a whole-array save
+   * racing an import was the normal path, not a rare window: import photos in
+   * one tab with the library open in another and the import lost.
+   *
+   * A merge cannot tell a DELETION from a stale array, so the ids removed here
+   * travel with the save. Kept in a ref because changing it must not itself
+   * trigger this effect.
+   *
+   * AND THE `length > 0` GUARD IS GONE. It was there to stop an empty array
+   * wiping the library, which the server now handles properly — and its side
+   * effect was that deleting the LAST item never persisted at all: the list
+   * emptied on screen, the save was skipped, and a reload brought it back.
+   */
+  const removedMediaIds = useRef<string[]>([]);
   useEffect(() => {
-    if (mediaItems.length > 0) {
-      (async () => {
-        await saveDual('media_library_items', mediaItems);
-        console.log(`✅ Saved ${mediaItems.length} media items to database`);
-      })();
-    }
+    const removed = removedMediaIds.current;
+    removedMediaIds.current = [];
+    (async () => {
+      await saveDual(
+        'media_library_items',
+        mediaItems,
+        removed.length ? { removedIds: removed } : undefined,
+      );
+      console.log(`✅ Saved ${mediaItems.length} media items${removed.length ? `, removed ${removed.length}` : ''}`);
+    })();
   }, [mediaItems]);
 
   const handleSelectItem = (id: string) => {
@@ -142,6 +164,9 @@ export default function MediaLibraryManager({
       toast.error('No items selected');
       return;
     }
+    /* Recorded before the state change, so the save effect that follows
+       carries it — otherwise the server keeps the rows it just merged. */
+    removedMediaIds.current = [...removedMediaIds.current, ...selectedItems];
     setMediaItems(mediaItems.filter(item => !selectedItems.includes(item.id)));
     toast.success(`Deleted ${selectedItems.length} item(s)`);
     setSelectedItems([]);

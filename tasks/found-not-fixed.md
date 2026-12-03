@@ -1990,7 +1990,23 @@ its screen the `removedIds` treatment, because **a merge cannot tell a deletion
 from a stale array** — that caught me an hour after the roster merge shipped,
 when deleting an employee silently stopped working.
 
-**Why the rest are not fixed here:** each needs its own screen taught to report
-deletions, and each is a live list. Doing five at once with no one to test them
-is how a quiet bug gets five times bigger. `customer_portal_clients` is the one
-I would do next, because it is customer access.
+### TWO MORE DONE — 2026-12-02, on "we are getting rid of bugs its a must"
+
+- **`customer_portal_clients`** is merged, and needed NO screen change: there is
+  no delete path in `CustomerPortal.tsx` at all, so an absent row is always a
+  stale array. Checked rather than assumed, and a test now fails if a delete
+  path appears without a removal list beside it.
+- **`media_library_items`** is merged, with `removedIds` from
+  `MediaLibraryManager`. It also fixed a bug that predates all of this: the
+  save effect was guarded `if (mediaItems.length > 0)`, so deleting the LAST
+  item never persisted — the library emptied on screen and a reload brought
+  everything back. The guard existed to stop an empty array wiping the library,
+  which the server now does properly.
+
+Still open: `companies`, `bp_properties`, `hr_payroll`.
+
+**Why those three are not fixed here:** each needs its own screen taught to
+report deletions, and each is a live list. Doing them all at once with nobody
+to test them is how a quiet bug gets several times bigger. `hr_payroll` is the
+one to do next of the three, because it is payroll and it is empty today — the
+cheapest moment to change how it is written is before it holds anything.
