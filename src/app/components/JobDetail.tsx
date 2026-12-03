@@ -54,7 +54,17 @@ export interface JobDetailProps {
 const money = (n: number) => `$${(Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const today = () => new Date().toISOString().slice(0, 10);
 
-const INPUT = 'bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white w-full';
+/*
+ * FIELD is the look; the width is the caller's.
+ *
+ * This used to carry w-full, and the two inline edit boxes appended w-20 and
+ * w-24 to it. Tailwind emits w-full AFTER the fixed widths, so w-full won and
+ * both boxes stretched the whole card — the hours and the rate stacked instead
+ * of sitting side by side. Appending a utility does not override one already
+ * in the string.
+ */
+const FIELD = 'bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white';
+const INPUT = `${FIELD} w-full`;
 const CARD = 'bg-[#111] border border-zinc-800 rounded-xl p-4';
 
 /** The bytes, once. Both the upload and the reading want the same data URL. */
@@ -293,9 +303,9 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
                 {editing === e.id ? (
                   <div className="flex items-center gap-2">
                     <input value={editHours} onChange={(ev) => setEditHours(ev.target.value)}
-                      type="number" step="0.25" min="0" className={`${INPUT} w-20`} />
+                      type="number" step="0.25" min="0" className={`${FIELD} w-20`} />
                     <input value={editRate} onChange={(ev) => setEditRate(ev.target.value)}
-                      type="number" step="0.01" min="0" className={`${INPUT} w-24`} />
+                      type="number" step="0.01" min="0" className={`${FIELD} w-24`} />
                     <button onClick={() => saveEdit(e.id)} title="Save"
                       className="p-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">
                       <Check className="w-4 h-4" />
