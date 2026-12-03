@@ -4891,7 +4891,7 @@ async function requireKvStaff(c: any): Promise<Response | null> {
 
 app.post('/make-server-3eae23a6/kv/set', async (c) => {
   try {
-    const { key, value } = await c.req.json();
+    const { key, value, removedIds } = await c.req.json();
     if (!key) return c.json({ error: 'Key required' }, 400);
     const refused = await requireKvAccess(c, String(key));
     if (refused) return refused;
@@ -4927,7 +4927,9 @@ app.post('/make-server-3eae23a6/kv/set', async (c) => {
      */
     if (isRosterKey(key)) {
       const stored = await kv.get(String(key)).catch(() => null);
-      const merged = mergeRoster(stored, value);
+      /* `removedIds` is what tells a deletion apart from a stale array — only
+         the client knows which it meant. See the note in rosterMerge.ts. */
+      const merged = mergeRoster(stored, value, removedIds);
       await kv.set(key, merged.rows);
       if (merged.kept) {
         /* Said out loud: a save that would have deleted somebody is the thing

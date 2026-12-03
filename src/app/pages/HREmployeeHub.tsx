@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { saveDual, loadDual } from '../lib/database';
@@ -476,7 +476,25 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
      ever recorded, and the employees tab has no use for it. */
   useEffect(() => { if (tab === 'payroll') void loadSheet(); }, [tab]);
 
-  useEffect(() => { saveDual('hr_employees', employees); }, [employees]);
+  /**
+   * DELETIONS HAVE TO BE SAID OUT LOUD.
+   *
+   * The server merges roster writes now, so a browser that loaded before a new
+   * hire existed can no longer delete them by saving its stale array. The cost
+   * of that is an ambiguity the server cannot resolve: a row missing from this
+   * array is either one somebody just deleted or one this screen never knew
+   * about, and only this screen knows which.
+   *
+   * So the ids removed here travel with the save. Kept in a ref rather than
+   * state because changing it must not itself trigger the save effect, and
+   * cleared once the write that carries them has gone out.
+   */
+  const removedIds = useRef<string[]>([]);
+  useEffect(() => {
+    const removed = removedIds.current;
+    removedIds.current = [];
+    void saveDual('hr_employees', employees, removed.length ? { removedIds: removed } : undefined);
+  }, [employees]);
   useEffect(() => { saveDual('hr_payroll', payroll); }, [payroll]);
 
   const active = employees.filter(e => e.status === 'active');
@@ -578,6 +596,9 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
 
   function deleteEmp(id: string) {
     if (!confirm('Delete employee?')) return;
+    /* Recorded before the state change, so the save effect that follows
+       carries it — otherwise the server keeps the row it just merged. */
+    removedIds.current = [...removedIds.current, id];
     setEmployees(prev => prev.filter(e => e.id !== id));
   }
 

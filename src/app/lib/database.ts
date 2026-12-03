@@ -61,7 +61,20 @@ async function currentIdentity(): Promise<{ token: string; userId: string } | nu
 /**
  * Save data to database
  */
-export async function saveToDatabase(key: string, value: any): Promise<boolean> {
+export async function saveToDatabase(
+  key: string,
+  value: any,
+  /**
+   * Extra fields for the write, merged into the request body.
+   *
+   * Added for one reason: a list saved whole cannot express a DELETION. The
+   * server now merges roster writes so a stale browser cannot take a
+   * colleague off the payroll — and a merge cannot tell "I removed this row"
+   * from "I never knew about this row". Only the client knows, so it has to
+   * say: `{ removedIds: [...] }`.
+   */
+  extra?: Record<string, unknown>,
+): Promise<boolean> {
   try {
     const who = await currentIdentity();
     // Signed out: localStorage is the whole story. Asking the server to store
@@ -77,7 +90,7 @@ export async function saveToDatabase(key: string, value: any): Promise<boolean> 
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${who.token}`
       },
-      body: JSON.stringify({ key: userKey, value })
+      body: JSON.stringify({ key: userKey, value, ...(extra || {}) })
     });
 
     if (!response.ok) {
@@ -142,7 +155,12 @@ export async function loadFromDatabase(key: string): Promise<any | null> {
 /**
  * Save with dual persistence: database + localStorage
  */
-export async function saveDual(key: string, value: any): Promise<void> {
+export async function saveDual(
+  key: string,
+  value: any,
+  /** Passed through to the server write — see `saveToDatabase`. */
+  extra?: Record<string, unknown>,
+): Promise<void> {
   // Don't save undefined or null values
   if (value === undefined || value === null) {
     console.warn(`⚠️ Skipping save of undefined/null value for key: ${key}`);
@@ -158,7 +176,7 @@ export async function saveDual(key: string, value: any): Promise<void> {
   }
 
   // Save to database (slower, but persistent)
-  await saveToDatabase(key, value);
+  await saveToDatabase(key, value, extra);
 }
 
 /**

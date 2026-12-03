@@ -173,7 +173,11 @@ test('THE MERGE IS WIRED INTO /kv/set, not sitting beside it', () => {
   );
   assert.ok(route.length > 0, 'the kv/set route is gone — re-read this file');
   assert.match(route, /if \(isRosterKey\(key\)\) \{/, 'the route must check for a roster key');
-  assert.match(route, /mergeRoster\(stored, value\)/, 'and merge rather than replace');
+  /* Three arguments now: the removed list is what separates a deletion from a
+     stale array, and asserting the two-arg form would pass while deleting an
+     employee silently failed. */
+  assert.match(route, /mergeRoster\(stored, value, removedIds\)/,
+    'merge rather than replace, and honour an explicit removal');
 
   /* EVERY OTHER KEY IS UNTOUCHED. This is a generic endpoint used by 113 keys
      and it stays one — the roster branch returns before the plain write. */
@@ -195,4 +199,82 @@ test('the access check still runs before anything is written', () => {
   const rosterAt = route.indexOf('if (isRosterKey(key))');
   assert.ok(guardAt > 0 && rosterAt > guardAt,
     'merging must not happen before the caller is allowed to write the key');
+});
+
+/* ── deleting somebody, which the merge nearly made impossible ───────────── */
+
+test('DELETING AN EMPLOYEE STILL WORKS — the half I missed', () => {
+  /*
+   * Found by auditing the saveDual keys an hour after the merge shipped.
+   * `deleteEmp` filters a row out of React state and saves the array, so a
+   * deleted employee is simply ABSENT — indistinguishable from one the
+   * browser never knew about. The merge kept both, so deleting an employee
+   * silently failed: confirm the dialog, watch the row vanish, reload, and
+   * there they are again.
+   *
+   * The server cannot resolve that on its own. Only the client knows which it
+   * meant, so the client says.
+   */
+  const stored = [eric(), codey()];
+
+  /* Without the list: Codey survives, which is the bug. */
+  assert.equal(mergeRoster(stored, [eric()]).rows.length, 2);
+
+  /* With it: he goes. */
+  const out = mergeRoster(stored, [eric()], [codey().id]);
+  assert.equal(out.rows.length, 1);
+  assert.equal(out.rows[0].firstName, 'ericerb555');
+});
+
+test('a deletion and a stale array can happen at once', () => {
+  /*
+   * The case that makes this worth doing properly: somebody deletes Dylan on
+   * a screen that loaded before Codey was hired. Dylan must go and Codey must
+   * stay, and only the removed list separates them.
+   */
+  const dylan = { id: 'd1', firstName: 'Dylan', lastName: 'Erb', payRate: 25 };
+  const stored = [eric(), dylan, codey()];
+  const out = mergeRoster(stored, [eric()], ['d1']);
+
+  assert.deepEqual(out.rows.map((r) => r.firstName), ['ericerb555', 'Codey']);
+  assert.equal(out.kept, 1, 'Codey was kept because nobody removed him');
+});
+
+test('deleting the last employee empties the roster', () => {
+  /* An empty array is not a delete-all, but an explicit removal is honoured
+     even then — otherwise the last row on the roster could never go. */
+  const out = mergeRoster([codey()], [], [codey().id]);
+  assert.deepEqual(out.rows, []);
+});
+
+test('an empty array with nothing removed still protects everybody', () => {
+  /* The mount-time save from a screen whose load failed. */
+  const out = mergeRoster([eric(), codey()], [], []);
+  assert.equal(out.rows.length, 2);
+});
+
+test('a removed id that is not there changes nothing', () => {
+  const out = mergeRoster([eric(), codey()], [eric(), codey()], ['nobody']);
+  assert.equal(out.rows.length, 2);
+});
+
+test('rubbish in the removed list is ignored, not treated as a match', () => {
+  /* An empty string must never match a row with no id, or every unidentified
+     row would be deleted by any save that carried a blank. */
+  const noId = { firstName: 'Hand', lastName: 'Typed' };
+  const out = mergeRoster([eric(), noId], [eric()], [null, '', undefined, 0]);
+  assert.equal(out.rows.length, 2, JSON.stringify(out.rows));
+});
+
+test('THE SCREEN SENDS WHAT IT DELETED, and the route passes it on', () => {
+  const hub = readFileSync('src/app/pages/HREmployeeHub.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(hub, /removedIds\.current = \[\.\.\.removedIds\.current, id\]/,
+    'deleteEmp has to record the id before the state change');
+  assert.match(hub, /saveDual\('hr_employees', employees, removed\.length/,
+    'and the save has to carry it');
+
+  const server = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+  assert.match(server, /const \{ key, value, removedIds \} = await c\.req\.json\(\)/);
+  assert.match(server, /mergeRoster\(stored, value, removedIds\)/);
 });

@@ -1941,3 +1941,56 @@ the endpoint being registered in Resend:
 **Not a live-data task.** Step 2 is a backend change on a live sending path, so
 it wants a branch first per §12. Step 1 writes no customer data.
 
+
+
+---
+
+## Every saveDual key, audited — five more lists with the roster's hazard
+
+Eric, 2026-12-02: *"audit the saveDual keys"*, after the roster merge.
+
+`saveDual(key, value)` writes the WHOLE value to `/kv/set` under
+`<key>_<signed-in user id>`, last write wins. 17 call sites, 15 distinct keys.
+Shapes read out of production rather than guessed from variable names:
+
+### Arrays — a stale save can lose a ROW
+
+| key | rows | who writes it | risk |
+|---|---|---|---|
+| `customer_portal_clients` | 5 | `CustomerPortal.tsx` | **worst** — losing one takes a customer's portal access |
+| `media_library_items` | 6 | **two screens**: `MediaLibraryManager` and `PhotoImporter` | an import and an edit race each other by design |
+| `companies` | 7 keys, up to 3 each | `simpleCompanyStore.ts` | a company record |
+| `bp_properties` | 1 | `PropertyRevenueHub` (two call sites) | a property |
+| `hr_payroll` | 0 | `HREmployeeHub` | empty today; it is payroll, so it will not stay empty |
+| `hr_employees` | 2 | `HREmployeeHub` | **fixed** — merged, with explicit deletions |
+
+`media_library_items` is the one to look at next after the portal clients: two
+different screens own the same key, so this is not a rare concurrency window,
+it is the normal path. Import some photos in one tab with the library open in
+another and the import loses.
+
+### Objects — a stale save loses a FIELD, not a record
+
+`service_area_settings` (2), `bp_pai_profile`, `branding_profile_permanent`,
+`company_branding_profile_backup`, `company_data_backup`. Last-write-wins on a
+settings object is the ordinary cost of this pattern and not worth the
+machinery.
+
+### Never written at all
+
+`module_manager_state` and `portals_hub_config` have no stored row. Both are
+saved by a screen, so either nobody has used it or the write has never
+succeeded — worth one look before assuming the former.
+
+### What a fix costs, now that one exists
+
+`rosterMerge.ts` generalises: it is already keyed on an id with email and name
+fallbacks. The work per list is (a) add its key to the merge check and (b) give
+its screen the `removedIds` treatment, because **a merge cannot tell a deletion
+from a stale array** — that caught me an hour after the roster merge shipped,
+when deleting an employee silently stopped working.
+
+**Why the rest are not fixed here:** each needs its own screen taught to report
+deletions, and each is a live list. Doing five at once with no one to test them
+is how a quiet bug gets five times bigger. `customer_portal_clients` is the one
+I would do next, because it is customer access.

@@ -91,12 +91,42 @@ export interface MergeOutcome {
  * not something this screen does, and if it ever needs to it should say so
  * explicitly rather than arrive as an empty array.
  */
-export function mergeRoster(stored: unknown, incoming: unknown): MergeOutcome {
+export function mergeRoster(
+  stored: unknown,
+  incoming: unknown,
+  /**
+   * Ids the caller has DELETED, which a merge cannot infer.
+   *
+   * This is the half I missed when the merge first shipped. `deleteEmp` filters
+   * a row out of React state and saves the array, so a deleted employee is
+   * simply absent — indistinguishable from one the browser never knew about.
+   * Keeping both meant deleting an employee silently failed: confirm the
+   * dialog, watch the row vanish, reload, and there they are again.
+   *
+   * Only the client knows which it meant, so the client says. A row named here
+   * is dropped; a row merely absent survives.
+   */
+  removedIds?: unknown,
+): MergeOutcome {
   const storedRows = (Array.isArray(stored) ? stored : []).filter(Boolean);
   const incomingRows = (Array.isArray(incoming) ? incoming : []).filter(Boolean);
 
+  const removed = new Set(
+    (Array.isArray(removedIds) ? removedIds : [])
+      .map((id) => str(id).toLowerCase())
+      .filter(Boolean),
+  );
+
   if (!incomingRows.length) {
-    return { rows: storedRows, kept: storedRows.length, updated: 0, added: 0 };
+    /*
+     * An empty array is still not a delete-all — but an explicit removal is
+     * honoured even then, which is the case of deleting the last employee on
+     * the roster.
+     */
+    const rows = removed.size
+      ? storedRows.filter((row) => !removed.has(str(row?.id).toLowerCase()))
+      : storedRows;
+    return { rows, kept: rows.length, updated: 0, added: 0 };
   }
 
   const storedByKey = new Map<string, any>();
@@ -126,6 +156,8 @@ export function mergeRoster(stored: unknown, incoming: unknown): MergeOutcome {
   for (const row of storedRows) {
     const key = rowKeyOf(row);
     if (!key || seen.has(key)) continue;
+    /* Deliberately removed, so its absence means what it looks like. */
+    if (removed.has(str(row?.id).toLowerCase())) continue;
     rows.push(row);
     kept += 1;
   }
