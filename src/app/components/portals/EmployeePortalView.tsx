@@ -479,7 +479,22 @@ export default function EmployeePortalView() {
           {/* Navigation Tabs */}
           {/* gap-2 on a phone. The crowding check found these tabs 4px
               apart, which is the gap deciding the tap rather than the aim. */}
-          <nav className="flex gap-2 sm:gap-1 -mb-px">
+          {/*
+            ELEVEN TABS ON A 390px SCREEN.
+
+            Eric, 2026-12-02: *"the emyployee portals buttons are vertical and
+            jammed together"*. This was a plain flex row. A flex item shrinks
+            below its content by default, so eleven of them on a phone squeezed
+            until each label wrapped inside its own button — the same one-letter-
+            per-line shape as the contract buttons on 2026-11-29.
+
+            The row scrolls sideways instead, which is the pattern AdminPortalView
+            already documents: overflow-x-auto on the row, shrink-0 on each tab so
+            the scroll can actually engage, whitespace-nowrap so a label never
+            wraps. The smoke harness cannot judge this — the 44px floor is behind
+            @media (pointer: coarse), which a desktop browser never matches.
+          */}
+          <nav className="flex flex-nowrap gap-2 sm:gap-1 -mb-px overflow-x-auto">
             {[
               { id: 'dashboard', label: 'Dashboard', icon: Home },
               { id: 'schedule', label: 'Schedule', icon: Calendar },
@@ -508,7 +523,7 @@ export default function EmployeePortalView() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id as any)}
-                  className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
+                  className={`shrink-0 whitespace-nowrap flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
                     activeTab === tab.id
                       ? 'border-[#ea580c] text-[#ea580c]'
                       : 'border-transparent text-gray-400 hover:text-gray-300 hover:border-gray-700'

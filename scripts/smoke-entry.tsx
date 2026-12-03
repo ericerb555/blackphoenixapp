@@ -77,6 +77,8 @@ interface MobileFindings {
   bleed: number;
   /** The worst offender, named, so the finding is actionable without a rerun. */
   bleedWorst?: string;
+  /** Up to eight bleeding elements, named, so a fix does not start with a hunt. */
+  bleeders?: string[];
   /** Form fields under 16px — every one of these zooms iOS Safari on focus. */
   tinyFields: number;
   /** A field that does it, named. */
@@ -195,11 +197,39 @@ function clippedByAnAncestor(el: HTMLElement): boolean {
   return false;
 }
 
+/**
+ * Is this element, or anything it sits inside, mid-transform?
+ *
+ * The element-only check missed the commonest case by far. A framer-motion
+ * entrance — `initial={{ x: 20 }}` on a wrapper — shifts every DESCENDANT
+ * right without any of them carrying a transform of their own, so each one
+ * reports a right edge of 390 + however far the animation has got.
+ *
+ * `customer-registration` showed 25 "bleeding" elements at 409px, then 401,
+ * then 396 across three runs — the whole subtree at one identical number,
+ * drifting toward 390 as the animation settled. That is the signature this
+ * file already names for the single-element case: a real layout bug does not
+ * land on the same number everywhere, and it does not move between runs.
+ *
+ * Walking to the page root rather than the document: the harness's own
+ * container is not transformed, and stopping there keeps this honest if a
+ * future wrapper ever is.
+ */
+function insideATransform(el: HTMLElement, root: HTMLElement): boolean {
+  let node: HTMLElement | null = el;
+  while (node && node !== root) {
+    if (getComputedStyle(node).transform !== 'none') return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+
 function measure(root: HTMLElement): MobileFindings {
   const vw = 390;
   let widest = 0;
   let bleed = 0;
   let bleedWorst: string | undefined;
+  const bleeders: string[] = [];
   let worstRight = 0;
 
   const rootLeft = root.getBoundingClientRect().left;
@@ -260,7 +290,7 @@ function measure(root: HTMLElement): MobileFindings {
      * is it right now". That still catches an element genuinely too wide, and
      * stops reporting one that is merely in motion.
      */
-    const transformed = getComputedStyle(el).transform !== 'none';
+    const transformed = insideATransform(el, root);
     if (transformed) {
       /*
        * CONTAINED COUNTS HERE TOO, AND NOT CHECKING IT COST 25 OF 39.
@@ -320,13 +350,28 @@ function measure(root: HTMLElement): MobileFindings {
     if (clippedByAnAncestor(el)) continue;
 
     bleed++;
+    /*
+     * EVERY BLEEDER, NOT JUST THE WIDEST.
+     *
+     * `bleedWorst` alone named one element per page, so fixing a page meant
+     * guessing which component held it and grepping for a class name — on
+     * `portal-global-settings` that was a chain of three files before the
+     * input turned up. Twenty-five bleeding elements and one clue between
+     * them. Eric asked for an audit of every page followed by the fixes;
+     * the audit is only actionable if it says where to look.
+     *
+     * Capped at eight because a page bleeding more than that has one cause,
+     * not eight, and the list is for finding it rather than enumerating it.
+     */
+    const named = `${el.tagName.toLowerCase()}${
+      el.className && typeof el.className === 'string'
+        ? '.' + el.className.trim().split(/\s+/).slice(0, 3).join('.')
+        : ''
+    } reaches ${Math.round(right)}px`;
+    if (bleeders.length < 8) bleeders.push(named);
     if (right > worstRight) {
       worstRight = right;
-      bleedWorst = `${el.tagName.toLowerCase()}${
-        el.className && typeof el.className === 'string'
-          ? '.' + el.className.trim().split(/\s+/).slice(0, 3).join('.')
-          : ''
-      } reaches ${Math.round(right)}px`;
+      bleedWorst = named;
     }
   }
 
@@ -539,7 +584,7 @@ function measure(root: HTMLElement): MobileFindings {
   }
 
   return {
-    widest: Math.round(widest), bleed, bleedWorst,
+    widest: Math.round(widest), bleed, bleedWorst, bleeders,
     tinyFields, tinyFieldWorst, smallTargets, covered, coveredWorst,
     crowded, crowdedAcross, crowdedDown, crowdedWorst, flush, controls: targets.length,
   };
@@ -602,15 +647,63 @@ const MOBILE = params.get('mobile') === '1';
  * as an empty shell and scored as a pass. `unified-project-pipeline`, the
  * page Eric was actually complaining about, rendered none at all.
  *
- * Only under `--mobile`, and that restriction is the point. The commit-time
- * smoke test asks "does this page throw", and a page that throws while
- * handling a real fetch failure SHOULD throw there — feeding it invented rows
- * would hide the class of bug that test exists to catch. The layout audit
- * asks a different question and needs the screen populated to ask it.
+ * THE FETCH FIXTURE stays `--mobile` only, and that restriction is the point.
+ * The commit-time smoke test asks "does this page throw", and a page that
+ * throws while handling a real fetch failure SHOULD throw there — feeding it
+ * invented rows would hide the class of bug that test exists to catch. The
+ * layout audit asks a different question and needs the screen populated to
+ * ask it.
+ *
+ * THE SESSION FIXTURE IS DIFFERENT, and sharing that `if (MOBILE)` was a
+ * mistake that cost this harness its most important page. It invents no rows.
+ * All it says is that somebody is logged in — and these are staff screens, so
+ * without it every one of them takes its signed-out branch instead of the
+ * branch the commit is about.
+ *
+ * On `unified-dashboard` — the screen Eric lands on — that branch is not a
+ * render at all. It is `window.location.href = '/login'`. So a normal sweep
+ * mounted the dashboard, bailed to the login page, and recorded a pass,
+ * because the verdict is posted when the component mounts without throwing
+ * and the redirect happens after. Found 2026-12-02 by driving the harness by
+ * hand and photographing what it had actually drawn: a password field.
+ *
+ * Two things followed from that, and the second is the worse one. The sweep
+ * was vouching for a screen it never rendered — it could not have caught the
+ * failure CLAUDE.md §12 describes, a component mounted past
+ * `UnifiedDashboard`'s `if (!classicLayout)` early return, because it never
+ * reached that branch. And a batch is one document, so the redirect took
+ * every page mounted alongside it that had not yet reported. With `--all`
+ * that is up to fourteen neighbours, counted as "did not report" with no
+ * indication that another page had pulled the floor out.
  */
 const restoreFetch = MOBILE ? installFixtureFetch(REPORT_TO) : null;
-if (MOBILE) installFixtureSession(smokeSupabase);
+installFixtureSession(smokeSupabase);
 void restoreFetch;
+
+/**
+ * A page that navigates the document away fails, and says so.
+ *
+ * The session fixture above removes the one redirect we know about. This is
+ * for the next one: any page that takes the document somewhere else destroys
+ * its whole batch, and until now did it silently — the neighbours just never
+ * reported, which reads identically to a slow chunk.
+ *
+ * `sendBeacon` rather than `publish()`, because a `fetch` started during
+ * unload is abandoned with the page. And reported as `threw` rather than a
+ * status of its own: the runner buckets results into ok/hung/threw and prints
+ * those three counts, so anything else would be dropped from the summary —
+ * which is the same silence this is meant to end.
+ */
+addEventListener('beforeunload', () => {
+  if (!REPORT_TO) return;
+  const gone = `navigated away to ${location.href} — this page, or one in its batch, redirected`;
+  const results: Result[] = slice.map(
+    (name) => verdicts.get(name) || { name, status: 'threw', error: gone },
+  );
+  try {
+    navigator.sendBeacon(REPORT_TO, JSON.stringify({ total: names.length, from, to, results }));
+  } catch { /* nothing further is possible from here */ }
+});
 
 function publish() {
   const results: Result[] = slice.map(

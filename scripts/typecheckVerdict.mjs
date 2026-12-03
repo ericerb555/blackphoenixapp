@@ -92,7 +92,17 @@ export function typecheckVerdict(output, baseline, opts = {}) {
   const allowForSyntax = Boolean(opts.allowSyntaxErrors);
 
   const counts = {};
-  for (const m of text.matchAll(/^\s{2}(app|server)\s+(?:(\d+) findings?|DID NOT RUN)\s*$/gm)) {
+  /*
+   * Any config name, not a fixed `app|server`.
+   *
+   * It was that pair spelled out, and adding a third config to the driver
+   * would have left its line unparsed — `counts.harness` undefined, which the
+   * loop below reports as "no count in the output". A correct failure, but for
+   * the wrong reason and in a place nobody would think to look. The names come
+   * from the baseline file, so the parser should read whatever the driver
+   * printed and let that loop decide what was expected.
+   */
+  for (const m of text.matchAll(/^\s{2}([a-z][a-z0-9-]*)\s+(?:(\d+) findings?|DID NOT RUN)\s*$/gm)) {
     counts[m[1]] = m[2] === undefined ? null : Number(m[2]);
   }
 

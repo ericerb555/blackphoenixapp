@@ -131,3 +131,38 @@ test('empty output fails rather than passing silently', () => {
   const v = typecheckVerdict('', BASELINE);
   assert.equal(v.problems.length, 2, 'both halves should be reported missing');
 });
+
+/**
+ * A third config must parse, not be read as "no count in the output".
+ *
+ * The parser matched a literal `app|server`, so `harness` — added 2026-12-02
+ * to cover `scripts/**`, which nothing checked — produced an undefined count
+ * and a problem saying the line was missing. That is a failure for the wrong
+ * reason: the line is right there, and the person reading it would go looking
+ * at the compiler rather than at a regex.
+ */
+test('a config the parser has never heard of is still read', () => {
+  const output = [
+    'typecheck',
+    '  app      276 findings',
+    '  server   82 findings',
+    '  harness  0 findings',
+  ].join('\n');
+
+  const v = typecheckVerdict(output, { app: 276, server: 82, harness: 0 });
+  assert.deepEqual(v.problems, []);
+  assert.deepEqual(v.movements, []);
+});
+
+test('a harness finding is an addition, because its baseline is zero', () => {
+  const output = [
+    'typecheck',
+    '  app      276 findings',
+    '  server   82 findings',
+    '  harness  1 findings',
+  ].join('\n');
+
+  const v = typecheckVerdict(output, { app: 276, server: 82, harness: 0 });
+  assert.equal(v.problems.length, 1);
+  assert.match(v.problems[0], /harness: 1 findings, baseline 0 — this change ADDED 1/);
+});
