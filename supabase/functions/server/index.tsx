@@ -393,8 +393,10 @@ import {
 } from "./conversationAccess.ts";
 import { cohortIdForTier, monthlyRecurringCents } from "./cohortMembership.ts";
 import { groupMaterialLines, lineTotal } from "./purchaseOrderGrouping.ts";
-import { jobOutcome, varianceByTask, proposeRate, MIN_JOBS_TO_LEARN } from "./jobOutcome.ts";
-import { hourlyCostRate } from "./employeeRates.ts";
+import { jobOutcome, varianceByTask, proposeRate, MIN_JOBS_TO_LEARN, quotedFrom, materialsOnJob } from "./jobOutcome.ts";
+import { hourlyCostRate, hourlyBillRate } from "./employeeRates.ts";
+import { burdenOf } from "./laborBurden.ts";
+import { trackJob, type TrackerEmployee } from "./jobTracker.ts";
 import quoteFromBlueprintRouter from "./quote-from-blueprint.tsx";
 import jobFinancialsRouter from "./job-financials.tsx";
 import designStandardsRouter from "./design-standards.tsx";
@@ -15011,6 +15013,132 @@ app.post('/make-server-3eae23a6/financial-reconciliation/transactions/:id/reconc
  * quoting problem yet — it has a timekeeping problem, and being told the margin
  * on four jobs as though it were the answer would hide that.
  */
+/**
+ * GET /work-orders/job-tracker — what a job was quoted at, and what it is
+ * actually doing, while it is still running.
+ *
+ * Eric, 2026-12-03: *"we need to create a detailed tracker of all of this so
+ * we can learn and change going forward but i ai can see what is acutaly
+ * happening and generate better quotes"*.
+ *
+ * WHY THIS IS NOT `quoting-accuracy`
+ *
+ * That route answers "has our quoting been profitable" across FINISHED work,
+ * and it drops any job without a paid invoice — `if (!invoice) continue`. That
+ * is right for learning from history and useless for the job in front of you:
+ * Michael's has a deposit and no paid invoice, so it appears nowhere, and the
+ * hours being clocked against it today are invisible until the day it is paid.
+ * A tracker you cannot look at mid-job cannot change what the job does.
+ *
+ * So this reports every job, at any stage, and says which stage it is at.
+ *
+ * BURDEN IS APPLIED EXACTLY ONCE, HERE
+ *
+ * `hourlyCostRate` returns a WAGE — `payRate` for hourly staff, salary divided
+ * by the year for salaried. The money leaving the company is larger by payroll
+ * tax, comp and insurance, and `laborBurden.ts` is the only thing that knows
+ * by how much. The one way this goes wrong is being applied twice, so it
+ * happens in exactly one place in this handler and the unburdened wage is
+ * never used as a cost.
+ *
+ * THREE DIFFERENT QUESTIONS ABOUT ONE HOUR
+ *
+ *   wage   what the person is paid                 $30
+ *   cost   what that hour costs the company        $39.00 at 30% burden
+ *   bill   what the customer is charged for it     $65
+ *
+ * Reporting only the first is how an owner concludes a job made money. All
+ * three come back per person, so "we pay $39 and charge $65" is readable
+ * rather than inferred.
+ *
+ * UNKNOWN IS NOT ZERO — the rule `jobOutcome.ts` is built on, kept here. An
+ * employee with no bill rate is counted into `hoursUnpriced`, never billed at
+ * zero. Eric's own account has no bill rate today, which is exactly the case
+ * that would otherwise read as free labour on his own jobs.
+ */
+app.get('/make-server-3eae23a6/work-orders/job-tracker', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email || !admin) {
+      return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+    }
+
+    const [requests, invoices, timeEntries, employees, purchaseOrders, pricing] = await Promise.all([
+      readWorkRequests(),
+      kv.getByPrefix('invoice:'),
+      kv.getByPrefix('time_entry_history:'),
+      kv.getByPrefix('time_employee:'),
+      kv.getByPrefix('purchase_order:'),
+      kv.get('pricing_config:global'),
+    ]);
+
+    const burden = burdenOf((pricing as any)?.config?.burden ?? null);
+
+    /* Rates resolved once, here, because `employeeRates` knows how a salary
+       becomes an hourly wage and the tracker must not learn that twice. */
+    const employeeById = new Map<string, TrackerEmployee>();
+    for (const e of (employees as any[] || [])) {
+      if (!e?.id) continue;
+      employeeById.set(String(e.id), {
+        name: e.name,
+        wage: hourlyCostRate(e),
+        billRate: hourlyBillRate(e),
+      });
+    }
+
+    const jobs = (requests as any[] || []).map((request: any) => {
+      const jobId = String(request.id);
+
+      const materials = materialsOnJob(jobId, (purchaseOrders as any[]) || []);
+      const quoted = quotedFrom(request);
+
+      /* The arithmetic lives in `jobTracker.ts` so a test can reach it. */
+      const tracked = trackJob({
+        workRequestId: jobId,
+        timeEntries: (timeEntries as any[]) || [],
+        employeeById,
+        burdenFactor: burden.factor,
+        burdenConfigured: burden.configured,
+        quotedHours: quoted.hours,
+        materialOrders: materials.orders,
+      });
+      const invoiced = ((invoices as any[]) || [])
+        .filter((inv: any) => [inv.workRequestId, inv.work_request_id, inv.projectId, inv.project_id]
+          .some((v: any) => String(v || '') === jobId))
+        .reduce((sum: number, inv: any) => sum + (Number(inv.total_amount ?? inv.total ?? 0) || 0), 0);
+
+
+      return {
+        workRequestId: jobId,
+        title: String(request.project_name || request.projectName || request.title || request.serviceType || 'Job'),
+        customer: String(request.client_name || request.clientName || request.customer_name || ''),
+        status: String(request.status || ''),
+        quoted,
+        actual: {
+          hours: tracked.hours,
+          labourCost: tracked.labourCost,
+          labourBill: tracked.labourBill,
+          materialCost: materials.orders > 0 ? materials.cost : null,
+          hoursUnpriced: tracked.hoursUnpriced,
+          hoursUncosted: tracked.hoursUncosted,
+        },
+        people: tracked.people,
+        invoiced,
+        hoursVariance: tracked.hoursVariance,
+        burdenPercent: Math.round(burden.rate * 1000) / 10,
+        gaps: tracked.gaps,
+      };
+    });
+
+    /* Loudest first: the job spending hours nobody quoted for. */
+    jobs.sort((a, b) => (b.hoursVariance ?? -Infinity) - (a.hoursVariance ?? -Infinity));
+
+    return c.json({ success: true, jobs, burdenConfigured: burden.configured });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Unable to build the job tracker.' }, 500);
+  }
+});
+
 app.get('/make-server-3eae23a6/work-orders/quoting-accuracy', async (c) => {
   try {
     const { user, admin } = await financialActor(c);
