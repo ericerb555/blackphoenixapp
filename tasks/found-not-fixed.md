@@ -1855,9 +1855,40 @@ minimum a version check so a stale array is refused instead of applied.
 `'1099'`. Line 245 coerces anything that is not `'w9'` back to `'w2'`, so
 writing the literal "1099" silently files a contractor as a W-2 employee.
 
-**Why it is not fixed here:** it is a rewrite of how an existing screen
+**Why it was not fixed when found:** it is a rewrite of how an existing screen
 persists, on live employee records, and Eric had asked for one person's rates
 rather than a refactor.
+
+### PARTLY FIXED — 2026-12-02, the deleting half
+
+`/kv/set` now MERGES a roster write instead of replacing it
+(`rosterMerge.ts`, 14 tests). Any row the incoming array has never heard of
+survives; a real edit still wins.
+
+That removes the failure that actually happened — a browser loaded before Codey
+existed, sent an array without him, and took him and both his rates with it —
+and turns it into the tolerable one: two people edit the same row and the later
+save wins.
+
+Done at the route rather than in the screen because the honest fix means
+restructuring a live screen's data flow on live employee records, to remove a
+hazard that can be removed where the write lands. Only roster keys are
+affected; `/kv/set` serves 113 keys and every other one behaves exactly as it
+did.
+
+Also handled: an EMPTY incoming array is no longer a delete-all. React state
+initialises to `[]` and the save effect fires on mount, so a screen whose load
+failed would previously have wiped the roster on its first save.
+
+**Still outstanding, and still the right end state:** per-person writes, so two
+people editing the same row cannot silently lose one of the edits. The merge
+makes that a lost field rather than a lost colleague, which is the difference
+between a nuisance and a payroll error.
+
+**And the same shape exists elsewhere.** `saveDual` posts whole arrays for
+every key it owns — `hr_payroll` is right beside the roster and has had no
+equivalent protection. Worth auditing which of those keys are lists that more
+than one person edits.
 ## Invite emails are sent through a path that records nothing
 
 Found 2026-12-02, chasing why Joshua Parson could not sign in. He was invited

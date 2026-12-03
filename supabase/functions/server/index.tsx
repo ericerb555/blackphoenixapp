@@ -122,6 +122,7 @@ import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentRecei
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
 import { acceptanceStampOf, withAcceptanceStamp, stampAlreadyApplied } from "./acceptanceMirror.ts";
 import { requirementsFor, requirementsComplete, portalIsGated, capabilitiesFor } from "./portalRequirements.ts";
+import { isRosterKey, mergeRoster } from "./rosterMerge.ts";
 import { activationNotice } from "./inviteAccepted.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
 import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
@@ -4894,6 +4895,51 @@ app.post('/make-server-3eae23a6/kv/set', async (c) => {
     if (!key) return c.json({ error: 'Key required' }, 400);
     const refused = await requireKvAccess(c, String(key));
     if (refused) return refused;
+
+    /**
+     * THE EMPLOYEE ROSTER IS MERGED, NOT REPLACED.
+     *
+     * `HREmployeeHub` saves with `saveDual('hr_employees', employees)` on every
+     * state change, so this route receives THE WHOLE ARRAY, last write wins.
+     * Measured 2026-12-02: Codey Parsons was added as w9 at $30/hr pay and
+     * $65/hr billed, and a minute later the roster held a different Codey —
+     * w2, $0, $0 — because the screen had rebuilt its array from its own
+     * defaults and saved the lot over the top.
+     *
+     * The failures that shape had: a rate set anywhere but that screen is
+     * reverted by somebody merely having the screen open; two people editing
+     * lose one edit silently; and a browser whose copy predates a new hire
+     * DELETES that person.
+     *
+     * `mergeRoster` keeps any row the incoming array has never heard of, while
+     * letting a real edit win. That turns the worst outcome — your save
+     * deleted a colleague and their pay rate — into the tolerable one, two
+     * people edited the same row and the later won.
+     *
+     * HERE RATHER THAN IN THE SCREEN because the honest fix is per-person
+     * writes, and that means restructuring a live screen's data flow on live
+     * employee records to remove a hazard that can be removed where the write
+     * lands. The per-person route is still the right end state and is on
+     * `tasks/found-not-fixed.md`.
+     *
+     * Only roster keys. Every other key on this route behaves exactly as it
+     * did — this is a generic endpoint and it stays one.
+     */
+    if (isRosterKey(key)) {
+      const stored = await kv.get(String(key)).catch(() => null);
+      const merged = mergeRoster(stored, value);
+      await kv.set(key, merged.rows);
+      if (merged.kept) {
+        /* Said out loud: a save that would have deleted somebody is the thing
+           this is for, and silence would hide how often it happens. */
+        console.log(
+          `[roster] ${key}: kept ${merged.kept} row(s) the browser did not send`
+          + ` (updated ${merged.updated}, added ${merged.added})`,
+        );
+      }
+      return c.json({ success: true, merged: true, kept: merged.kept });
+    }
+
     await kv.set(key, value);
     return c.json({ success: true });
   } catch (error: any) {
