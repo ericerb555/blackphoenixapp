@@ -26,6 +26,7 @@ import { Hono } from "npm:hono@4.13.19";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { trustedRole } from "./trustedRole.ts";
+import { recordedOpenAIFetch } from "./aiLedger.ts";
 
 const router = new Hono();
 
@@ -73,7 +74,16 @@ async function isStaff(c: any): Promise<boolean> {
  */
 const ALLOWED_KEY = new RegExp(
   '^(job_financials|job_activity_logs'
-  + '|(?:time_entries|purchases|materials|job_folders|job_activity_logs)_[A-Za-z0-9_-]{1,64})$',
+  /*
+   * `notes` joined the families on 2026-12-02, with the job detail view.
+   *
+   * Eric: *"i can click on it and open it to add in notes photos ajust time
+   * and enter in reciepts"*. A note is written by a person and a log line is
+   * written by the system, so they are separate families rather than one —
+   * mixing them would mean somebody's note disappearing into an audit trail
+   * nothing displays.
+   */
+  + '|(?:time_entries|purchases|materials|job_folders|job_activity_logs|notes)_[A-Za-z0-9_-]{1,64})$',
 );
 
 router.get("/make-server-3eae23a6/job-financials/snapshot", async (c) => {
@@ -110,6 +120,127 @@ router.post("/make-server-3eae23a6/job-financials/kv", async (c) => {
   } catch (err) {
     console.log("Error saving job-financials kv:", err);
     return c.json({ success: false, error: String(err) }, 500);
+  }
+});
+
+/**
+ * POST /job-financials/read-receipt — the photo fills the form in.
+ *
+ * Eric, 2026-12-02: *"the reciept catupture should be able to read the
+ * receipts and add what the materials or what the reciept is for and record
+ * the total and what the payment type is"*.
+ *
+ * IT SUGGESTS, IT NEVER SAVES. The route returns fields and writes nothing;
+ * the screen puts them in the form for somebody to correct before saving. A
+ * model misreading 1,860.00 as 186.00 on a job cost is the kind of error that
+ * is only found at the end of the month, and the fix for that is a person
+ * looking at the number while the receipt is still in their hand — not a
+ * better prompt.
+ *
+ * STAFF ONLY, like everything else in this file: a receipt photo carries what
+ * the company pays its suppliers.
+ *
+ * THROUGH THE LEDGER. `recordedOpenAIFetch` checks the kill switch before the
+ * call and records the spend after it, so this capability can be stopped and
+ * costed like every other one. The agent name is what the stop switch keys on.
+ *
+ * WHAT IT DELIBERATELY DOES NOT DO: guess. Every field is nullable and the
+ * prompt says to leave a field out rather than infer it. A blank vendor is
+ * somebody typing six characters; an invented one is a purchase order against
+ * a supplier that was never used.
+ */
+router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
+  if (!await isStaff(c)) {
+    return c.json({ success: false, error: "Staff access is required." }, 403);
+  }
+  const openaiApiKey = Deno.env.get("OPENAI_API_KEY");
+  if (!openaiApiKey) {
+    return c.json({ success: false, error: "Receipt reading is not configured." }, 503);
+  }
+  try {
+    const body = await c.req.json().catch(() => ({} as any));
+    const dataUrl = String((body as any)?.dataUrl || "");
+    if (!/^data:image\//.test(dataUrl) && !/^https?:\/\//.test(dataUrl)) {
+      return c.json({ success: false, error: "Send the photo as a data URL." }, 400);
+    }
+
+    const prompt = [
+      "You are reading a photograph of a purchase receipt for a building company.",
+      "Return JSON of exactly this shape and nothing else:",
+      '{"vendor":<string|null>,"date":<"YYYY-MM-DD"|null>,"total":<number|null>,',
+      '"paymentType":<"card"|"cash"|"cheque"|"account"|"other"|null>,',
+      '"description":<string|null>,"items":[<string>]}',
+      "",
+      "total is the FINAL amount paid including tax, as a number with no currency symbol.",
+      "description is a short phrase naming what was bought, e.g. 'framing lumber and fixings'.",
+      "items lists the material lines you can read, at most eight, each a short phrase.",
+      "paymentType: read it from the tender line — VISA/MC/DEBIT mean card, 'CHANGE DUE' means cash.",
+      "If you cannot read a field, use null. Never guess a vendor, a total or a date.",
+    ].join("\n");
+
+    const response = await recordedOpenAIFetch(
+      { agent: "receipt-reader", operation: "read a receipt photo" },
+      "https://api.openai.com/v1/chat/completions",
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${openaiApiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "gpt-4.1-mini",
+          messages: [{
+            role: "user",
+            content: [
+              { type: "text", text: prompt },
+              { type: "image_url", image_url: { url: dataUrl, detail: "high" } },
+            ],
+          }],
+          max_tokens: 600,
+          response_format: { type: "json_object" },
+        }),
+      },
+    );
+
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      console.log(`[receipt-reader] upstream ${response.status}: ${detail.slice(0, 200)}`);
+      return c.json({ success: false, error: "The receipt could not be read." }, 502);
+    }
+
+    const payload = await response.json().catch(() => null) as any;
+    const raw = payload?.choices?.[0]?.message?.content;
+    let parsed: any = null;
+    try { parsed = JSON.parse(String(raw || "{}")); } catch { parsed = null; }
+    if (!parsed || typeof parsed !== "object") {
+      return c.json({ success: false, error: "The receipt could not be read." }, 502);
+    }
+
+    /* Shaped here, so the screen never sees whatever the model felt like
+       sending. A total that is not a positive number is no total. */
+    const num = Number(parsed.total);
+    const PAYMENTS = ["card", "cash", "cheque", "account", "other"];
+    const payment = String(parsed.paymentType || "").toLowerCase();
+    return c.json({
+      success: true,
+      reading: {
+        vendor: parsed.vendor ? String(parsed.vendor).slice(0, 120) : null,
+        date: /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.date || "")) ? String(parsed.date) : null,
+        total: Number.isFinite(num) && num > 0 ? Math.round(num * 100) / 100 : null,
+        paymentType: PAYMENTS.includes(payment) ? payment : null,
+        description: parsed.description ? String(parsed.description).slice(0, 200) : null,
+        items: Array.isArray(parsed.items)
+          ? parsed.items.slice(0, 8).map((i: any) => String(i).slice(0, 80))
+          : [],
+      },
+    });
+  } catch (err: any) {
+    /* A stopped agent throws AiStopped, and that is a refusal rather than a
+       fault: the office turned it off. */
+    const message = String(err?.message || err);
+    const stopped = /stopped|AiStopped/i.test(message);
+    console.log(`[receipt-reader] ${message.slice(0, 200)}`);
+    return c.json(
+      { success: false, error: stopped ? "Receipt reading is switched off." : "The receipt could not be read." },
+      stopped ? 409 : 500,
+    );
   }
 });
 
