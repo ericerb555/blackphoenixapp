@@ -57,19 +57,24 @@ const today = () => new Date().toISOString().slice(0, 10);
 const INPUT = 'bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white w-full';
 const CARD = 'bg-[#111] border border-zinc-800 rounded-xl p-4';
 
-/**
- * A photo, from a phone, to a permanent URL.
- *
- * `/images/upload` takes a base64 data URL and decides the type from the bytes.
- * It is staff-only, which is right: these are the company's own job records.
- */
-async function uploadPhoto(file: File, folder: string): Promise<string | null> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
+/** The bytes, once. Both the upload and the reading want the same data URL. */
+async function toDataUrl(file: File): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
     reader.onerror = () => reject(new Error('could not read the file'));
     reader.readAsDataURL(file);
   });
+}
+
+/**
+ * A photo, from a phone, to a permanent URL.
+ *
+ * `/images/upload` decides the type from the bytes rather than the filename,
+ * which matters because an iPhone sends HEIC. It is staff-only, which is right:
+ * these are the company's own job records.
+ */
+async function uploadPhoto(dataUrl: string, folder: string): Promise<string | null> {
   const res = await fetch(`${API}/images/upload`, {
     method: 'POST',
     headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
@@ -88,6 +93,7 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
   const [purchases, setPurchases] = useState<PurchaseEntry[]>([]);
   const [notes, setNotes] = useState<JobNote[]>([]);
   const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState(false);
 
   const reload = () => {
     setEntries(jobFinancialService.getTimeEntries(jobId));
@@ -121,9 +127,57 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
   };
 
   /* ── receipts ──────────────────────────────────────────────────────────── */
-  const EMPTY_RECEIPT = { vendor: '', description: '', totalCost: '', date: today(), paidBy: '', photoUrl: '' };
+  const EMPTY_RECEIPT = { vendor: '', description: '', totalCost: '', date: today(), paidBy: '', photoUrl: '', paymentType: '' };
   const [receipt, setReceipt] = useState({ ...EMPTY_RECEIPT });
   const [showReceipt, setShowReceipt] = useState(false);
+
+  /**
+   * The photo fills the form in — and nothing more than that.
+   *
+   * Eric, 2026-12-02: *"the reciept catupture should be able to read the
+   * receipts and add what the materials or what the reciept is for and record
+   * the total and what the payment type is"*.
+   *
+   * Every field it reads lands in the form as a SUGGESTION, and only fields
+   * that are still empty are filled, so a correction already typed is never
+   * overwritten. A model that reads 1,860.00 as 186.00 would otherwise put a
+   * wrong number into the job's cost, and that is the kind of error nobody
+   * finds until the month ends.
+   */
+  const readReceipt = async (dataUrl: string) => {
+    setReading(true);
+    try {
+      const res = await fetch(`${API}/job-financials/read-receipt`, {
+        method: 'POST',
+        headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataUrl }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        /* Not an error worth stopping for: the photo is attached either way
+           and the form can be typed. */
+        toast.info(data?.error || 'Could not read that one — type it in.');
+        return;
+      }
+      const r = data.reading || {};
+      setReceipt((cur) => ({
+        ...cur,
+        vendor: cur.vendor || r.vendor || '',
+        date: r.date || cur.date,
+        totalCost: cur.totalCost || (r.total != null ? String(r.total) : ''),
+        description: cur.description || r.description
+          || (Array.isArray(r.items) && r.items.length ? r.items.join(', ') : ''),
+        paymentType: cur.paymentType || r.paymentType || '',
+      }));
+      const got = [r.vendor && 'who', r.total != null && 'total', r.paymentType && 'payment']
+        .filter(Boolean).join(', ');
+      toast.success(got ? `Read the ${got}. Check it before saving.` : 'Photo attached.');
+    } catch {
+      toast.info('Could not read that one — type it in.');
+    } finally {
+      setReading(false);
+    }
+  };
 
   const saveReceipt = () => {
     const cost = Number(receipt.totalCost) || 0;
@@ -139,7 +193,7 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
       unitCost: cost,
       totalCost: cost,
       receiptUrl: receipt.photoUrl || undefined,
-      paymentMethod: '',
+      paymentMethod: receipt.paymentType,
       paidBy: receipt.paidBy.trim(),
     } as Omit<PurchaseEntry, 'id'>);
     setReceipt({ ...EMPTY_RECEIPT });
@@ -166,14 +220,23 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
     toast.success('Note saved.');
   };
 
-  const pickPhoto = async (file: File | undefined, onDone: (url: string) => void, folder: string) => {
+  const pickPhoto = async (
+    file: File | undefined,
+    onDone: (url: string) => void,
+    folder: string,
+    thenRead = false,
+  ) => {
     if (!file) return;
     setBusy(true);
     try {
-      const url = await uploadPhoto(file, folder);
-      if (url) { onDone(url); toast.success('Photo attached.'); }
+      const dataUrl = await toDataUrl(file);
+      const url = await uploadPhoto(dataUrl, folder);
+      if (url) { onDone(url); toast.success("Photo attached."); }
+      /* Read it from the same bytes, so a failed upload still fills the form
+         and a failed reading still keeps the photo. */
+      if (thenRead) await readReceipt(dataUrl);
     } catch (err: any) {
-      toast.error(err?.message || 'That photo could not be read.');
+      toast.error(err?.message || "That photo could not be read.");
     } finally { setBusy(false); }
   };
 
@@ -285,13 +348,23 @@ export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailP
               value={receipt.description} onChange={(e) => setReceipt({ ...receipt, description: e.target.value })} />
             <input className={INPUT} type="number" min="0" step="0.01" placeholder="Amount"
               value={receipt.totalCost} onChange={(e) => setReceipt({ ...receipt, totalCost: e.target.value })} />
+            <select className={INPUT}
+              value={receipt.paymentType}
+              onChange={(e) => setReceipt({ ...receipt, paymentType: e.target.value })}>
+              <option value="">How it was paid</option>
+              <option value="card">Card</option>
+              <option value="cash">Cash</option>
+              <option value="cheque">Cheque</option>
+              <option value="account">On account</option>
+              <option value="other">Other</option>
+            </select>
             <input className={INPUT} placeholder="Paid by"
               value={receipt.paidBy} onChange={(e) => setReceipt({ ...receipt, paidBy: e.target.value })} />
             <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer">
               <Camera className="w-4 h-4" />
-              {receipt.photoUrl ? 'Photo attached' : busy ? 'Uploading…' : 'Photo of the receipt'}
+              {reading ? 'Reading the receipt…' : busy ? 'Uploading…' : receipt.photoUrl ? 'Photo attached' : 'Photograph the receipt'}
               <input type="file" accept="image/*" capture="environment" className="hidden"
-                onChange={(e) => pickPhoto(e.target.files?.[0], (url) => setReceipt((r) => ({ ...r, photoUrl: url })), 'job-receipts')} />
+                onChange={(e) => pickPhoto(e.target.files?.[0], (url) => setReceipt((r) => ({ ...r, photoUrl: url })), 'job-receipts', true)} />
             </label>
             <div className="sm:col-span-2 flex justify-end">
               <button onClick={saveReceipt} disabled={busy}
