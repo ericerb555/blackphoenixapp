@@ -29,6 +29,11 @@ import {
   verifyRenewalPrices,
   verifySessionPayment,
 } from '../server/checkoutExpectation.ts';
+/* The one definition of what marks a checkout as a junk booking deposit.
+   Imported rather than retyped: this file and the route it forwards to have to
+   agree on the key, and two string literals in two functions is how they stop
+   agreeing. */
+import { JUNK_DEPOSIT_METADATA_KEY } from '../server/junkDeposit.ts';
 
 const KV_TABLE = 'kv_store_57095a78';
 
@@ -350,6 +355,85 @@ async function stripeWebhookIps(): Promise<{ ips: string[]; source: 'fresh' | 'c
  * silently never applied — strictly worse than the double-processing this
  * guards against.
  */
+/**
+ * WHY A REJECTED DELIVERY HAS TO LEAVE A TRACE
+ *
+ * Eric, 2026-11-30, after a $17,000 deposit was taken and recorded nowhere:
+ * *"i have the webhook set and the endpoints"*.
+ *
+ * He did. Something still refused 21 hours of deliveries, and from inside this
+ * system that was INDISTINGUISHABLE FROM NOBODY PAYING. `stripe_event:` is only
+ * written once a signature verifies, so a wrong secret, a wrong URL and a thin
+ * event destination all leave the same evidence: none. The only record was a
+ * `console.log` in a function nobody can read from a phone.
+ *
+ * So each refusal now writes one bounded row, and the next failed delivery
+ * answers the question from our own data:
+ *
+ *   'path'       Stripe is posting to a URL that does not carry the path
+ *                secret. `hadTrailingSegment` separates "wrong value" from
+ *                "bare URL, secret added afterwards".
+ *   'signature'  it reached the verifier and no configured secret matched.
+ *                `unverifiedType` is the tell: `checkout.session.completed`
+ *                here means the endpoint's secret is not the one in
+ *                STRIPE_WEBHOOK_SECRET_SERVICES, while a `v1.*` type means a
+ *                THIN event destination, which this function does not speak —
+ *                every type it handles is a snapshot event.
+ *   'ip'         the allowlist refused the address.
+ *
+ * WHAT IT DELIBERATELY DOES NOT STORE: no secret, no signature, and not the
+ * path segment that was supplied — a near-miss of a secret is still a secret.
+ * The body is parsed for an id and a type only, bounded, and labelled
+ * unverified, because at this point nothing about the request has been proved.
+ *
+ * ONLY FOR REQUESTS CARRYING A STRIPE SIGNATURE HEADER. This runs before any
+ * authentication, so whatever it writes is writable by a stranger who knows the
+ * URL. Stripe always sends that header; somebody poking at the endpoint does
+ * not, and a probe that cannot write cannot fill the row.
+ */
+const REJECT_KEY = 'stripe_webhook_rejects';
+const REJECTS_KEPT = 25;
+
+async function recordWebhookRejection(
+  req: Request,
+  raw: string,
+  reason: 'path' | 'signature' | 'ip',
+  detail: Record<string, unknown> = {},
+): Promise<void> {
+  try {
+    if (!req.headers.get('stripe-signature')) return;
+
+    let unverifiedId: string | null = null;
+    let unverifiedType: string | null = null;
+    try {
+      const parsed = JSON.parse(raw || '{}');
+      unverifiedId = String(parsed?.id || '').slice(0, 64) || null;
+      unverifiedType = String(parsed?.type || '').slice(0, 64) || null;
+    } catch {
+      /* Not JSON at all, which is itself worth seeing. Both stay null. */
+    }
+
+    const signature = String(req.headers.get('stripe-signature') || '');
+    const row = {
+      at: new Date().toISOString(),
+      reason,
+      unverifiedId,
+      unverifiedType,
+      /* The t= from the signature header: a timestamp, not a secret. */
+      signedAt: (signature.match(/t=(\d+)/) || [])[1] || null,
+      seenFrom: addressHeaders(req),
+      ...detail,
+    };
+
+    const existing = (await kvGet(REJECT_KEY).catch(() => null)) as any;
+    const rows = Array.isArray(existing?.rows) ? existing.rows : [];
+    await kvSet(REJECT_KEY, { rows: [row, ...rows].slice(0, REJECTS_KEPT), updatedAt: row.at });
+  } catch (err) {
+    /* A diagnostic that fails must not change the answer to the delivery. */
+    console.log(`[stripe-webhooks] could not record the rejection: ${err}`);
+  }
+}
+
 const EVENT_KEY = (id: string) => `stripe_event:${id}`;
 
 type ClaimResult = 'claimed' | 'duplicate' | 'unavailable';
@@ -434,6 +518,115 @@ async function forwardTo(path: string, raw: string): Promise<Record<string, unkn
     throw new Error(`${path} returned ${res.status}: ${JSON.stringify(payload).slice(0, 200)}`);
   }
   return { forwarded: true, response: payload };
+}
+
+/**
+ * Settle one of our own payments, through the route that already knows how.
+ *
+ * NOT a copy of that logic. `payments/confirm` re-verifies the session with
+ * Stripe, marks the payment paid, settles the quote's schedule, stamps the
+ * acceptance and sends the receipt — and every one of those steps has to
+ * happen the same way whether the customer's browser came back or only this
+ * webhook did. A second implementation here would be a second set of rules
+ * for the same money.
+ *
+ * THE SECRET, NOT THE SERVICE KEY. That route is gated on
+ * `PAYMENT_CONFIRMATION_SECRET` rather than on a session, which is exactly
+ * right for a server-to-server caller: edge functions share the project's
+ * secrets, so this endpoint can hold it, and a browser never can.
+ *
+ * A FAILURE THROWS, deliberately. The outer handler turns that into a 500 and
+ * Stripe retries — which is the behaviour we want for money, and the
+ * behaviour whose absence let a paid deposit go unrecorded. Answering 200 on
+ * a failed settlement would throw away the only other chance to record it.
+ */
+/**
+ * A checkout that ENDED WITHOUT MONEY: expired, or a delayed payment refused.
+ *
+ * Eric subscribed this endpoint to all four `checkout.session.*` events on
+ * 2026-11-30. Two of them settle a payment and are handled below. These two
+ * end one, and without this they fell through to `handlePlanEvent`, found no
+ * `plan_id`, and were answered 200 as "ignored" — so the payment record sat at
+ * `pending_confirmation` for ever.
+ *
+ * THAT IS NOT HARMLESS. An unresolved payment is indistinguishable from one
+ * whose webhook simply has not arrived yet, which is the state that hid a real
+ * payment earlier the same day. It shows on the quote editor as "started and
+ * never confirmed", it is what `payments/reconcile-pending` has to go and ask
+ * Stripe about, and three such records had been sitting in production since
+ * August. A checkout nobody completed should say so.
+ *
+ * IT NEVER TOUCHES MONEY, and the guard is the point: a record already `paid`
+ * is left exactly alone. Stripe can deliver `completed` and `expired` for one
+ * session, and the order is not guaranteed — so this may only ever close a
+ * payment that is still waiting, never reopen or downgrade one that landed.
+ *
+ * The draw on the quote is deliberately NOT touched either. A draw is marked
+ * paid by settlement and freed by a recall; an abandoned checkout leaves it
+ * exactly where it was, which is owed.
+ */
+async function closePlatformPayment(
+  paymentId: string, outcome: "expired" | "failed", eventType: string,
+): Promise<Record<string, unknown>> {
+  const key = `payment:${paymentId}`;
+  const payment = await kvGet(key);
+  if (!payment?.id) return { closedPayment: paymentId, skipped: "no such payment" };
+
+  const status = String(payment.status || "").trim().toLowerCase();
+  /*
+   * Money that arrived outranks any later word about the session, and so does
+   * a DELIBERATE classification.
+   *
+   * `demo` is set by hand, by the owner, on a payment he has decided is a
+   * demonstration rather than a job — four of them on 2026-11-30, two of which
+   * were real Stripe charges on his own card. It carries a `demoNote` saying
+   * so. A late `expired` event for one of those sessions would otherwise
+   * overwrite that judgement with a guess, and the note with nothing.
+   */
+  if (["paid", "completed", "succeeded", "refunded", "demo"].includes(status)) {
+    return { closedPayment: paymentId, skipped: `already ${status}` };
+  }
+  if (status === outcome) return { closedPayment: paymentId, duplicate: true };
+
+  const now = new Date().toISOString();
+  await kvSet(key, {
+    ...payment,
+    status: outcome,
+    closedAt: now,
+    closedBy: eventType,
+    updatedAt: now,
+  });
+  console.log(`[stripe-webhooks] closed payment ${paymentId} as ${outcome} (${eventType})`);
+  return { closedPayment: paymentId, outcome };
+}
+
+async function settlePlatformPayment(paymentId: string, sessionId: string): Promise<Record<string, unknown>> {
+  const base = Deno.env.get('SUPABASE_URL');
+  const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET');
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (!base || !secret || !serviceKey) {
+    throw new Error('Cannot settle payment: PAYMENT_CONFIRMATION_SECRET or server keys unavailable.');
+  }
+
+  const res = await fetch(`${base}/functions/v1/make-server-3eae23a6/payments/confirm`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${serviceKey}`,
+      apikey: serviceKey,
+      'X-Payment-Confirmation-Secret': secret,
+    },
+    body: JSON.stringify({ paymentId, sessionId }),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(`payments/confirm returned ${res.status}: ${JSON.stringify(payload).slice(0, 200)}`);
+  }
+  console.log(
+    `[stripe-webhooks] settled platform payment ${paymentId}`
+    + `${(payload as any)?.duplicate ? ' (already recorded)' : ''}`,
+  );
+  return { settledPayment: paymentId, duplicate: Boolean((payload as any)?.duplicate) };
 }
 
 /**
@@ -822,6 +1015,66 @@ async function handlePortalPlanEvent(event: any): Promise<Record<string, unknown
 }
 
 
+/**
+ * A MAINTENANCE PLAN'S ARREARS HAVE TO REACH THE ACCOUNT.
+ *
+ * D6 of tasks/subscriptions-audit-2026-11-30.md was written as "an orphan
+ * webhook route, delete it". Reading the two side by side before deleting
+ * anything turned it into something worse than a trap: the dead route
+ * `POST /maintenance-plans/webhook` carried TWO BEHAVIOURS THIS LIVE HANDLER
+ * DOES NOT HAVE.
+ *
+ * The portal freeze (`accountStanding.ts`) measures its fifteen-day grace from
+ * `feature_grant:{email}.pastDueSince`, read by exact key on every request —
+ * it cannot scan every plan looking for one belonging to the caller, so the
+ * plan has to tell the grant. `handlePortalPlanEvent` does this for portal
+ * tier subscriptions, but it only claims events carrying `bp_tier_id`, and a
+ * maintenance subscription carries `plan_id`. So maintenance events land here,
+ * and here never touched the grant.
+ *
+ * What that meant in production: a maintenance customer whose card failed had
+ * their plan marked `past_due` and their portal never frozen, and a customer
+ * who paid their way out of arrears was never let back out of the freeze.
+ *
+ * ONLY AN EXISTING GRANT IS UPDATED. A maintenance customer may hold no portal
+ * entitlement at all, and inventing a grant record for them — even one
+ * carrying nothing but a debt — would put a row in the ledger that every
+ * limit and cohort query reads.
+ *
+ * STAMPED ONCE, CLEARED ON PAYMENT. Restamping on each retry would push the
+ * deadline back for ever and the freeze would never arrive; the same reasoning,
+ * and the same field, as the subscription branch above.
+ */
+async function mirrorPlanArrears(plan: any, state: "past_due" | "active", now: string): Promise<string> {
+  const owner = String(plan?.ownerEmail || plan?.owner_email || "").trim().toLowerCase();
+  if (!owner) return "";
+  const key = `feature_grant:${owner}`;
+  const grant = await kvGet(key);
+  if (!grant) return "";
+
+  if (state === "past_due") {
+    await kvSet(key, {
+      ...grant,
+      lastSubscriptionStatus: "past_due",
+      pastDueSince: grant.pastDueSince || now,
+      updatedAt: now,
+    });
+    return owner;
+  }
+
+  /* Paying clears the arrears, and with them the freeze. */
+  if (grant.pastDueSince || grant.lastSubscriptionStatus === "past_due") {
+    await kvSet(key, {
+      ...grant,
+      pastDueSince: undefined,
+      lastSubscriptionStatus: "active",
+      updatedAt: now,
+    });
+    return owner;
+  }
+  return "";
+}
+
 async function handlePlanEvent(event: any): Promise<Record<string, unknown>> {
   const object = event?.data?.object || {};
   const planId = String(object?.metadata?.plan_id || '');
@@ -934,7 +1187,8 @@ async function handlePlanEvent(event: any): Promise<Record<string, unknown>> {
         updatedAt: now,
       };
       await kvSet(`plan:${planId}`, plan);
-      return { renewed: planId };
+      const letOut = await mirrorPlanArrears(plan, "active", now);
+      return { renewed: planId, arrearsCleared: letOut || undefined };
     }
     case 'invoice.payment_failed': {
       // Stripe retries a failed payment over several days. Cancelling on the
@@ -942,7 +1196,9 @@ async function handlePlanEvent(event: any): Promise<Record<string, unknown>> {
       // flags the plan for a person to look at.
       plan.billing = { ...(plan.billing || {}), status: 'past_due', lastFailureAt: now, updatedAt: now };
       await kvSet(`plan:${planId}`, plan);
-      return { pastDue: planId };
+      /* The freeze clock starts on the account, not only on the plan. */
+      const owing = await mirrorPlanArrears(plan, "past_due", now);
+      return { pastDue: planId, accountFlagged: owing || undefined };
     }
     case 'customer.subscription.deleted': {
       plan.billing = { ...(plan.billing || {}), status: 'cancelled', cancelledAt: now, updatedAt: now };
@@ -1008,6 +1264,17 @@ Deno.serve(async (req) => {
    * Compared in constant time. A length check first would leak the length,
    * which is why the comparison runs over a fixed span.
    */
+  /*
+   * READ BEFORE THE GATES, so a refusal can say what was being delivered.
+   *
+   * It used to be read after them, which was tidy and cost us the diagnosis:
+   * a 404 on the path or the address left no idea whether Stripe had been
+   * trying to deliver a $17,000 deposit or nothing at all. The body is needed a
+   * few lines down for verification regardless, and reading it here changes no
+   * response and no order of checks — only when the bytes arrive.
+   */
+  const raw = await req.text();
+
   const pathSecret = (Deno.env.get('STRIPE_WEBHOOK_PATH_SECRET') || '').trim();
   if (pathSecret) {
     const supplied = new URL(req.url).pathname.split('/').filter(Boolean).pop() || '';
@@ -1041,6 +1308,25 @@ Deno.serve(async (req) => {
       console.log(
         `[stripe-webhooks] rejected: path secret did not match. tried="${supplied.slice(0, 40)}"`,
       );
+      /* The VALUE is never stored — only whether one was sent at all, which is
+         what separates a stale URL from a rotated secret. */
+      await recordWebhookRejection(req, raw, 'path', {
+        /*
+         * `bareUrl` is the field that answers it, and the first version of this
+         * got it wrong: it recorded `hadTrailingSegment`, which is TRUE for a
+         * bare URL too, because the last segment of
+         * /functions/v1/stripe-webhooks is the function's own name. Proved by
+         * probing the deployed route and reading the row back — it said
+         * "true, length 15", and 15 is "stripe-webhooks".
+         *
+         * So: bare means the endpoint in Stripe was never updated after the
+         * path secret was set, and not-bare means it carries a segment that is
+         * no longer the right one. Two different fixes, and this is the line
+         * that tells them apart. The value itself is still never stored.
+         */
+        bareUrl: supplied === 'stripe-webhooks',
+        suppliedLength: supplied.length,
+      });
       return new Response('Not found', { status: 404 });
     }
   }
@@ -1093,11 +1379,11 @@ Deno.serve(async (req) => {
        * are not allowed to touch.
        */
       console.log(`[stripe-webhooks] REJECTED: ${ip} is not one of Stripe's ${ips.length} published addresses (${source}).`);
+      await recordWebhookRejection(req, raw, 'ip', { address: ip, listSize: ips.length, listSource: source });
       return new Response('Not found', { status: 404 });
     }
   }
 
-  const raw = await req.text();
   const header = req.headers.get('stripe-signature') || '';
 
   // Named, because the name is what attributes a dispute to a company. See the
@@ -1179,6 +1465,18 @@ Deno.serve(async (req) => {
       `[stripe-webhooks] REJECTED: signature did not verify (${lastError}). `
       + `Seen from: ${JSON.stringify(addressHeaders(req))}`,
     );
+    /*
+     * The row that answers "the webhook is set, so why is nothing arriving".
+     * `secretsTried` is NAMES only, and `unverifiedType` tells a secret
+     * mismatch apart from a thin event destination.
+     */
+    await recordWebhookRejection(req, raw, 'signature', {
+      error: lastError,
+      secretsTried: secrets.map((s) => s.name),
+      livemodeClaimed: (() => {
+        try { return Boolean(JSON.parse(raw || '{}')?.livemode); } catch { return null; }
+      })(),
+    });
     return new Response(JSON.stringify({ received: false, error: 'Invalid signature.' }), {
       status: 400,
       headers: { 'Content-Type': 'application/json' },
@@ -1447,6 +1745,95 @@ Deno.serve(async (req) => {
     if (object?.metadata?.screening_order_id) {
       const screening = await forwardTo('screening/webhook', raw);
       return new Response(JSON.stringify({ received: true, type: event?.type, ...screening }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    /*
+     * The $20 junk booking deposit, on the same contract as the three above:
+     * it claims an event only when the checkout carried the estimate id we
+     * stamped on it, and forwards the ORIGINAL BYTES so the downstream route
+     * can re-verify the session with Stripe itself rather than trusting this
+     * one's reading of it.
+     *
+     * CLAIMED BEFORE THE PLATFORM-PAYMENT BRANCH BELOW, and that order is
+     * load-bearing. A junk deposit stamps `payment_id` as well — every
+     * checkout this server opens does — so the more general claim would take
+     * it first and settle it through `payments/confirm`, which knows about
+     * quotes, invoices and tips. It would mark the payment paid and never
+     * stamp the estimate: the deposit taken, the job still unbookable, and a
+     * 200 saying everything was fine. Which is precisely the failure the note
+     * below this was written about, one flow along.
+     *
+     * And ahead of the plan handler at the end of the chain for the same kind
+     * of reason: `handlePlanEvent` would take a junk deposit for a maintenance
+     * plan with no plan_id and log it as ignored.
+     *
+     * The most specific stamp wins, which is what the comment at the top of
+     * this block already asks for.
+     */
+    if (object?.metadata?.[JUNK_DEPOSIT_METADATA_KEY]) {
+      const junk = await forwardTo('junk-deposit/webhook', raw);
+      return new Response(JSON.stringify({ received: true, type: event?.type, ...junk }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    /**
+     * A PLATFORM PAYMENT — a quote deposit, a scheduled draw, an invoice, a tip.
+     *
+     * MEASURED 2026-11-30, and it is the reason this exists. Denise Erb paid a
+     * $5.15 deposit from a quote link. Stripe took the money and delivered
+     * `checkout.session.completed` to this endpoint, which answered 200 —
+     * and nothing was recorded. The payment sat at `pending_confirmation`
+     * with no `paidAt`, the quote's schedule still said the deposit was owed,
+     * and no receipt went out.
+     *
+     * Because the services branch below is `handlePlanEvent`, which is about
+     * MAINTENANCE PLANS: it reads `metadata.plan_id`, finds none, and reports
+     * `ignored: no plan_id metadata` — a 200 for an event nobody acted on. So
+     * the only thing that settled a quote payment was the customer's browser
+     * returning to the confirm page, and a customer who closes the tab on
+     * Stripe's success screen is a customer whose money we have taken and not
+     * recorded.
+     *
+     * A webhook is the right place for this precisely because it does not
+     * depend on anybody's browser. `payments/confirm` already does the whole
+     * job — it re-verifies the session with Stripe itself, marks the payment,
+     * settles the quote's schedule, stamps acceptance and sends the receipt —
+     * and it is idempotent, answering `duplicate: true` for a payment already
+     * paid, which is what makes a Stripe retry safe.
+     *
+     * CLAIMED BY `payment_id`, the metadata our own checkout stamps, so this
+     * cannot swallow a store order or a plan renewal.
+     */
+    const platformPaymentId = String(object?.metadata?.payment_id || '').trim();
+    const settlesAPayment = platformPaymentId
+      && !isStore
+      && ['checkout.session.completed', 'checkout.session.async_payment_succeeded']
+        .includes(String(event?.type || ''));
+    if (settlesAPayment) {
+      const settled = await settlePlatformPayment(platformPaymentId, String(object?.id || ''));
+      return new Response(JSON.stringify({ received: true, type: event?.type, ...settled }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    /*
+     * The same claim, for a checkout that ended with no money. See
+     * `closePlatformPayment` — these two events used to be answered 200 and
+     * ignored, leaving the payment pending for ever.
+     */
+    const CLOSES: Record<string, "expired" | "failed"> = {
+      'checkout.session.expired': "expired",
+      'checkout.session.async_payment_failed': "failed",
+    };
+    const closesAPayment = platformPaymentId && !isStore && CLOSES[String(event?.type || '')];
+    if (closesAPayment) {
+      const closed = await closePlatformPayment(
+        platformPaymentId, closesAPayment, String(event?.type || ''),
+      );
+      return new Response(JSON.stringify({ received: true, type: event?.type, ...closed }), {
         headers: { 'Content-Type': 'application/json' },
       });
     }

@@ -82,8 +82,8 @@ export default function PricingAttentionBanner({ onNavigate }: Props) {
   if (!state?.needsAttention || dismissed) return null;
 
   const go = () => {
-    if (onNavigate) onNavigate('cohort-management');
-    else window.location.href = '/cohort-management';
+    if (onNavigate) onNavigate('pricing-and-packages');
+    else window.location.href = '/pricing-and-packages';
   };
 
   // The two cases have different fixes, so the sentence names whichever

@@ -7,10 +7,11 @@
 // Storage (KV, no schema changes required):
 //   email_template:{key}   -> { key, name, subject, html, updatedAt }
 //   email_log:{timestamp}  -> { id, to, subject, html, templateKey, status, provider, error, sentAt }
-import { Hono } from 'npm:hono@4';
+import { Hono } from 'npm:hono@4.13.19';
 import * as kv from './kv_store.tsx';
 import { verifiedActor } from './requireStaff.ts';
 import { REPLY_TO_EMAIL } from './emailIdentity.ts';
+import { readDomainStatus } from './emailDomainStatus.ts';
 
 export const emailCenterRouter = new Hono();
 
@@ -85,6 +86,8 @@ export async function logSentEmail(entry: {
   status?: 'sent' | 'failed';
   provider?: string;
   error?: string;
+  /** The staff account that asked for it. Null for mail the platform sends itself. */
+  sentBy?: string;
 }) {
   const sentAt = new Date().toISOString();
   const id = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -97,6 +100,13 @@ export async function logSentEmail(entry: {
     status: entry.status || 'sent',
     provider: entry.provider || 'resend',
     error: entry.error || null,
+    /*
+     * WHO ASKED. The log recorded the recipient and nothing about the sender,
+     * so a message sent through the open /send route left no trace of who
+     * sent it. Now that the route is staff-only this is the audit half of the
+     * same fix: a company email can be traced to a person.
+     */
+    sentBy: entry.sentBy || null,
     sentAt,
   };
   // Key sorts chronologically; newest read/sorted client-side.
@@ -184,6 +194,111 @@ emailCenterRouter.get('/log', async (c) => {
 });
 
 /**
+ * GET /email-center/domain-status — can this platform send email at all?
+ *
+ * Eric, 2026-11-29: "yes add the check".
+ *
+ * Email stopped working on 25 November and was found on 29 November, in a
+ * log. Resend had stopped treating `send.theblackphoenixcompany.com` as
+ * verified and answered 403 to every send; the DNS it asks for was live and
+ * correct the whole time. Five attempts to email one customer his estimate
+ * all failed, and nothing in this application would have said why.
+ *
+ * So this asks the provider directly and reports it where a person can see
+ * it. `readDomainStatus` holds the reading of the answer and is tested; this
+ * route is the part that needs the key and the network.
+ *
+ * STAFF ONLY. It names the sending domain and the provider's view of it —
+ * not a secret, but not a stranger's business either, and a probe that
+ * reported our mail was down would be useful to somebody forging it.
+ *
+ * CACHED FOR A MINUTE. The quote editor asks on every open, and Resend's
+ * rate limit is not something to spend on a status line. A minute is short
+ * enough that re-running Verify in the dashboard shows up while you are still
+ * looking at the screen.
+ *
+ * A FAILURE TO CHECK IS `unknown`, NEVER `verified` AND NEVER `broken` — see
+ * the note in `emailDomainStatus.ts`. A check that cries wolf on a blip is
+ * one people learn to ignore, which is how a four-day outage happens twice.
+ */
+/**
+ * Exported so other screens can READ the verdict without re-checking it.
+ *
+ * `GET /attention` on the unified dashboard does exactly that. Re-reading the
+ * environment to answer the same question is the trap the note in the route
+ * below describes: a check that resolves a different sender from the one
+ * `sendCompanyEmail` actually uses is a check that lies, and worse than none.
+ */
+export const DOMAIN_STATUS_KEY = 'email_domain_status:cache';
+const DOMAIN_STATUS_TTL_MS = 60_000;
+
+emailCenterRouter.get('/domain-status', async (c) => {
+  try {
+    const who = await verifiedActor(c);
+    if (!who?.staff) {
+      return c.json({ error: 'Company access is required for this.' }, 403);
+    }
+
+    /*
+     * THE MODULE'S OWN SENDER, not a fresh read of the environment.
+     *
+     * `FROM_EMAIL` above resolves `NOTIFICATION_FROM_EMAIL` with its own
+     * fallback, and the note beside it records that this file and the other
+     * two senders have already drifted on that fallback. A check that read
+     * the environment again could therefore report on a different domain than
+     * `sendCompanyEmail` actually sends from — which is a check that lies, and
+     * worse than none. Same constant, same answer.
+     */
+    const from = FROM_EMAIL;
+    const fresh = String(c.req.query('fresh') || '') === '1';
+
+    if (!fresh) {
+      const cached = await kv.get(DOMAIN_STATUS_KEY) as any;
+      if (cached?.at && Date.now() - Date.parse(cached.at) < DOMAIN_STATUS_TTL_MS && cached.verdict) {
+        return c.json({ success: true, ...cached.verdict, checkedAt: cached.at, cached: true });
+      }
+    }
+
+    const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY') || '';
+    if (!RESEND_API_KEY) {
+      const verdict = readDomainStatus(null, from, 'RESEND_API_KEY is not configured on the server.');
+      return c.json({ success: true, ...verdict, checkedAt: new Date().toISOString() });
+    }
+
+    let body: unknown = null;
+    let fetchError: string | null = null;
+    try {
+      const res = await fetch('https://api.resend.com/domains', {
+        headers: { Authorization: `Bearer ${RESEND_API_KEY}` },
+      });
+      if (res.ok) {
+        body = await res.json().catch(() => null);
+      } else {
+        /* The provider's own words, trimmed — and never the key, which is the
+           one thing a status line must not echo back. */
+        fetchError = `The mail provider answered ${res.status}.`;
+      }
+    } catch (err: any) {
+      fetchError = `Could not reach the mail provider: ${String(err?.message || err).slice(0, 120)}`;
+    }
+
+    const verdict = readDomainStatus(body, from, fetchError);
+    const at = new Date().toISOString();
+    /* Cached even when unknown, so a provider outage does not turn one status
+       line into a request per page view. */
+    await kv.set(DOMAIN_STATUS_KEY, { at, verdict }).catch(() => {});
+
+    if (!verdict.canSend) {
+      console.error(`[EmailCenter] SENDING DOMAIN NOT USABLE: ${verdict.summary}`);
+    }
+    return c.json({ success: true, ...verdict, checkedAt: at });
+  } catch (error) {
+    console.error('[EmailCenter] domain status failed:', error);
+    return c.json({ error: `Could not check the sending domain: ${error}` }, 500);
+  }
+});
+
+/**
  * SENDING, AS A FUNCTION RATHER THAN A ROUTE.
  *
  * This was the body of `POST /send` and nothing else could reach it. The
@@ -203,9 +318,11 @@ export async function sendCompanyEmail(input: {
   html: string;
   templateKey?: string;
   attachments?: { filename: string; content: string }[];
+  /** The staff account that asked. Absent for mail the platform sends itself. */
+  sentBy?: string;
 }): Promise<{ ok: boolean; logEntry?: any; error?: string }> {
   const recipients = Array.isArray(input.to) ? input.to : [input.to];
-  const { subject, html, templateKey } = input;
+  const { subject, html, templateKey, sentBy } = input;
 
   /*
    * Resend requires PURE base64 for attachment content. Any
@@ -267,22 +384,54 @@ export async function sendCompanyEmail(input: {
   }
 
   const logEntry = await logSentEmail({
-    to: recipients, subject, html, templateKey, status, error: errorMsg,
+    to: recipients, subject, html, templateKey, status, error: errorMsg, sentBy,
   });
 
   return status === 'sent' ? { ok: true, logEntry } : { ok: false, logEntry, error: errorMsg };
 }
 
 // ── Send + record ────────────────────────────────────────────────────────
+/**
+ * STAFF ONLY, AND THIS IS THE ONE THAT ACTUALLY SENDS.
+ *
+ * The template route above already says why a write here matters: "an open
+ * write here is a way to make us send whatever somebody wants, to our own
+ * list, with our reputation behind it." That is about STORING subject and
+ * HTML. This route stores nothing and sends immediately.
+ *
+ * It had no authorisation of any kind. The auth wall defaults an unlisted
+ * route to "signed in", which every portal customer, vendor, subcontractor and
+ * advertiser is — so any of them could post a recipient, a subject, arbitrary
+ * HTML and a base64 ATTACHMENT, and this would send it from
+ * `Black Phoenix <FROM_EMAIL>` with the company reply-to on it. That is an
+ * open relay wearing a verified sending domain: phishing that passes SPF and
+ * DKIM because it genuinely is us, and a sending reputation that is gone the
+ * first time somebody uses it.
+ *
+ * Found while fixing why an emailed quote still read as a draft, so it is
+ * worth being plain that this is a real hole and not a tidy-up: nothing
+ * stopped it, and nothing recorded who sent what beyond the recipient.
+ *
+ * Every caller is already staff — the quote editor, the invoice preview and
+ * the store content studio — so nothing legitimate loses access. A customer
+ * who needs mail gets it through a route that decides the recipient itself,
+ * which is the rule the rest of this codebase follows: the browser names WHAT
+ * to send, never WHO to send it to and never from whom.
+ */
 emailCenterRouter.post('/send', async (c) => {
   try {
+    const who = await verifiedActor(c);
+    if (!who?.staff) {
+      return c.json({ error: 'Company access is required for this.' }, 403);
+    }
+
     const body = await c.req.json();
     const { to, subject, html, templateKey, attachments } = body || {};
     if (!to || !subject || !html) {
       return c.json({ error: 'to, subject, and html are required' }, 400);
     }
 
-    const result = await sendCompanyEmail({ to, subject, html, templateKey, attachments });
+    const result = await sendCompanyEmail({ to, subject, html, templateKey, attachments, sentBy: who.email });
     if (!result.ok) return c.json({ error: result.error, logEntry: result.logEntry }, 502);
     return c.json({ success: true, logEntry: result.logEntry });
   } catch (error) {

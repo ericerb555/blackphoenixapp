@@ -77,6 +77,7 @@ import { useUserProfile } from '../../lib/hooks/useUserProfile';
 import { useUserData } from '../../lib/hooks/useUserData';
 import PortalSettings from './PortalSettings';
 import ApplyCreditPanel from '../invoices/ApplyCreditPanel';
+import { useCardFeeConsent } from '../payments/useCardFeeConsent';
 
 interface Message {
   id: string;
@@ -89,6 +90,57 @@ interface Message {
 
 export default function CustomerPortalView() {
   const { user, session } = useAuth();
+  /**
+   * THE FEE IS SHOWN AND AGREED TO BEFORE ANY CARD — see `useCardFeeConsent`.
+   *
+   * Eric, 2026-11-30: "yes always consent/ approval before payment".
+   *
+   * Three buttons on this screen start a card payment — a quote deposit and
+   * two invoice buttons — and each used to post straight to the checkout. One
+   * hook now prices the payment, shows the exact surcharge and total, takes
+   * the tick, and only then charges; the route refuses a card charge without
+   * it. A bank-transfer payment carries no fee and is not interrupted.
+   */
+  const { start: startPayment, dialog: feeDialog } = useCardFeeConsent({
+    headers: async () => {
+      const { data: { session: live } } = await supabase.auth.getSession();
+      return { Authorization: `Bearer ${live?.access_token || publicAnonKey}` };
+    },
+  });
+
+  /**
+   * WHAT THEY HAVE PAID, AND WHAT IS STILL TO COME.
+   *
+   * Eric, 2026-11-30: "can we also make the payemnt populate in the cistomer
+   * portal some how so they can track the payments and upcomming payments".
+   *
+   * The payments tab was built around INVOICES, and a quote deposit raises no
+   * invoice — so Denise paid $5.15 and had nowhere to see it. The one screen
+   * that exists to answer "what have I paid and what do I owe" could not
+   * mention the only payment she had made.
+   *
+   * `/me/payments` is scoped to their own records on the server, by the same
+   * predicate the rest of the financial routes use. A failure leaves this
+   * null and the invoice half of the tab unchanged — a customer being shown
+   * "$0 paid" because a fetch failed is worse than being shown nothing.
+   */
+  const [myPayments, setMyPayments] = useState<any>(null);
+
+  const loadMyPayments = async () => {
+    try {
+      const { data: { session: live } } = await supabase.auth.getSession();
+      if (!live?.access_token) return;
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/me/payments`, {
+        headers: { Authorization: `Bearer ${live.access_token}` },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) setMyPayments(data);
+    } catch (error) {
+      console.warn('[Portal] Could not load payment history:', error);
+    }
+  };
+
+  useEffect(() => { void loadMyPayments(); }, []);
   const { profile, displayName } = useUserProfile();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'projects' | 'trash-estimate' | 'quotes' | 'contracts' | 'payments' | 'plan-tracker' | 'plan-builder' | 'messages' | 'shopping' | 'investments' | 'referrals' | 'documents' | 'floor-visualiser' | 'visualiser' | 'design' | 'deals' | 'on-call' | 'guide'>('dashboard');
   /** Tip chosen per invoice, before it is paid. Never defaulted to anything. */
@@ -659,6 +711,33 @@ export default function CustomerPortalView() {
   }>>([]);
   const [showQuoteBuilder, setShowQuoteBuilder] = useState(false);
   const [showSubscriptionModal, setShowSubscriptionModal] = useState(false);
+  /**
+   * WHAT IS ACTUALLY FOR SALE, read from the catalogue when the modal opens.
+   *
+   * `undefined` while reading, `null` when there is nothing to sell. The
+   * modal shows "Not on sale yet" for null rather than a button that cannot
+   * work — see D1 of tasks/subscriptions-audit-2026-11-30.md, where this
+   * screen's hard-coded $49 took a single payment and called it monthly.
+   */
+  const [paidPlan, setPaidPlan] = useState<any>(undefined);
+  useEffect(() => {
+    if (!showSubscriptionModal || !user?.email) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/me/upgrade-options`, { headers: await authedHeaders() });
+        const json = await res.json().catch(() => ({}));
+        const rows: any[] = Array.isArray(json?.plans) ? json.plans : [];
+        /* Only a catalogue tier can be billed monthly; a legacy price-map row
+           is a single payment and must not be sold as a subscription. */
+        const sellable = rows.find((r) => r?.source === 'catalogue' && Number(r.amount) > 0);
+        if (alive) setPaidPlan(sellable || null);
+      } catch {
+        if (alive) setPaidPlan(null);
+      }
+    })();
+    return () => { alive = false; };
+  }, [showSubscriptionModal, user?.email]);
   const [submittingQuoteRequest, setSubmittingQuoteRequest] = useState(false);
 
   // NEW: Reel playback state
@@ -1693,18 +1772,17 @@ export default function CustomerPortalView() {
                         {(quote.status === 'approved' || quote.quote_approved) && !quote.deposit_paid && (
                           <button
                             onClick={async () => {
-                              const { data: { session } } = await supabase.auth.getSession();
-                              const token = session?.access_token || publicAnonKey;
-                              const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`, {
-                                method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-                                // The deposit is NOT computed here any more. The server prices it from
-                                // the stored quote — see quoteDepositPrice.ts. This used to post
-                                // `quote.total * 0.30`, which the route charged as given.
-                                body: JSON.stringify({ quoteId: quote.id, description: `Deposit — ${quote.title || 'Project'}`, clientName: user?.email, clientEmail: user?.email, workRequestId: quote.workRequestId }),
+                              /* Priced by the server and AGREED TO before the
+                                 card — see useCardFeeConsent. The deposit was
+                                 never computed here; now the surcharge is not
+                                 either. */
+                              await startPayment({
+                                quoteId: quote.id,
+                                description: `Deposit — ${quote.title || 'Project'}`,
+                                clientName: user?.email,
+                                clientEmail: user?.email,
+                                workRequestId: quote.workRequestId,
                               });
-                              const data = await res.json();
-                              if (data.checkoutUrl) window.location.assign(data.checkoutUrl);
-                              else toast.error(data.error || 'Payment setup required — contact Black Phoenix');
                             }}
                             className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-500 text-white text-sm font-bold rounded-lg transition"
                           >
@@ -1765,15 +1843,17 @@ export default function CustomerPortalView() {
                         {(invoice.status === 'pending' || invoice.status === 'overdue') && (
                           <button
                             onClick={async () => {
-                              const { data: { session } } = await supabase.auth.getSession();
-                              const tok = session?.access_token || publicAnonKey;
-                              const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`, {
-                                method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ amount: invoice.balance_due ?? invoice.balanceDue ?? invoice.total_amount ?? invoice.total ?? invoice.amount, description: `Invoice #${invoice.invoice_number || invoice.id}`, clientEmail: user?.email, clientName: user?.email?.split('@')[0], invoiceId: invoice.id, workRequestId: invoice.workRequestId }),
+                              /* The invoice figure, the surcharge and the
+                                 total, shown and agreed to before the card.
+                                 See useCardFeeConsent. */
+                              await startPayment({
+                                amount: invoice.balance_due ?? invoice.balanceDue ?? invoice.total_amount ?? invoice.total ?? invoice.amount,
+                                description: `Invoice #${invoice.invoice_number || invoice.id}`,
+                                clientEmail: user?.email,
+                                clientName: user?.email?.split('@')[0],
+                                invoiceId: invoice.id,
+                                workRequestId: invoice.workRequestId,
                               });
-                              const data = await res.json();
-                              if (data.checkoutUrl) window.location.assign(data.checkoutUrl);
-                              else toast.error(data.error || 'Payment setup required — contact Black Phoenix to set up payments');
                             }}
                             className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-500 text-white text-sm font-bold rounded-lg transition shadow-lg shadow-green-500/20"
                           >
@@ -1813,6 +1893,142 @@ export default function CustomerPortalView() {
         */}
         {activeTab === 'payments' && (
           <div className="space-y-6">
+            {/*
+              PROJECT PAYMENTS, ABOVE THE INVOICES.
+
+              A deposit paid against a quote raises no invoice, so it had no
+              home on this tab at all. This is the half that answers "what
+              have I paid on my job, and what is next" — and lets them pay the
+              next draw here rather than hunting for the email link.
+            */}
+            {myPayments?.projects?.length > 0 && (
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-3">
+                  <h2 className="text-lg font-bold text-white">Your project payments</h2>
+                  <p className="text-sm text-gray-400 tabular-nums">
+                    <span className="font-bold text-emerald-400">
+                      ${Number(myPayments.summary?.paidTotal || 0).toLocaleString()}
+                    </span> paid
+                    {Number(myPayments.summary?.dueTotal || 0) > 0 && (
+                      <> · ${Number(myPayments.summary.dueTotal).toLocaleString()} still to come</>
+                    )}
+                  </p>
+                </div>
+
+                {myPayments.projects.map((project: any) => (
+                  <article key={project.quoteId} className="rounded-xl border border-[#2A2A2A] bg-[#0A0A0A] p-4 sm:p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h3 className="truncate font-bold text-white">{project.title || 'Your project'}</h3>
+                        {project.quoteNumber && (
+                          <p className="font-mono text-xs text-gray-500">{project.quoteNumber}</p>
+                        )}
+                      </div>
+                      <p className="shrink-0 text-sm tabular-nums text-gray-400">
+                        <span className="font-bold text-emerald-400">${project.paidTotal.toLocaleString()}</span>
+                        {' of '}${project.contractTotal.toLocaleString()}
+                      </p>
+                    </div>
+
+                    <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all"
+                        style={{ width: `${project.percentPaid}%` }}
+                      />
+                    </div>
+
+                    {project.draws?.length > 0 && (
+                      <ul className="mt-3 space-y-2">
+                        {project.draws.map((draw: any) => (
+                          <li key={draw.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                            <span className="min-w-0">
+                              <span className={draw.status === 'paid' ? 'text-gray-500' : 'text-gray-200'}>
+                                {draw.label}
+                              </span>
+                              {draw.trigger && draw.status !== 'paid' && (
+                                <span className="block text-xs text-gray-600">{draw.trigger}</span>
+                              )}
+                              {draw.status === 'paid' && draw.paidAt && (
+                                <span className="block text-xs text-emerald-500/80">
+                                  Paid {new Date(draw.paidAt).toLocaleDateString()}
+                                </span>
+                              )}
+                            </span>
+                            <span className="flex shrink-0 items-center gap-3">
+                              <span className={`tabular-nums ${draw.status === 'paid' ? 'text-gray-500' : 'font-semibold text-white'}`}>
+                                ${draw.amount.toLocaleString()}
+                              </span>
+                              {draw.status === 'paid' ? (
+                                <span className="text-xs font-bold text-emerald-400">PAID</span>
+                              ) : draw.id === project.next?.id ? (
+                                /* Only the NEXT one is payable. Offering a
+                                   later draw would let somebody pay out of
+                                   order, and the route would refuse it
+                                   anyway — a button that cannot work is
+                                   worse than no button. */
+                                <button
+                                  onClick={() => void startPayment({
+                                    quoteId: project.quoteId,
+                                    drawId: draw.id,
+                                    clientEmail: user?.email,
+                                  })}
+                                  className="min-h-11 rounded-lg bg-orange-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-orange-500"
+                                >
+                                  Pay now
+                                </button>
+                              ) : (
+                                <span className="text-xs text-gray-600">Later</span>
+                              )}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {project.remaining <= 0 && project.paidTotal > 0 && (
+                      <p className="mt-3 text-sm font-semibold text-emerald-400">
+                        Paid in full — thank you.
+                      </p>
+                    )}
+                  </article>
+                ))}
+
+                {myPayments.receipts?.length > 0 && (
+                  <div className="rounded-xl border border-[#2A2A2A] bg-[#0A0A0A] p-4 sm:p-5">
+                    <h3 className="font-bold text-white">Payment history</h3>
+                    <ul className="mt-3 divide-y divide-[#1A1A1A]">
+                      {myPayments.receipts.map((r: any) => (
+                        <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                          <span className="min-w-0">
+                            <span className="text-gray-200">{r.label}</span>
+                            <span className="block text-xs text-gray-600">
+                              {r.paidAt ? new Date(r.paidAt).toLocaleDateString() : ''}
+                              {r.method === 'us_bank_account' ? ' · bank transfer' : ' · card'}
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-right">
+                            <span className="font-semibold tabular-nums text-white">
+                              ${r.amount.toLocaleString()}
+                            </span>
+                            {/* The fee and any tip are shown separately, so
+                                this agrees with their card statement rather
+                                than quietly differing from it. */}
+                            {(r.cardFee > 0 || r.tip > 0) && (
+                              <span className="block text-xs tabular-nums text-gray-600">
+                                {r.tip > 0 && <>+${r.tip.toLocaleString()} tip </>}
+                                {r.cardFee > 0 && <>+${r.cardFee.toFixed(2)} fee </>}
+                                = ${r.chargedTotal.toFixed(2)}
+                              </span>
+                            )}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </section>
+            )}
+
             {(() => {
               const balanceOf = (inv: any) => Number(
                 inv.balance_due ?? inv.balanceDue ?? inv.total_amount ?? inv.total ?? inv.amount ?? 0,
@@ -1840,22 +2056,18 @@ export default function CustomerPortalView() {
               const payInvoice = async (invoice: any, tip = 0) => {
                 const { data: { session } } = await supabase.auth.getSession();
                 const tok = session?.access_token || publicAnonKey;
-                const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`, {
-                  method: 'POST',
-                  headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    amount: balanceOf(invoice),
-                    description: `Invoice #${invoice.invoice_number || invoice.id}`,
-                    clientEmail: user?.email,
-                    clientName: user?.email?.split('@')[0],
-                    invoiceId: invoice.id,
-                    workRequestId: invoice.workRequestId,
-                    tip,
-                  }),
+                /* The invoice, any tip, the surcharge and the total — shown
+                   and agreed to before the card. See useCardFeeConsent; the
+                   route refuses a card charge without the tick. */
+                await startPayment({
+                  amount: balanceOf(invoice),
+                  description: `Invoice #${invoice.invoice_number || invoice.id}`,
+                  clientEmail: user?.email,
+                  clientName: user?.email?.split('@')[0],
+                  invoiceId: invoice.id,
+                  workRequestId: invoice.workRequestId,
+                  tip,
                 });
-                const data = await res.json().catch(() => ({}));
-                if (data.checkoutUrl) window.location.assign(data.checkoutUrl);
-                else toast.error(data.error || 'Payment setup required — contact Black Phoenix to set up payments');
               };
 
               return (
@@ -2167,13 +2379,27 @@ export default function CustomerPortalView() {
           toast.info('You are already on a free plan');
           setShowSubscriptionModal(false);
         }}
+        paidPlan={paidPlan}
         onSelectPaid={async () => {
           if (!user?.email) { toast.error('Sign in before selecting a subscription.'); return; }
+          if (!paidPlan) { toast.error('There is no customer plan on sale yet. The office can set one up with you.'); return; }
           try {
-            const { data: { session } } = await supabase.auth.getSession();
-            const response = await fetch(`${API_BASE_URL}/make-server-3eae23a6/subscriptions/checkout`, { method: 'POST', headers: await authedHeaders(), body: JSON.stringify({ plan: 'premium', amount: 49, billingCycle: 'monthly', name: displayName || user.user_metadata?.full_name || user.email.split('@')[0] }) });
-            const data = await response.json(); if (!response.ok || !data.success || !data.checkoutUrl) throw new Error(data.error || 'Could not start secure checkout.');
-            window.location.assign(data.checkoutUrl);
+            /*
+             * A REAL SUBSCRIPTION GOES THROUGH /plan-checkout.
+             *
+             * This posted `{plan:'premium', amount:49}` to
+             * /subscriptions/checkout, which bills ONCE and wrote a record
+             * saying it renewed monthly. See D1 of the subscriptions audit.
+             * The tier and its price now come from the catalogue, and the
+             * route that bills it monthly is the one that gets asked.
+             */
+            const response = await fetch(`${API_BASE_URL}/make-server-3eae23a6/plan-checkout`, {
+              method: 'POST',
+              headers: await authedHeaders(),
+              body: JSON.stringify({ tierId: paidPlan.plan, audience: paidPlan.type, interval: paidPlan.interval }),
+            });
+            const data = await response.json(); if (!response.ok || !data.success || !(data.checkoutUrl || data.url)) throw new Error(data.error || 'Could not start secure checkout.');
+            window.location.assign(data.checkoutUrl || data.url);
           } catch (error: any) { toast.error(error.message || 'Could not start secure checkout.'); }
         }}
       />
@@ -2227,6 +2453,8 @@ export default function CustomerPortalView() {
           <ContractDocument contract={preview.doc} />
         </DocumentPreviewModal>
       )}
+      {/* The card-fee agreement, shown before any charge. */}
+      {feeDialog}
     </div>
   );
 }

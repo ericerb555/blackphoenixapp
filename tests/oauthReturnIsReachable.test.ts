@@ -1,0 +1,153 @@
+/**
+ * A browser coming back from Facebook has nobody signed in.
+ *
+ * MEASURED IN PRODUCTION, 2026-11-30: seven `social_oauth_state:` records and
+ * ZERO connected social accounts. Every attempt started, the user approved on
+ * Facebook, and nothing came back.
+ *
+ * TWO GATES, AND ONLY ONE OF THEM WAS OPENED
+ *
+ * `make-server-3eae23a6` runs with `verify_jwt: true`, so Supabase refuses a
+ * tokenless request before the function starts. The `social-oauth` function
+ * exists to solve that: deployed with `verify_jwt: false`, it forwards the
+ * return with the publishable key attached. That part was right, and the
+ * function is live.
+ *
+ * But the key it attaches is the ANON key, and `authTier` inside the server had
+ * no entry for `/social/callback/` — so the path fell through to the `user`
+ * tier and the middleware answered "Sign in required." to a request that by
+ * definition has nobody signed in. The outer gate was open and the inner one
+ * was still shut. Confirmed by calling the live URL with no token:
+ *
+ *     GET /functions/v1/social-oauth/facebook → 401 {"error":"Sign in required."}
+ *
+ * WHY THESE ARE SOURCE-TEXT ASSERTIONS
+ *
+ * `authTier` and its lists live in `index.tsx`, a Deno file the test runner
+ * cannot import. The lists are plain string arrays, so reading them is honest —
+ * and what has to be asserted is membership, which is exactly what they hold.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const server = readFileSync('supabase/functions/server/index.tsx', 'utf8')
+  .split('\r\n').join('\n');
+
+/** One of the tier lists, by name. */
+function list(name: string): string {
+  const from = server.slice(server.indexOf(`const ${name}`));
+  const body = from.slice(0, from.indexOf('];'));
+  assert.ok(body.length > 50, `${name} not found`);
+  return body;
+}
+
+test('THE OAUTH RETURN PATHS ARE PUBLIC ON GET', () => {
+  const publicGet = list('PUBLIC_GET_PREFIXES');
+  assert.match(publicGet, /'\/social\/callback\/'/,
+    'a browser back from Facebook carries no token; without this it gets "Sign in required."');
+  assert.match(publicGet, /'\/search-console\/callback'/,
+    'Google returns the same way, for the same reason');
+});
+
+test('and they are NOT in the all-methods public list', () => {
+  /*
+   * A redirect is a GET. Exempting every method would open the same path to
+   * POSTs that nothing here needs — the narrower list is the right one, and
+   * `junkSlots.test.ts` asserts the same distinction for the estimate portal.
+   */
+  const allMethods = list('PUBLIC_PREFIXES');
+  assert.ok(!/'\/social\/callback/.test(allMethods), 'GET-only, not every method');
+  assert.ok(!/'\/search-console\/callback/.test(allMethods), 'GET-only, not every method');
+});
+
+test('THE FORWARDER STILL HOLDS NO SECRETS', () => {
+  /*
+   * The reason it is safe for this doorway to be open: it decides nothing. The
+   * state check, the app secret and the token exchange stay in the social
+   * module. If this function ever starts reading secrets, the argument for
+   * leaving it unauthenticated stops holding.
+   */
+  const doorway = readFileSync('supabase/functions/social-oauth/index.ts', 'utf8');
+  assert.ok(!/FACEBOOK_APP_SECRET/.test(doorway), 'the app secret must not reach the open function');
+  assert.ok(!/SERVICE_ROLE/.test(doorway), 'nor the service-role key');
+  assert.match(doorway, /SUPABASE_ANON_KEY/, 'it forwards with the publishable key');
+});
+
+test('EVERY PLATFORM THAT CAN START A HANDSHAKE CAN FINISH ONE', () => {
+  /*
+   * The list is DERIVED, not typed out here, and that is the whole value of
+   * this test. The first version named four providers — the four already in the
+   * map — so it asserted that what was there was there, and said nothing about
+   * Threads, which `social-media.tsx` could already send a customer away for
+   * and could not receive back.
+   *
+   * Measured 2026-11-30: the social module built a redirect URI for nine
+   * platforms and the forwarder knew three. Six could begin an OAuth handshake
+   * that was then refused at our own door, after the person had approved on
+   * Meta's or LinkedIn's site.
+   *
+   * So the platforms come from the module that starts the handshakes. A new one
+   * added there with no destination here now fails this rather than a customer.
+   */
+  const social = readFileSync('supabase/functions/server/social-media.tsx', 'utf8');
+  const doorway = readFileSync('supabase/functions/social-oauth/index.ts', 'utf8');
+
+  const starts = new Set(
+    (social.match(/fbRedirectUri\("([a-z_]+)"\)/g) || [])
+      .map((m) => m.replace(/.*"([a-z_]+)".*/, '$1')),
+  );
+  assert.ok(starts.size >= 5, `expected several platforms, found ${starts.size}`);
+
+  for (const platform of starts) {
+    assert.match(
+      doorway,
+      new RegExp(`\\b${platform}:\\s*'/`),
+      `${platform} can start an OAuth handshake but the forwarder has no destination for it`,
+    );
+  }
+});
+
+test('the dynamic platforms are covered too', () => {
+  /*
+   * LinkedIn passes `fbRedirectUri(platform)` rather than a literal, so the
+   * scan above cannot see it — `linkedin` and `linkedin_company` are both real
+   * and both come back through here.
+   */
+  const doorway = readFileSync('supabase/functions/social-oauth/index.ts', 'utf8');
+  for (const platform of ['linkedin', 'linkedin_company']) {
+    assert.match(doorway, new RegExp(`\\b${platform}:\\s*'/`), platform);
+  }
+});
+
+test('and it is an allowlist, not a passthrough', () => {
+  /*
+   * This function is unauthenticated on purpose, so it must only ever forward
+   * to paths it names. Building the destination from the provider string would
+   * let a caller aim it at another route.
+   */
+  const doorway = readFileSync('supabase/functions/social-oauth/index.ts', 'utf8');
+  assert.match(doorway, /const destination = DESTINATIONS\[provider\]/);
+  assert.match(doorway, /if \(!destination\)/, 'an unknown provider is refused');
+});
+
+test('the destinations are covered by the public prefixes', () => {
+  /*
+   * The whole bug in one assertion: the forwarder names where it sends each
+   * return, and every one of those has to be reachable with only the anon key.
+   * `/social/callback/` covers three of them by prefix.
+   */
+  const publicGet = list('PUBLIC_GET_PREFIXES');
+  const exempt = (path: string) => (publicGet.match(/'(\/[^']*)'/g) || [])
+    .map((q) => q.slice(1, -1))
+    .some((prefix) => path.startsWith(prefix));
+
+  for (const path of [
+    '/social/callback/facebook',
+    '/social/callback/instagram',
+    '/social/callback/tiktok',
+    '/search-console/callback',
+  ]) {
+    assert.ok(exempt(path), `${path} would answer "Sign in required." to a redirect`);
+  }
+});

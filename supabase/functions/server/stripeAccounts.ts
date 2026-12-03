@@ -47,6 +47,36 @@ export const STRIPE_KEY_ENVS: Record<StripeAccount, string[]> = {
   tbpco_ecommerce: ['TBPCO_ECOMMERCE_STRIPE_SECRET_KEY'],
 };
 
+/**
+ * THE TRADING NAME A CUSTOMER SEES on a payment that settles here.
+ *
+ * Eric, 2026-11-29: "please make sure it the corret business black phoenix
+ * builds".
+ *
+ * NOT `COMPANY_NAME`. That secret holds the holding company — "The Black
+ * Phoenix Company" — which is also what `/public/branding` returns as
+ * `company_name`, with "Black Phoenix Builds" beside it as the `dbaName`. So
+ * every services email and every services checkout line that reached for
+ * `COMPANY_NAME` named the wrong business to the customer: the quote-link
+ * email's subject, and the description on the Stripe page where they type
+ * their card.
+ *
+ * A quote, its deposit and every draw on its schedule are construction work.
+ * `stripeKeyFor('services')` is already hard-wired to the Black Phoenix Builds
+ * account for them, so the name shown must be the name on that account — or
+ * the customer reads one company on the quote and another on their statement,
+ * which is what a cardholder disputes.
+ *
+ * Overridable per account, because a trading name can change and a redeploy
+ * should not be what it takes. The default is the real one either way, so an
+ * unset secret cannot put us back where we started.
+ */
+export function stripeAccountBrand(account: StripeAccount): string {
+  const set = (Deno.env.get(account === 'tbpco_ecommerce' ? 'TBPCO_STORE_BRAND' : 'SERVICES_BRAND') || '').trim();
+  if (set) return set;
+  return account === 'tbpco_ecommerce' ? 'The Black Phoenix Company' : 'Black Phoenix Builds';
+}
+
 export function stripeAccountLabel(account: StripeAccount) {
   return account === 'tbpco_ecommerce' ? 'TBPCO E-commerce' : 'Black Phoenix Builds Services';
 }

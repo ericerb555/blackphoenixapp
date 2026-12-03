@@ -25,11 +25,14 @@
  * not to blind the person who priced the job.
  */
 import { groupLinesByPhase } from './invoicePhases.ts';
-import { selectQuoteLines } from './quotePdfSelection.ts';
+import { selectQuoteLines, selectPaymentSchedule, sectionsOf } from './quotePdfSelection.ts';
 import { markupRatesOf, markupOn, hasMarkup, describeRates } from './quoteMarkup.ts';
+import { labourDiscountAmount } from '../../../supabase/functions/server/discounts.ts';
+import { planHoursDeduction } from './planHoursOnQuote.ts';
 import {
-  customerPricingOf, preTaxTotalOf, atCustomerPrice, allocate, includedShareOf,
+  customerPricingOf, preTaxTotalOf, allocate, includedShareOf,
 } from '../../../supabase/functions/server/quoteCustomerPrice.ts';
+import { customerLabourOf } from '../../../supabase/functions/server/customerQuoteView.ts';
 import type { QuotePdfData, QuotePdfPhase, QuotePdfLineGroup } from './services/quotePdfLayout.ts';
 
 /**
@@ -71,6 +74,19 @@ const hexToRgb = (hex: string) => {
 export interface QuotePdfOptions {
   /** Apply the customer visibility rules. False builds the full internal copy. */
   forCustomer?: boolean;
+  /**
+   * The discount this customer gets, RESOLVED BY THE SERVER.
+   *
+   * Passed in rather than read, for the same reason the letterhead is: this
+   * file imports nothing networked, and the discount is the plan they are
+   * paying for plus any grants aimed at them — a question only the server can
+   * answer. The caller has already asked it.
+   *
+   * Absent means no discount, never "look it up" — a figure this document
+   * guessed at is a figure that disagrees with the one the customer was shown
+   * when they approved.
+   */
+  discount?: { percent: number; why?: string } | null;
   /** Already-decoded logo. Fetching is the caller's job — this stays pure. */
   logoDataUrl?: string;
   workRequest?: { title?: string; description?: string; location?: string; customerName?: string; customerEmail?: string; customerPhone?: string };
@@ -79,7 +95,7 @@ export interface QuotePdfOptions {
 }
 
 export function quoteToPdfDocument(quote: any, options: QuotePdfOptions = {}): QuotePdfData {
-  const { forCustomer = true, logoDataUrl, workRequest, company = NO_COMPANY } = options;
+  const { forCustomer = true, logoDataUrl, workRequest, company = NO_COMPANY, discount } = options;
   /**
    * Every decision about what appears lives in `selectQuoteLines`, which is
    * dependency-free and tested. This file only assembles the result into the
@@ -496,9 +512,11 @@ export function quoteToPdfDocument(quote: any, options: QuotePdfOptions = {}): Q
    * only case left is a section the user deliberately withheld entirely.
    */
   if (!phases.length && steps.length) {
+    const fromSteps = new Set<string>();
     for (const s of steps) {
       const t = String(s?.title || s?.step || '').trim();
       const amount = round2(trueCost.get(t) || 0);
+      fromSteps.add(t);
       phases.push({
         title: t || null,
         label: t || 'Scope of work',
@@ -509,6 +527,73 @@ export function quoteToPdfDocument(quote: any, options: QuotePdfOptions = {}): Q
         subtotal: amount,
         markup: showMarkup ? { total: markupOn(amount, rates!).total, label: rateLabel } : undefined,
       });
+    }
+
+    /*
+     * AND THE MONEY OF ANY PHASE THE STEPS DO NOT NAME, SPREAD OVER THEM.
+     *
+     * Eric, 2026-11-20: "i just want all the other items to be devided up
+     * and split between all the lines in the individual quotes".
+     *
+     * A phase can exist on a LINE without existing as a written step — an
+     * estimator tags a material with a phase nobody added to the process.
+     * On Q-2026-0006 that was "Shower Finish": eight written steps, and a
+     * $1,350 shower pan tagged to a ninth that was not one of them.
+     *
+     * Enumerating only the steps dropped that money off the column while
+     * the footer went on charging for it — 11,518.07 under a total of
+     * 13,345.11, which was the complaint to the cent. Giving it a row of
+     * its own fixed the arithmetic and produced a section with a price and
+     * no description, because a description can only come from a step:
+     * "you added a section called shower finish with no discription and i
+     * cant edit it why?"
+     *
+     * So it is apportioned instead, which is the treatment he already chose
+     * for overhead and contingency. `allocate` places the remainder, so the
+     * column comes to exactly what it came to before — no cent is created
+     * or lost, and no phase appears that nobody wrote.
+     */
+    let unhomed = 0;
+    for (const [name, cost] of trueCost) {
+      const title = String(name || '').trim();
+      if (title && fromSteps.has(title)) continue;
+      unhomed = round2(unhomed + (Number(cost) || 0));
+    }
+
+    if (Math.abs(unhomed) > 0.005) {
+      const drawn = phases.map((x) => Number(x.subtotal) || 0);
+      const base = round2(drawn.reduce((a, b) => a + b, 0));
+      if (base > 0.005) {
+        const shares = allocate(drawn, round2(base + unhomed));
+        phases.forEach((x, i) => {
+          x.subtotal = shares[i];
+          if (showMarkup) {
+            x.markup = { total: markupOn(shares[i], rates!).total, label: rateLabel };
+          }
+        });
+      } else {
+        /*
+         * NOTHING TO SPREAD IT ONTO — every written step is priced at zero
+         * and all the money is in phases nobody wrote. Apportioning would
+         * divide by nothing and silently drop the lot, so here it keeps a
+         * row. A section with no description beats a quote that undercharges
+         * by the only money on it.
+         */
+        for (const [name, cost] of trueCost) {
+          const title = String(name || '').trim();
+          if (title && fromSteps.has(title)) continue;
+          if (!(Math.abs(Number(cost) || 0) > 0.005)) continue;
+          const amount = round2(Number(cost) || 0);
+          phases.push({
+            title: title || null,
+            label: title || 'Additional work',
+            description: sections.processDetail ? describe.get(title) : undefined,
+            lines: [],
+            subtotal: amount,
+            markup: showMarkup ? { total: markupOn(amount, rates!).total, label: rateLabel } : undefined,
+          });
+        }
+      }
     }
   }
 
@@ -539,6 +624,93 @@ export function quoteToPdfDocument(quote: any, options: QuotePdfOptions = {}): Q
         subtotal: round2(cost),
         markup: showMarkup ? { total: markupOn(cost, rates!).total, label: rateLabel } : undefined,
       });
+    }
+  }
+
+  /**
+   * THE TWO COSTS THE OFFICE COPY NEVER DREW: the burden and the soft costs.
+   *
+   * Recorded on `tasks/found-not-fixed.md` against Q-2026-0006 and left as a
+   * design question. The arithmetic settles it:
+   *
+   *     drawn lines                       9,860.70
+   *     labour burden                     2,421.13   in directCost, no row
+   *     additional costs                    550.00   permit + disposal, no phase
+   *                                      ----------
+   *                                      12,831.83   = directCost, exactly
+   *     markup at 4%                   +    513.28
+   *                                      13,345.11   = the printed total
+   *
+   * So the internal copy was not making a different claim from the customer's
+   * — it was missing two rows. Neither word appeared anywhere in this file
+   * before now: it has never known about either.
+   *
+   * ON OUR COPY ONLY, and that is the design decision. The internal copy is
+   * the COST document; a page that hides the largest soft cost on a job cannot
+   * be used to decide whether the job is worth doing. The customer's copy
+   * carries both inside the line prices instead, which is Eric's own
+   * instruction for that copy: "i just want all the other items to be devided
+   * up and split between all the lines in the individual quotes".
+   *
+   * Scaled by `share` like every other figure here, so unticking a line still
+   * takes its share of these with it, and so a quote nobody has edited — where
+   * `share` is 1 — is unaffected.
+   *
+   * A row appears only when there is money in it, never as furniture.
+   */
+  /*
+   * Kept outside the block because the SUBTOTAL ROW needs them too.
+   *
+   * The office subtotal was `materialsSubtotal + laborSubtotal`, so once these
+   * rows are drawn the column above the subtotal adds up to more than the
+   * subtotal does — the same fault one level up, and the one a reader notices
+   * second.
+   */
+  let officeExtra = 0;
+
+  if (!forCustomer) {
+    const burdenCost = round2(share * (Number(quote?.laborBurdenAmount) || 0));
+    if (burdenCost > 0) {
+      phases.push({
+        title: 'Labour burden',
+        label: 'Labour burden',
+        description: sections.processDetail
+          ? 'Payroll taxes, workers’ compensation, liability and benefits on the wages above. Real cost with no line of its own.'
+          : undefined,
+        lines: [],
+        subtotal: burdenCost,
+        markup: showMarkup ? { total: markupOn(burdenCost, rates!).total, label: rateLabel } : undefined,
+      });
+      officeExtra = round2(officeExtra + burdenCost);
+    }
+
+    /*
+     * Only the ones NO phase claims. An additional cost tagged with a phase is
+     * already inside that phase's subtotal, and drawing it again here would
+     * bill the permit twice — the failure mode this whole file exists to stop.
+     */
+    const unphased = (Array.isArray((quote as any)?.additionalCosts)
+      ? (quote as any).additionalCosts : [])
+      .filter((c: any) => !String(c?.phase || '').trim());
+    const softCost = round2(share * unphased
+      .reduce((sum: number, c: any) => sum + (Number(c?.amount) || 0), 0));
+    if (softCost > 0) {
+      phases.push({
+        title: 'Permits, disposal and other costs',
+        label: 'Permits, disposal and other costs',
+        /* Itemised, because "other costs 550" is the row somebody queries. */
+        lines: unphased.map((c: any, i: number) => ({
+          id: String(c?.id || `soft-${i}`),
+          description: String(c?.description || c?.name || 'Project cost'),
+          quantity: 1,
+          unitPrice: round2(share * (Number(c?.amount) || 0)),
+          amount: round2(share * (Number(c?.amount) || 0)),
+          kind: 'other' as const,
+        })),
+        subtotal: softCost,
+        markup: showMarkup ? { total: markupOn(softCost, rates!).total, label: rateLabel } : undefined,
+      });
+      officeExtra = round2(officeExtra + softCost);
     }
   }
 
@@ -576,6 +748,48 @@ export function quoteToPdfDocument(quote: any, options: QuotePdfOptions = {}): Q
       .filter((l: any) => !String(l?.phase || '').trim())
       .reduce((sum: number, l: any) => sum + amountOf(l), 0),
   );
+
+  /**
+   * What the discount takes off, in money.
+   *
+   * LABOUR ONLY — the standing rule, and the base is the labour figure the
+   * CUSTOMER sees (markup included), so the percentage divides into the row
+   * printed above it. `labourDiscountAmount` is the same function the
+   * approval page uses, so the document and the page cannot differ.
+   *
+   * `sectionsOf(quote).discount` decides whether the row is drawn on the
+   * customer's copy; it never decides whether the money comes off. A quote
+   * that charged the discounted total while printing the list one would not
+   * add up, and that is the defect this file exists to prevent.
+   *
+   * The office copy always shows it, marked, because the controls manage what
+   * the CUSTOMER sees rather than blinding the person who priced the job.
+   */
+  const discountPercent = Number(discount?.percent) || 0;
+  const discountAmount = discountPercent > 0
+    /*
+     * `customerLabourOf` reads `customerQuoteView(quote).laborSubtotal` —
+     * labour's share of the printed total, which is exactly the figure the
+     * labour rows above are allocated to a few lines up. So the percentage
+     * divides into the row the customer is looking at.
+     *
+     * It replaces `share * atCustomerPrice(laborSubtotal, pricing)`, which
+     * scaled by the markup FACTOR instead. On Michael's quote that factor is
+     * 1.02 and the spread is 1.5035, so the old expression gave 15,442.80
+     * where acceptance had stamped 22,762.91 — three screens, three
+     * discounts. One function, one answer.
+     */
+    ? labourDiscountAmount(customerLabourOf(quote), discountPercent)
+    : 0;
+  const showDiscountRow = forCustomer ? sectionsOf(quote).discount : true;
+  const discountRow = discountAmount > 0
+    ? {
+        percent: discountPercent,
+        amount: discountAmount,
+        label: discount?.why || `Discount (${discountPercent}% off labour)`,
+        itemised: showDiscountRow,
+      }
+    : undefined;
 
   return {
     company: {
@@ -645,14 +859,59 @@ export function quoteToPdfDocument(quote: any, options: QuotePdfOptions = {}): Q
      * share of overhead and profit along with its cost rather than leaving
      * the margin it carried on everything else.
      */
-    subtotal: round2(share * (forCustomer
-      ? preTaxTotalOf(quote, pricing)
-      : Number(quote?.materialsSubtotal || 0) + Number(quote?.laborSubtotal || 0)
-        || Number(quote?.totalCost || 0) - Number(quote?.taxAmount || 0))
-      || drawnTotal),
+    subtotal: round2(
+      (share * (forCustomer
+        ? preTaxTotalOf(quote, pricing)
+        : Number(quote?.materialsSubtotal || 0) + Number(quote?.laborSubtotal || 0)
+          || Number(quote?.totalCost || 0) - Number(quote?.taxAmount || 0))
+        || drawnTotal)
+      /* The burden and the soft costs drawn above, on our copy. Already
+         scaled by , and zero on a customer copy. */
+      + officeExtra,
+    ),
     tax: round2(share * (Number(quote?.taxAmount) || 0)),
     taxRate: Number(quote?.taxRate) || undefined,
-    total: round2(share * (Number(quote?.totalCost || quote?.total) || 0)) || drawnTotal,
+    /**
+     * THE TOTAL IS NET OF THE DISCOUNT, and the row sits after the tax.
+     *
+     * Eric, 2026-11-21, having asked for the discount on the quote: "add pdf".
+     * It was on the approval page and nowhere else, so a customer could read
+     * one price in their browser and a different one on the document attached
+     * to the same email.
+     *
+     * The order is what makes the column add up: subtotal, tax, discount,
+     * total. The approval page takes the discount off `totalCost` without
+     * recomputing tax — so this does exactly the same, and the two agree to
+     * the penny. Recomputing the tax here instead would be defensible
+     * arithmetic and a document that disagrees with the page the customer
+     * approves on, which is worse.
+     */
+    /**
+     * Hours spent from the customer's maintenance plan.
+     *
+     * Not switchable, like the credits above it and for the same reason: it
+     * is money off their bill for something they already pay for, and hours
+     * leaving their bank are their property. A deduction with nothing
+     * explaining it is the one that generates a phone call.
+     */
+    planHours: planHoursDeduction(quote),
+    discount: discountRow,
+    total: round2((round2(share * (Number(quote?.totalCost || quote?.total) || 0)) || drawnTotal)
+      - (discountRow?.amount || 0)
+      - (Number(planHoursDeduction(quote)?.amount) || 0)),
+    /**
+     * How the total gets paid, when the quote says.
+     *
+     * NOT SCALED BY `share`, and that is deliberate. Every figure above is
+     * multiplied down when a line has been unticked since the quote was
+     * priced; the schedule is not, because it is a STORED commitment — the
+     * draws were written when somebody agreed them and must not quietly
+     * move because a line was removed afterwards. If they no longer sum to
+     * the total the document says so rather than hiding the gap, which is
+     * what `scheduleMismatch` below is for: the editor has a Rebalance
+     * button, and this is how somebody knows to press it.
+     */
+    paymentSchedule: selectPaymentSchedule(quote, forCustomer),
     notes: quote?.notes || undefined,
   };
 }

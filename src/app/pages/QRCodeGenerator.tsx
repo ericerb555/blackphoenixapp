@@ -62,7 +62,29 @@ const PRESET_LINKS = [
   { id: 'local',   label: '📍 Local Offer Page',     url: `${BASE_URL}/local`,        description: '15% off opt-in for ad campaigns' },
   { id: 'loyalty', label: '🔥 Rewards Program',      url: `${BASE_URL}/loyalty`,      description: 'Let customers check/join rewards' },
   { id: 'quote',   label: '📋 Request a Quote',      url: `${BASE_URL}/get-quote`,    description: 'Service leads from flyers & signs' },
-  { id: 'reviews', label: '⭐ Leave a Review',       url: `https://g.page/r/your-google-review-link/review`, description: 'Boost Google reviews from physical ads' },
+  /*
+   * THE JUNK PRICER, AND WHY IT IS ITS OWN PRESET.
+   *
+   * Eric's saved 'Junk Removal' code pointed at
+   * `…vercel.app/sign-up?next=trash-estimate` — a sign-up wall on a
+   * per-deployment host. Both halves are wrong for something printed: the
+   * anonymous pricer exists precisely so a stranger can get a price without
+   * an account ("anyone can try the pricer", three a day per address), and a
+   * build-specific vercel.app URL stops resolving when that build is gone.
+   *
+   * There was no preset for the pricer, which is almost certainly why the
+   * link was hand-built. One click now gives the right destination on the
+   * real domain.
+   */
+  { id: 'junk',    label: '🗑️ Junk Removal Pricer', url: `${BASE_URL}/junk-pricer`,  description: 'Instant price from photos — no account needed' },
+  /*
+   * STILL A PLACEHOLDER. `your-google-review-link` is not a Google place id,
+   * and this URL has been sitting in the preset list ready to be printed on
+   * an invoice or a thank-you card. `handleGenerate` refuses it rather than
+   * producing a code that sends a happy customer to a dead page — the one
+   * QR whose whole purpose is a five-star review.
+   */
+  { id: 'reviews', label: '⭐ Leave a Review',       url: `https://g.page/r/your-google-review-link/review`, description: 'Paste your real Google review link below first' },
   { id: 'social',  label: '📱 Follow on Social',     url: `${BASE_URL}/social`,       description: 'Grow your social following' },
 ];
 
@@ -86,30 +108,118 @@ interface QREntry {
 
 const STORAGE_KEY = 'bp_qr_codes';
 
+/**
+ * The codes deliberately deleted, by id.
+ *
+ * Eric: "make sure when i create a new qr code that it stays in the app qr
+ * section unless i delete it so make sure i can delete if i need to."
+ *
+ * The first half was already fixed, and the fix is what broke the second.
+ * `persistCodes` posts the WHOLE list and the load MERGES rather than
+ * replaces — so anything the server still holds is kept, which is what
+ * stopped new codes vanishing. But a delete whose save is refused leaves the
+ * code gone here and present there, and the next load brings it straight
+ * back. Worse, the self-healing push then re-sends it, so the code returns
+ * and is re-saved as though it had never been deleted.
+ *
+ * The merge cannot tell "the server has one I have not seen" from "the
+ * server has one I removed" without being told, so a deletion is recorded.
+ * A tombstone is dropped as soon as the server agrees the code is gone, so
+ * this list stays short and cannot resurrect an id somebody later reuses.
+ */
+const DELETED_KEY = 'bp_qr_deleted';
+
 function loadSaved(): QREntry[] {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
 }
 
+function loadDeleted(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DELETED_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : [];
+  } catch { return []; }
+}
+
+function rememberDeleted(ids: string[]) {
+  try {
+    // Bounded. A tombstone list that grows forever is a storage leak in the
+    // one place that is already short of room.
+    localStorage.setItem(DELETED_KEY, JSON.stringify(ids.slice(-200)));
+  } catch (err) { console.error('[QRCodeGenerator] could not record the deletion:', err); }
+}
+
 function persistCodes(codes: QREntry[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(codes));
   /*
-   * Mirrored to the server, which until now was a comment rather than a fact:
-   * this route did not exist, so the `.catch` swallowed a 404 on every save
-   * and the codes only ever lived in this browser. Revenue Analytics reads the
-   * same route and has been charting nothing.
+   * The local write is wrapped. Each of these is a 1024px PNG as a data URI —
+   * roughly 80 KB — and `localStorage` gives us about 5 MB, so somewhere
+   * around sixty codes `setItem` starts throwing `QuotaExceededError`. It was
+   * unwrapped, and `deleteSaved` calls this outside any try, so a full store
+   * turned deleting a code into an unhandled exception.
+   */
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(codes));
+  } catch (err) {
+    console.error('[QRCodeGenerator] local cache write failed:', err);
+    toast.error('This browser is out of storage for QR codes. Delete a few old ones.');
+  }
+
+  /*
+   * Mirrored to the server — AND THE ANSWER IS CHECKED, which is the fix.
    *
-   * The headers are resolved in a `then` because this function is not async
-   * and must not become so — it is called from render paths that do not await
-   * it, and the local write above has to stay synchronous so a failed network
-   * call cannot lose the code somebody just made.
+   * This used to be `.then(fetch).catch(...)`. `fetch` does not reject on a
+   * 403, a 413 or a 500 — it resolves with `ok: false` — so `.catch` only ever
+   * saw a dropped connection. Every other kind of refusal was invisible.
+   *
+   * That is what "my QR codes do not stay" was. The whole list is posted on
+   * every save, so once the payload was refused the server kept whatever it
+   * had, the browser kept the new code, and the two disagreed silently. On the
+   * next page load the `GET` below replaced the local list with the server's
+   * shorter one and the new code was gone.
+   *
+   * The server also answers `{ success: true, saved: n }` after dropping any
+   * entry that fails `sanitizeCodes` — an oversized image, a destination that
+   * is not http(s). A 200 therefore does NOT mean everything was kept, so the
+   * count is compared too.
+   *
+   * Still not `async`: it is called from handlers that do not await it, and the
+   * local write above must stay synchronous so a slow network cannot lose the
+   * code somebody just made.
    */
   qrAuthHeaders()
     .then((headers) => fetch(`${QR_SERVER}/qr-codes`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ codes }),
+      /*
+       * The deletions travel with the save. The server records them and
+       * refuses any later re-add, so a deletion made here cannot be undone
+       * by another device whose cache still holds the code.
+       */
+      body: JSON.stringify({ codes, deletedIds: loadDeleted() }),
     }))
-    .catch((err) => console.error('[QRCodeGenerator] server save failed:', err));
+    .then(async (res) => {
+      const json = await res.json().catch(() => ({} as any));
+      if (!res.ok || json?.success === false) {
+        console.error('[QRCodeGenerator] server save refused:', res.status, json?.error);
+        toast.error(
+          res.status === 403
+            ? 'Saved on this device only — your account cannot save QR codes for the company.'
+            : `Saved on this device only — the server refused it (${res.status}). It will not appear on your other devices.`,
+          { duration: 10000 },
+        );
+        return;
+      }
+      const kept = Number(json?.saved);
+      if (Number.isFinite(kept) && kept < codes.length) {
+        toast.error(
+          `The server kept ${kept} of ${codes.length} codes. One or more were too large or had a destination it would not store.`,
+          { duration: 12000 },
+        );
+      }
+    })
+    .catch((err) => {
+      console.error('[QRCodeGenerator] server save failed:', err);
+      toast.error('Saved on this device only — the server could not be reached.', { duration: 8000 });
+    });
 }
 
 export default function QRCodeGenerator() {
@@ -164,15 +274,82 @@ export default function QRCodeGenerator() {
     }
   }
 
-  // Load saved QR codes from the server (falls back to the localStorage cache).
+  /**
+   * Load from the server and MERGE — never replace.
+   *
+   * This used to do `setSaved(json.codes)` and overwrite the local cache with
+   * it. That is the line that actually lost people's codes: a save refused by
+   * the server (see `persistCodes`) left the new code in this browser and not
+   * on the server, and then the next page load replaced the browser's list
+   * with the server's shorter one. The code was visible until you reloaded,
+   * which is exactly the shape of "it does not stay".
+   *
+   * Replacing is only correct if the server is guaranteed to be ahead, and it
+   * is not. So anything held locally that the server has not got is kept and
+   * pushed back up, which also repairs a browser whose earlier save failed.
+   *
+   * Server order wins for the codes it does have, because that is the shared
+   * view; local-only entries go after it, newest first.
+   */
   useEffect(() => {
     (async () => {
       try {
         const res = await fetch(`${QR_SERVER}/qr-codes`, { headers: await qrAuthHeaders() });
+        if (!res.ok) {
+          console.error('[QRCodeGenerator] server load refused:', res.status);
+          return; // keep whatever this browser already has
+        }
         const json = await res.json();
-        if (json.success && Array.isArray(json.codes)) {
-          setSaved(json.codes);
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(json.codes));
+        if (!json?.success || !Array.isArray(json.codes)) return;
+
+        const allServer: QREntry[] = json.codes;
+
+        /*
+         * A code this browser deleted does not come back, even though the
+         * server still has it. Without this the merge below treats it as one
+         * more code to keep — and then re-pushes it, re-saving something that
+         * was deliberately removed.
+         */
+        const tombstoned = new Set(loadDeleted());
+        const serverCodes = allServer.filter((c) => !tombstoned.has(String(c?.id)));
+        const stillThere = allServer.filter((c) => tombstoned.has(String(c?.id))).length;
+
+        /*
+         * Tombstones the server has already honoured are dropped. Keeping them
+         * forever would mean an id reused later could never appear, and the
+         * list is in localStorage, which is short of room as it is.
+         */
+        const serverHas = new Set(allServer.map((c) => String(c?.id)));
+        const stillNeeded = loadDeleted().filter((id) => serverHas.has(id));
+        if (stillNeeded.length !== tombstoned.size) rememberDeleted(stillNeeded);
+
+        const serverIds = new Set(serverCodes.map((c) => c?.id));
+        const localOnly = loadSaved().filter((c) => c?.id && !serverIds.has(c.id) && !tombstoned.has(String(c?.id)));
+        const merged = [...serverCodes, ...localOnly];
+
+        setSaved(merged);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        } catch (err) {
+          console.error('[QRCodeGenerator] local cache write failed on load:', err);
+        }
+
+        // Anything the server was missing goes back up, so a failed earlier
+        // save heals itself rather than waiting to be noticed.
+        /*
+         * Pushed back up when the server is behind in EITHER direction: it is
+         * missing something this browser has, or it is still holding something
+         * this browser deleted. The second was the gap — a refused delete used
+         * to sit there until somebody noticed the code had reappeared.
+         */
+        if (localOnly.length > 0 || stillThere > 0) {
+          if (stillThere > 0) {
+            console.warn(`[QRCodeGenerator] ${stillThere} deleted code(s) are still on the server — removing again.`);
+          }
+          if (localOnly.length > 0) {
+            console.warn(`[QRCodeGenerator] ${localOnly.length} code(s) were only on this device — re-saving.`);
+          }
+          persistCodes(merged);
         }
       } catch (err) {
         console.error('[QRCodeGenerator] Error loading QR codes from server:', err);
@@ -199,8 +376,32 @@ export default function QRCodeGenerator() {
     } catch { /* silent */ }
   }
 
+  /**
+   * Destinations that must never be printed.
+   *
+   * A QR code is the one link nobody can proof-read: it goes onto a sign or
+   * an invoice and is scanned months later by somebody who cannot see where
+   * it points. So the two mistakes that survive that journey are refused
+   * here rather than explained in a tooltip.
+   */
+  function unprintable(url: string): string | null {
+    if (/your-google-review-link|example\.com|YOUR_|changeme/i.test(url)) {
+      return 'That is still the placeholder link. Paste your real Google review URL into the custom field first.';
+    }
+    /*
+     * A per-deployment host. It resolves today and will not after the next
+     * build, and printed codes outlive builds by years.
+     */
+    if (/vercel\.app/i.test(url)) {
+      return 'That points at a build-specific vercel.app address, which stops working after the next deploy. Use theblackphoenixcompany.com.';
+    }
+    return null;
+  }
+
   async function handleGenerate() {
     if (!activeUrl) { toast.error('Enter a URL first'); return; }
+    const refusal = unprintable(activeUrl);
+    if (refusal) { toast.error(refusal, { duration: 10000 }); return; }
     setGenerating(true);
     try {
       /*
@@ -236,10 +437,20 @@ export default function QRCodeGenerator() {
     toast.success('Downloaded!');
   }
 
+  /**
+   * Delete it here, and remember that it was deleted.
+   *
+   * The tombstone is written BEFORE the save goes out, because the save is
+   * the part that can fail. Recording it afterwards on success only would
+   * mean the one case that needs the record — a refused save — is the one
+   * case that does not get it.
+   */
   function deleteSaved(id: string) {
     const updated = saved.filter(e => e.id !== id);
     setSaved(updated);
+    rememberDeleted([...loadDeleted().filter((x) => x !== id), id]);
     persistCodes(updated);
+    toast.success('QR code deleted.');
   }
 
   function copyUrl(url: string) {

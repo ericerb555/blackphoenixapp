@@ -2,10 +2,31 @@ import { useState, useMemo, useEffect, useRef } from 'react';
 import { BookOpen, Plus, Edit3, Trash2, Eye, Search, Tag, Calendar, User, Globe, Save, X, Image, Copy, CheckCircle, ArrowLeft, Clock } from 'lucide-react';
 import { toast } from 'sonner';
 import { publicAnonKey } from '../utils/supabase/info';
+import { authedHeaders } from '../utils/authHeaders';
 import { API_BASE_URL } from '../lib/apiConfig';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
-const authHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${publicAnonKey}` };
+
+/**
+ * Two sets of headers, because the four endpoints this screen uses are not all
+ * the same kind of thing — and the split mirrors the server exactly.
+ *
+ * `GET /blog/posts` and `POST /blog/posts/:id/view` are public: published
+ * articles exist to be read, and the view counter is incremented by whoever is
+ * reading one. `/blog` is on `PUBLIC_GET_PREFIXES` for that reason.
+ *
+ * `POST /blog/posts` and `DELETE /blog/posts/:id` create, overwrite and delete
+ * articles on the public site. They were reachable by ANY signed-in account
+ * until 2026-11-19 — a portal customer could have rewritten the blog — and are
+ * now staff-only.
+ *
+ * This file used one module-level constant carrying the publishable key for all
+ * four, so the moment those two were gated, saving and deleting a post started
+ * answering 403 from this screen. Caught by sweeping every caller of the routes
+ * gated that day rather than waiting for somebody to try to publish something;
+ * `ReviewsDashboard` had the identical fault and the identical cause.
+ */
+const publicHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${publicAnonKey}` };
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -42,6 +63,20 @@ function readTime(body: string) {
 
 // ─── Default Content ──────────────────────────────────────────────────────────
 
+/**
+ * Starter articles. DELIBERATELY UNREFERENCED — do not wire this to a page load.
+ *
+ * `loadPosts` used to POST all of these the first time the list came back
+ * empty, and one of them carries `status: 'published'`, so opening this screen
+ * would have put articles on the public site that nobody wrote or chose to
+ * publish. See the note in `loadPosts` for why that never actually fired and
+ * what made it reachable.
+ *
+ * Kept because the copy is usable and throwing it away would be the other kind
+ * of mistake. If starter content is wanted, give it a button that says so and
+ * create the posts as drafts.
+ */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 const DEFAULT_POSTS: BlogPost[] = [
   {
     id: 'post-1',
@@ -468,18 +503,29 @@ export default function BlogManager() {
 
   async function loadPosts() {
     try {
-      const res = await fetch(`${SERVER}/blog/posts`, { headers: authHeaders });
+      const res = await fetch(`${SERVER}/blog/posts`, { headers: publicHeaders });
       const json = await res.json();
       if (json.success) {
-        if (json.posts.length === 0) {
-          // First run: seed the starter posts then reload.
-          await Promise.all(DEFAULT_POSTS.map(p => fetch(`${SERVER}/blog/posts`, { method: 'POST', headers: authHeaders, body: JSON.stringify(p) })));
-          const rr = await fetch(`${SERVER}/blog/posts`, { headers: authHeaders });
-          const rj = await rr.json();
-          if (rj.success) setPosts(rj.posts);
-        } else {
-          setPosts(json.posts);
-        }
+        /*
+         * NO AUTO-SEEDING. An empty blog stays an empty blog.
+         *
+         * This used to POST all of `DEFAULT_POSTS` whenever the list came back
+         * empty, and at least one of them carries `status: 'published'` — so
+         * simply opening this screen would have put articles on the public
+         * site that nobody had written or chosen to publish.
+         *
+         * It never fired, because `GET /blog/posts` was shadowed by
+         * `/blog/:id` in `blog.tsx` and `json.success` was never true (see
+         * `A-4`). Fixing that shadowing is what made this reachable, so it is
+         * removed in the same breath rather than left as a surprise on the
+         * next staff visit.
+         *
+         * `DEFAULT_POSTS` is kept below. If starter content is wanted it
+         * belongs behind a control somebody presses, labelled, and not behind
+         * a page load — the same rule applied to the invented financial data
+         * in `JobFinancialTracker` and the fabricated alerts panel.
+         */
+        setPosts(json.posts);
       } else console.error('Failed to load blog posts:', json.error);
     } catch (err) { console.error('Network error loading blog posts:', err); toast.error('Could not load posts'); }
   }
@@ -490,7 +536,7 @@ export default function BlogManager() {
     setPosts(prev => prev.find(x => x.id === p.id) ? prev.map(x => x.id === p.id ? p : x) : [p, ...prev]);
     setEditing(null);
     try {
-      const res = await fetch(`${SERVER}/blog/posts`, { method: 'POST', headers: authHeaders, body: JSON.stringify(p) });
+      const res = await fetch(`${SERVER}/blog/posts`, { method: 'POST', headers: await authedHeaders(), body: JSON.stringify(p) });
       const json = await res.json();
       if (json.success) toast.success(`Post "${p.title}" ${p.status === 'published' ? 'published!' : 'saved.'}`);
       else toast.error(json.error || 'Save failed');
@@ -500,7 +546,7 @@ export default function BlogManager() {
   async function del(id: string) {
     setPosts(prev => prev.filter(p => p.id !== id));
     try {
-      await fetch(`${SERVER}/blog/posts/${id}`, { method: 'DELETE', headers: authHeaders });
+      await fetch(`${SERVER}/blog/posts/${id}`, { method: 'DELETE', headers: await authedHeaders() });
       toast.success('Post deleted.');
     } catch (err) { console.error('Failed to delete post:', err); toast.error('Network error deleting post'); }
   }
@@ -514,7 +560,7 @@ export default function BlogManager() {
 
   async function registerView(id: string) {
     try {
-      const res = await fetch(`${SERVER}/blog/posts/${id}/view`, { method: 'POST', headers: authHeaders });
+      const res = await fetch(`${SERVER}/blog/posts/${id}/view`, { method: 'POST', headers: publicHeaders });
       const json = await res.json();
       if (json.success) setPosts(prev => prev.map(x => x.id === id ? { ...x, views: json.views } : x));
       else console.error('Failed to register view:', json.error);

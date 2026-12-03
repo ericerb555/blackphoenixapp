@@ -10,6 +10,7 @@ import { lazy } from "react";
 import Login from "./pages/Login";
 import SignUp from "./pages/SignUp";
 import PrivacyPolicy from "./pages/PrivacyPolicy";
+import DataDeletion from "./pages/DataDeletion";
 import DataProcessingAgreement from "./pages/DataProcessingAgreement";
 import MasterServiceAgreement from "./pages/MasterServiceAgreement";
 import TermsOfService from "./pages/TermsOfService";
@@ -38,6 +39,9 @@ import ResetPassword from "./pages/ResetPassword";
 const UnifiedDashboard = lazy(() => import("./pages/UnifiedDashboard"));
 const ArchitectReview = lazy(() => import("./pages/ArchitectReview"));
 const JunkQuoteLink = lazy(() => import("./pages/JunkQuoteLink"));
+const JunkPricer = lazy(() => import("./pages/JunkPricer"));
+const MyEstimate = lazy(() => import("./pages/MyEstimate"));
+const VerifyEmail = lazy(() => import("./pages/VerifyEmail"));
 const AutopilotCampaigns = lazy(() => import("./pages/AutopilotCampaigns"));
 const VideoStudio = lazy(() => import("./pages/VideoStudio"));
 const CustomerPortalApp = lazy(() => import("./components/portals/CustomerPortalView"));
@@ -108,6 +112,7 @@ const ChangeOrderApproval = lazy(() => import("./pages/ChangeOrderApproval"));
 const UserManagementHub = lazy(() => import("./pages/UserManagementHub"));
 const SubscriptionHub = lazy(() => import("./pages/SubscriptionHub"));
 const CohortManagement = lazy(() => import("./pages/CohortManagement"));
+const PricingAndPackages = lazy(() => import("./pages/PricingAndPackages"));
 const MasterAdminDashboard = lazy(() => import("./pages/MasterAdminDashboard"));
 const UnifiedProjectPipeline = lazy(() => import("./pages/UnifiedProjectPipeline"));
 const WorkOrderManager = lazy(() => import("./components/WorkOrderManager"));
@@ -206,6 +211,7 @@ const Services = lazy(() => import("./pages/Services"));
 const PortalDemoHub = lazy(() => import("./pages/PortalDemoHub"));
 const PortalGlobalSettings = lazy(() => import("./pages/PortalGlobalSettings"));
 const MasterScheduling = lazy(() => import("./pages/MasterScheduling"));
+const WorkBoard = lazy(() => import("./pages/WorkBoard"));
 const EnterpriseContentCenter = lazy(() => import("./pages/EnterpriseContentCenter"));
 const PortalCreation = lazy(() => import("./pages/PortalCreation"));
 const PortalManagement = lazy(() => import("./pages/PortalManagement"));
@@ -492,6 +498,7 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
   "role-management":         UserManagementHub,
   "subscription-hub":        SubscriptionHub,
   "cohort-management":       CohortManagement,
+  "pricing-and-packages":    PricingAndPackages,
   "pricing":                 PricingPage,
   "plans":                   PricingPage,
   "investment-opportunities": InvestmentOpportunities,
@@ -575,6 +582,10 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
   "code-tracker":            CodeTracker,
   "enterprise-coding-tracking": CodeTracker,
   "master-scheduling":       MasterScheduling,
+  // Every job and everybody, one day at a time. See the file header: the
+  // master schedule shows bookings, so a job nobody is on appears nowhere.
+  "work-board":              WorkBoard,
+  "scheduling-board":        WorkBoard,
   "master-schedule":         MasterScheduling,
 
   // Operations & Tools
@@ -739,6 +750,16 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
   // checked on the server against a stored hash.
   "architect-review":        ArchitectReview,
   "junk-quote":              JunkQuoteLink,
+  // Public, and deliberately so: the server has allowed anonymous
+  // estimates since `anonPricer.ts` was written ("anyone can try the
+  // pricer"), and until this route there was no way in without an
+  // account. See the header of JunkPricer.tsx.
+  "junk-pricer":             JunkPricer,
+  // Public: the customer portal for a junk estimate, opened by a token in
+  // the path. Possession of the link is the authorisation — see
+  // estimatePortal.ts for why it is not a login.
+  "my-estimate":             MyEstimate,
+  "verify-email":            VerifyEmail,
   // Public: shoppers check out as guests, so the portal must be reachable
   // without a login. The order number alone proves nothing — the server also
   // requires the email on the order to match.
@@ -802,6 +823,12 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
   // Legal
   "privacy":           PrivacyPolicy,
   "privacy-policy":    PrivacyPolicy,
+  // Required by Meta before an app leaves development mode, and by Google Play
+  // and the App Store. Several spellings because it is pasted off whichever
+  // review form is asking, and each of them names it differently.
+  "data-deletion":              DataDeletion,
+  "data-deletion-instructions": DataDeletion,
+  "delete-my-data":             DataDeletion,
   // The URL submitted to Stripe as the refund-policy disclosure. Several
   // spellings, because it gets typed by hand off a receipt.
   "refund-policy":     RefundPolicy,

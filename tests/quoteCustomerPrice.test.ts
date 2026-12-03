@@ -39,6 +39,7 @@ import {
   asFraction, customerPricingOf, atCustomerPrice,
   spreadCustomerPrices, allocate, preTaxTotalOf,
 } from '../supabase/functions/server/quoteCustomerPrice.ts';
+import { customerLabourOf } from '../supabase/functions/server/customerQuoteView.ts';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -481,4 +482,128 @@ test('one recorded percentage locks the other two at zero', () => {
     profitPercent: 0.12, directCost: 10000, preTaxTotal: 14435.81,
   });
   assert.equal(round2(pricing.markup), 0.12);
+});
+
+/* ── the labour a discount comes off ─────────────────────────────────────── */
+
+/**
+ * MICHAEL SAVERSE'S QUOTE, 2026-11-30, with his 10% "Family" grant.
+ *
+ * Eric: "the difference is the discount so place make the scheduler add that
+ * into the total."
+ *
+ * `labourDiscountAmount` documents its own contract — "the labour figure passed
+ * in is the one the CUSTOMER SEES, markup included, so the percentage divides
+ * into the row printed above the discount". The PDF honoured it. The quote
+ * editor passed the bare `laborSubtotal`, so one grant produced two discounts:
+ *
+ *     bare labour      15,140.00 × 10% = 1,514.00 → draws billed 52,031.47
+ *     customer labour  22,762.90 × 10% = 2,276.29 → agreed total 51,269.18
+ *
+ * 762.29 apart — the markup on the discount — on a quote he had taken $17,000
+ * against.
+ */
+const michaelQuote = {
+  materialsSubtotal: 20474,
+  laborSubtotal: 15140,
+  laborBurdenAmount: 15140,
+  additionalCostsSubtotal: 0,
+  overheadPercent: 0.01,
+  contingencyPercent: 0.01,
+  preTaxTotal: 53545.47,
+  totalCost: 53545.47,
+  materials: [{ name: 'Materials', quantity: 1, unitCost: 20474, included: true }],
+  labor: [{ role: 'Crew', hours: 1, hourlyRate: 15140, included: true }],
+};
+
+test('CUSTOMER LABOUR IS THE MARKED-UP FIGURE, not the bare subtotal', () => {
+  const customerLabour = customerLabourOf(michaelQuote);
+  assert.ok(
+    customerLabour > michaelQuote.laborSubtotal,
+    `expected more than the bare 15,140, got ${customerLabour}`,
+  );
+  /*
+   * 22,762.91 is not a figure chosen here. It is what acceptance stamped on
+   * his record as `agreedDiscount.labourShown` when his deposit settled, and
+   * therefore what was printed on the document he read. His stored total is
+   * 1.50349x the row baseline, so labour carries that spread too.
+   */
+  assert.equal(customerLabour, 22762.91);
+});
+
+test("AND THE DISCOUNT OFF IT MATCHES HIS AGREED TOTAL", () => {
+  const discount = labourDiscountAmount(customerLabourOf(michaelQuote), 10);
+  assert.equal(discount, 2276.29);
+  // Which is exactly what `agreedTotal` was stamped at when his deposit settled.
+  assert.equal(
+    Math.round((michaelQuote.totalCost - discount) * 100) / 100,
+    51269.18,
+  );
+});
+
+test('the bare subtotal would have under-discounted by the markup', () => {
+  // The bug, stated as arithmetic so a regression is recognisable.
+  const wrong = labourDiscountAmount(michaelQuote.laborSubtotal, 10);
+  const right = labourDiscountAmount(customerLabourOf(michaelQuote), 10);
+  assert.equal(wrong, 1514);
+  assert.equal(Math.round((right - wrong) * 100) / 100, 762.29);
+});
+
+test('an unticked labour row takes its share of the discount with it', () => {
+  /*
+   * Only when the labour is CARRIED BY THE LINES. `customerQuoteView` reads
+   * a stored `laborSubtotal` in preference to summing rows — the comment at
+   * its `laborCost` says why, and that precedence is deliberate: the stored
+   * figure is what the total was built from. So the fixture here has no
+   * stored subtotal, which is the shape a hand-assembled quote has, and the
+   * shape where unticking a row is the only way the number can move.
+   */
+  const lines = (included: boolean) => ({
+    materials: [{ name: 'Materials', quantity: 1, unitCost: 10000, totalCost: 10000, included: true }],
+    additionalCostsSubtotal: 0,
+    overheadPercent: 0.01,
+    contingencyPercent: 0.01,
+    labor: [
+      { role: 'Crew', hours: 1, hourlyRate: 10000, totalCost: 10000, included: true },
+      { role: 'Extra', hours: 1, hourlyRate: 5140, totalCost: 5140, included },
+    ],
+    /*
+     * Materials are here because labour's customer price is its SHARE of the
+     * total. On a quote that is nothing but labour the share is all of it
+     * whichever rows are ticked, so the two readings come out identical and
+     * the test proves nothing. There has to be something else on the quote
+     * for labour's slice of it to shrink.
+     */
+    preTaxTotal: 25140,
+    totalCost: 25140,
+  });
+  const all = customerLabourOf(lines(true));
+  const some = customerLabourOf(lines(false));
+  assert.ok(all > 0, `expected a base off the lines, got ${all}`);
+  assert.ok(some < all, `unticked row should lower the base: ${some} vs ${all}`);
+});
+
+test('a stored labour subtotal outranks the rows, and that is the contract', () => {
+  /*
+   * Stated so the precedence is not "fixed" later by somebody reading the
+   * test above and assuming rows always win. Michael's record stores
+   * `laborSubtotal: 15140`; unticking a row on it changes the drawn column,
+   * not the discount base, because the base has to agree with the
+   * `agreedTotal` he has already paid against.
+   */
+  const withHidden = {
+    ...michaelQuote,
+    labor: [
+      { role: 'Crew', hours: 1, hourlyRate: 10000, included: true },
+      { role: 'Extra', hours: 1, hourlyRate: 5140, included: false },
+    ],
+  };
+  assert.equal(customerLabourOf(withHidden), customerLabourOf(michaelQuote));
+});
+
+test('no labour, no discount base, and no crash', () => {
+  for (const quote of [{}, null, undefined, { laborSubtotal: 0 }] as any[]) {
+    assert.equal(customerLabourOf(quote), 0, JSON.stringify(quote));
+    assert.equal(labourDiscountAmount(customerLabourOf(quote), 10), 0);
+  }
 });

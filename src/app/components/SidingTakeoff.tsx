@@ -434,7 +434,7 @@ export default function SidingTakeoff({ initial, stage, link: linkProp, onLink, 
                     </label>
                   </div>
 
-                  <div className="mt-2 flex gap-1.5">
+                  <div className="mt-2 flex gap-2 sm:gap-1.5">
                     {SOURCES.map(s => (
                       <button key={s.id} onClick={() => patch(i, { source: s.id })} title={s.hint}
                         className={`rounded-md px-2 py-1 text-[10px] font-bold transition ${

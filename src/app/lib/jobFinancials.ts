@@ -27,16 +27,50 @@ export interface InvoiceLike {
   status?: string | null;
 }
 
+/**
+ * A payment record, which is how money arrives when there is no invoice.
+ *
+ * `invoiceId` is what keeps this from double counting: a payment against an
+ * invoice is already inside that invoice's `paid_amount`, so only the ones
+ * belonging to no invoice are added on top.
+ */
+export interface PaymentLike {
+  amount?: number | null;
+  status?: string | null;
+  invoiceId?: string | null;
+  invoice_id?: string | null;
+}
+
+/** Money that has actually arrived. Anything else is an intention. */
+const ARRIVED = ['paid', 'completed', 'succeeded'];
+
 export interface JobFinancials {
   /** What the customer agreed to, when a quote exists. */
   quoted: number | null;
   /** Billed so far, across every invoice raised against this job. */
   invoiced: number;
-  /** Actually received. */
+  /** Actually received — from invoices AND from payments raising no invoice. */
   paid: number;
+  /**
+   * Received without an invoice behind it: a quote deposit, a scheduled draw.
+   *
+   * Reported separately because it is the figure that was missing. A draw paid
+   * from a quote link raises no invoice, so an invoice-only view of this job
+   * said nothing had been paid while the money was in the bank.
+   */
+  directPaid: number;
   /** Billed and not yet received. */
   outstanding: number;
-  /** Quoted but not yet billed. Null when nothing has been quoted. */
+  /**
+   * Still to collect against the quote, however it gets billed.
+   *
+   * `outstanding` only knows about invoices, so on a job paid entirely through
+   * its payment schedule it is zero whether the customer has paid everything
+   * or nothing. This is the figure to show somebody asking "do they still owe
+   * us". Null when nothing has been quoted to measure against.
+   */
+  stillToCollect: number | null;
+  /** Quoted, not yet billed, AND not already collected. Null with no quote. */
   toInvoice: number | null;
   /** How many invoices this is counted from. */
   invoiceCount: number;
@@ -63,14 +97,58 @@ const round = (n: number) => Math.round(n * 100) / 100;
  * you, including null when nothing has been quoted. `invoices` should already
  * be the ones belonging to this job.
  */
+/**
+ * `direct` takes either shape, and the reason is which caller has what.
+ *
+ * A screen holding the payment ROWS passes them and this filters them. The
+ * pipeline board does not: it holds one `PaymentProgress` per quote, because
+ * fetching per card would be thirty requests. That object already reports
+ * `directPaidTotal` — computed by the same rule, in the one module that owns
+ * the question — so it passes the NUMBER rather than re-deriving anything.
+ *
+ * The alternative was a second summing of payments in the browser, which is
+ * the fault this codebase keeps paying for: two places that agree about field
+ * names and disagree about arithmetic.
+ */
 export function jobFinancials(
   quoted: number | null | undefined,
   invoices: InvoiceLike[] | null | undefined,
+  direct?: PaymentLike[] | number | null,
 ): JobFinancials {
   const rows = (invoices || []).filter(Boolean);
 
   const invoiced = round(rows.reduce((sum, i) => sum + money(i.total_amount), 0));
-  const paid = round(rows.reduce((sum, i) => sum + money(i.paid_amount), 0));
+  const invoicePaid = round(rows.reduce((sum, i) => sum + money(i.paid_amount), 0));
+
+  /**
+   * MONEY THAT ARRIVED WITHOUT AN INVOICE, which this used to miss entirely.
+   *
+   * Eric, 2026-11-30: "the paid amount is shown as 0.00 and it fully paid …
+   * we can not have miss matching amounts this is very important."
+   *
+   * His demo quote was paid in full — two $5 draws, both settled, both with
+   * payment records — and this panel read `Paid 0.00` because a draw paid from
+   * a quote link raises NO INVOICE, and every figure here came from invoices.
+   *
+   * Only payments belonging to no invoice are counted, because one against an
+   * invoice is already inside that invoice's `paid_amount`. Adding both would
+   * report twice the money, which is a worse mismatch than the one being
+   * fixed.
+   */
+  const directPaid = typeof direct === 'number'
+    /* Already summed by `paymentProgress`. Negative is not a payment, and an
+       unreadable figure is nothing rather than NaN. */
+    ? round(Math.max(0, money(direct)))
+    /* `Array.isArray`, not a truthiness check: a string is truthy and has no
+       `.filter`, so `direct || []` threw on one. Anything that is neither a
+       number nor an array of rows contributes nothing. */
+    : round((Array.isArray(direct) ? direct : [])
+      .filter(Boolean)
+      .filter((p) => !String(p?.invoiceId ?? p?.invoice_id ?? '').trim())
+      .filter((p) => ARRIVED.includes(String(p?.status || '').trim().toLowerCase()))
+      .reduce((sum, p) => sum + money(p.amount), 0));
+
+  const paid = round(invoicePaid + directPaid);
 
   /**
    * Outstanding is taken from each invoice's own balance where it has one.
@@ -95,10 +173,28 @@ export function jobFinancials(
     quoted: quotedValue,
     invoiced,
     paid,
+    directPaid,
     outstanding,
-    toInvoice: quotedValue === null ? null : round(quotedValue - invoiced),
+    stillToCollect: quotedValue === null ? null : round(Math.max(0, quotedValue - paid)),
+    /**
+     * WHAT IS LEFT TO BILL, NET OF WHAT HAS ALREADY BEEN COLLECTED.
+     *
+     * Eric, 2026-11-30: "i should not be able to bill out something already
+     * paid."
+     *
+     * This was `quoted - invoiced`, so a job paid in full through its payment
+     * schedule — no invoices at all — reported its whole value as still to
+     * bill. The screen then invited exactly the double charge he is naming.
+     *
+     * THE SIGN IS KEPT, deliberately. Flooring this at zero was my first
+     * attempt and a test caught it: "the sign says which way it went" is an
+     * existing contract, and a negative figure is how billing past the quote
+     * announces itself. Callers that only want a prompt already test for
+     * `> 0`, so nothing needs the floor.
+     */
+    toInvoice: quotedValue === null ? null : round(quotedValue - invoiced - directPaid),
     invoiceCount: rows.length,
-    overInvoiced: quotedValue !== null && invoiced > quotedValue,
+    overInvoiced: quotedValue !== null && round(invoiced + directPaid) > quotedValue,
   };
 }
 

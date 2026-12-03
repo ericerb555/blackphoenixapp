@@ -35,6 +35,15 @@ import {
   Loader2, RefreshCw, Zap, Camera, PenTool, Layers, X, Download
 } from 'lucide-react';
 import { toast } from 'sonner';
+/*
+ * The same action button as the quote editor and the dashboard tiles.
+ *
+ * Eric, 2026-11-30: *"lets change the pipeline top buttons as well they dont
+ * look good"*. They were five controls in three looks — a black-and-grey
+ * outline, a blue-and-indigo gradient with a 2px border, and three orange
+ * gradients carrying a drop shadow — none of which appears anywhere else.
+ */
+import { ACTION_QUIET_LG, ACTION_QUIET, ACTION_QUIET_SM, ACTION_GO, ACTION_PRIMARY } from '../lib/actionButtons';
 import { BackToDashboard } from '../components/BackToDashboard';
 import { QuoteToContractEditor } from '../components/QuoteToContractEditor';
 import PanelErrorBoundary from '../components/PanelErrorBoundary';
@@ -60,6 +69,7 @@ import { invoiceLinesFromQuote, invoiceAmountFromQuote } from '../lib/quoteToInv
 import { API_BASE_URL } from '../lib/apiConfig';
 import { quoteTotal } from '../../../supabase/functions/server/quoteTotal.ts';
 import QuoteMarginControl from '../components/quotes/QuoteMarginControl';
+import DeleteQuoteButton from '../components/quotes/DeleteQuoteButton';
 import QuoteLineMarkupTable from '../components/quotes/QuoteLineMarkupTable';
 import { loadPricingConfigFromServer } from '../lib/pricingConfig';
 import { applyMargins } from '../../../supabase/functions/server/quoteMargins.ts';
@@ -290,6 +300,45 @@ export default function UnifiedProjectPipeline() {
   console.log('🚀 UnifiedProjectPipeline component rendering...');
   const navigate = useNavigate();
   const [items, setItems] = useState<PipelineItem[]>([]);
+
+  /**
+   * WHERE EACH JOB'S MONEY HAS GOT TO.
+   *
+   * Eric, 2026-11-30: "why dont i see the payment in the pipline once the
+   * payment was accepted it should post in there".
+   *
+   * One call for the whole board, keyed by quote id — a request per card
+   * would be thirty requests on a busy pipeline and the first thing to get
+   * quietly dropped from a render loop. `paymentProgress` on the server does
+   * the reading and is tested; this just holds the answer.
+   *
+   * A failure leaves the map EMPTY and the cards as they were. A board that
+   * cannot load payment figures must not start showing zeros — "nothing has
+   * been paid" and "we could not find out" are different sentences, and only
+   * one of them should make somebody chase a customer.
+   */
+  const [paymentProgress, setPaymentProgress] = useState<Record<string, any>>({});
+
+  const progressFor = (item: PipelineItem) => {
+    const id = String(item.quote?.id || '');
+    return id ? paymentProgress[id] : undefined;
+  };
+
+  const loadPaymentProgress = async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) return;
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/progress`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && data.progress) setPaymentProgress(data.progress);
+    } catch (error) {
+      console.warn('[Pipeline] Could not load payment progress:', error);
+    }
+  };
+
+  useEffect(() => { void loadPaymentProgress(); }, []);
   console.log('[Pipeline RENDER] Current items count:', items.length);
   const [isLoading, setIsLoading] = useState(true);
   const [hasTriedAutoGenerate, setHasTriedAutoGenerate] = useState(false);
@@ -319,6 +368,37 @@ export default function UnifiedProjectPipeline() {
    * `project_id` onto every invoice made from a job.
    */
   const [invoicesByJobId, setInvoicesByJobId] = useState<Map<string, any[]>>(new Map());
+  /*
+   * THE CREW, AND WHERE ERIC ASKED FOR IT.
+   *
+   * Eric, 2026-12-01: *"when we get a deposite where can i go to assign them
+   * to employees?"* — here, on the job he is already looking at, rather
+   * than on a calendar he has to cross-reference. The roster is the time-clock
+   * roster, which is the same list the availability rule judges against.
+   */
+  /**
+   * The roster, and — once a day is chosen — whether each person can work it.
+   *
+   * Eric, 2026-12-01: *"i should have a list of all employes to pick from it
+   * should tell me if they are off"*. This block listed names only, so the
+   * first anybody knew about a call-out was the booking being refused. The
+   * standing comes from `/schedule/board`, which runs `availabilityOn` — the
+   * one copy of that rule. Working it out here would be a second opinion about
+   * who is free, and the one that loses.
+   */
+  const [roster, setRoster] = useState<Array<{ id: string; name?: string; email?: string }>>([]);
+  const [standing, setStanding] = useState<Record<string, { available: boolean; hoursFree: number; reason: string; role?: string }>>({});
+  const [crewDate, setCrewDate] = useState('');
+  const [crewTime, setCrewTime] = useState('08:00');
+  const [crewHours, setCrewHours] = useState(8);
+  const [crewPicked, setCrewPicked] = useState<string[]>([]);
+  const [crewBusy, setCrewBusy] = useState(false);
+  /*
+   * The pipeline loads once on mount. Booking a crew changes the job's status
+   * on the server, so there has to be something to pull it again — this is
+   * bumped after a booking and is the loader's only dependency.
+   */
+  const [crewRefresh, setCrewRefresh] = useState(0);
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -365,6 +445,99 @@ export default function UnifiedProjectPipeline() {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/time-tracking/employees`, {
+          headers: await authedHeaders(),
+        });
+        const data = await res.json().catch(() => null);
+        if (cancelled || !res.ok) return;
+        const rows = Array.isArray(data) ? data : (data?.employees || []);
+        setRoster(rows.filter((r: any) => r?.id));
+      } catch {
+        /* No roster is a crew block that says so, not a crash. */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  /*
+   * Who is off on the day being booked.
+   *
+   * Re-read when the date changes, because that is when the answer changes.
+   * A failure leaves the map empty, and an empty map renders as "standing
+   * unknown" rather than as "everybody is free" — the server still refuses a
+   * real clash, so the worst case is a refusal somebody could have been warned
+   * about, not a double booking.
+   */
+  useEffect(() => {
+    if (!crewDate) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/make-server-3eae23a6/schedule/board?date=${encodeURIComponent(crewDate)}`,
+          { headers: await authedHeaders() },
+        );
+        const data = await res.json().catch(() => null);
+        if (cancelled || !res.ok || !data?.success) return;
+        const map: Record<string, any> = {};
+        for (const p of (data.employees || [])) {
+          map[String(p.id)] = {
+            available: Boolean(p.available),
+            hoursFree: Number(p.hoursFree) || 0,
+            reason: String(p.reason || ''),
+            role: String(p.role || ''),
+          };
+        }
+        setStanding(map);
+      } catch {
+        /* Left empty on purpose; see above. */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [crewDate]);
+
+  /**
+   * Book the crew, in one action, for the job on screen.
+   *
+   * The server checks every person against the one availability rule BEFORE
+   * it books anybody, writes one appointment each so the diary stays
+   * per-person, and moves the job to in-progress — which is the status the
+   * dashboard's "Active jobs" actually counts.
+   */
+  const bookCrew = async (workRequestId: string) => {
+    if (!workRequestId || crewBusy) return;
+    if (!crewDate) { toast.error('Pick a day.'); return; }
+    if (crewPicked.length === 0) { toast.error('Pick at least one person.'); return; }
+    setCrewBusy(true);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/work-requests/${encodeURIComponent(workRequestId)}/crew`,
+        {
+          method: 'POST',
+          headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ date: crewDate, time: crewTime, hours: crewHours, employeeIds: crewPicked }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      /* Shown as written: it knows who cannot work that day and why. */
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'That crew could not be booked.');
+      toast.success(
+        `${crewPicked.length} booked for ${crewDate}. The job is now in progress.`,
+      );
+      setCrewPicked([]);
+      /* Pull the list again: the job's status has moved on the server. */
+      setCrewRefresh((n) => n + 1);
+    } catch (err: any) {
+      toast.error(err?.message || 'That crew could not be booked.', { duration: 8000 });
+    } finally {
+      setCrewBusy(false);
+    }
+  };
 
   const [sortBy, setSortBy] = useState<'age' | 'value' | 'customer'>('age');
 
@@ -725,11 +898,33 @@ export default function UnifiedProjectPipeline() {
       const merged = mergePipeline(serverItems, kvItems);
       console.log('[Pipeline] Final items:', merged.length);
       setItems(merged);
-      setIsLoading(false);
     };
 
-    loadPipelineItems();
-  }, []);
+    /**
+     * THE SPINNER COMES DOWN WHATEVER HAPPENS.
+     *
+     * `setIsLoading(false)` was the last statement of the happy path, so
+     * anything that threw between the fetch and here — a mapper meeting a
+     * record shaped differently, a parse, a merge — left `isLoading` true
+     * with no error, no retry and no way out. The screen a customer describes
+     * as "the pipeline never loads" is this: one exception, and a permanent
+     * spinner over a board that had already been fetched.
+     *
+     * Found while making the mobile sweep render this page with fixture data.
+     * It rendered a spinner there too, which is the same defect wearing a
+     * harness, and it is why the audit could not see this screen at all.
+     *
+     * The error is logged rather than toasted: this runs on mount, and a
+     * toast on arrival is an alarm the reader cannot act on. An empty board
+     * with its controls is more useful than a spinner, because at least the
+     * filters and the refresh button are there.
+     */
+    void loadPipelineItems()
+      .catch((error: any) => {
+        console.error('[Pipeline] load failed:', error?.message || error);
+      })
+      .finally(() => setIsLoading(false));
+  }, [crewRefresh]);
 
   // Auto-open item when navigated here from admin alerts — runs after items load
   useEffect(() => {
@@ -1498,7 +1693,7 @@ export default function UnifiedProjectPipeline() {
             {/* Refresh Button */}
             <button
               onClick={() => window.location.reload()}
-              className="flex items-center gap-2 px-4 py-2.5 bg-black/60 border border-gray-700 hover:border-gray-500 text-gray-400 hover:text-white font-semibold rounded-lg transition-all"
+              className={ACTION_QUIET_LG}
             >
               <RefreshCw className="w-5 h-5" />
               Refresh
@@ -1523,7 +1718,7 @@ export default function UnifiedProjectPipeline() {
             {/* Design Center bridge */}
             <button
               onClick={() => { loadDesignProjects(); setShowDesignPanel(true); }}
-              className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-blue-500/10 to-indigo-600/10 border-2 border-blue-500/30 hover:border-blue-400 text-blue-300 hover:text-white font-semibold rounded-lg transition-all"
+              className={ACTION_QUIET_LG}
               title="Import, search, and open projects in the Design Center"
             >
               <Layers className="w-5 h-5" />
@@ -1545,7 +1740,7 @@ export default function UnifiedProjectPipeline() {
                   console.error('🔘 Navigate error:', error);
                 }
               }}
-              className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#ea580c]/10 to-orange-600/10 border-2 border-[#ea580c]/30 hover:border-[#ea580c] text-[#ea580c] hover:text-white font-semibold rounded-lg transition-all hover:shadow-lg hover:shadow-[#ea580c]/20"
+              className={ACTION_QUIET_LG}
             >
               <Percent className="w-5 h-5" />
               Labor Rates & Markups
@@ -1556,7 +1751,7 @@ export default function UnifiedProjectPipeline() {
                 something says how long the work takes. */}
             <button
               onClick={() => navigate('/labor-hours-config')}
-              className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#ea580c]/10 to-orange-600/10 border-2 border-[#ea580c]/30 hover:border-[#ea580c] text-[#ea580c] hover:text-white font-semibold rounded-lg transition-all hover:shadow-lg hover:shadow-[#ea580c]/20"
+              className={ACTION_QUIET_LG}
             >
               <Clock className="w-5 h-5" />
               Labor Hours by Task
@@ -1568,7 +1763,7 @@ export default function UnifiedProjectPipeline() {
                 them rather than in the design centre. */}
             <button
               onClick={() => navigate('/siding-takeoff')}
-              className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#ea580c]/10 to-orange-600/10 border-2 border-[#ea580c]/30 hover:border-[#ea580c] text-[#ea580c] hover:text-white font-semibold rounded-lg transition-all hover:shadow-lg hover:shadow-[#ea580c]/20"
+              className={ACTION_QUIET_LG}
             >
               <Home className="w-5 h-5" />
               Siding Takeoff
@@ -1587,7 +1782,18 @@ export default function UnifiedProjectPipeline() {
             </div>
 
             {/* Source filter */}
-            <div className="flex items-center gap-1 bg-black/60 border border-gray-700 rounded-lg p-1">
+            {/*
+              gap-2 ON A PHONE, gap-1 once there is a mouse.
+
+              Eric, 2026-11-29: "the buttoms in the pipeline are not easy to
+              use ... not crowded and or to close together."
+
+              Four filters 4px apart is fine for a cursor, which lands where
+              it is pointed, and poor for a thumb, whose contact patch is
+              about 45px across — at 4px the gap, not the aim, decides which
+              one is hit. 8px is the floor the mobile sweep now enforces.
+            */}
+            <div className="flex items-center gap-2 sm:gap-1 bg-black/60 border border-gray-700 rounded-lg p-1.5 sm:p-1">
               {([
                 { key: 'all', label: 'All Sources', Icon: Filter },
                 { key: 'camera', label: 'Camera', Icon: Camera },
@@ -1604,7 +1810,7 @@ export default function UnifiedProjectPipeline() {
                   <button
                     key={key}
                     onClick={() => setFilterSource(key)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition ${
+                    className={`flex items-center gap-1.5 px-3 py-2.5 sm:py-1.5 rounded-md text-xs font-bold transition ${
                       active ? 'bg-[#ea580c] text-white' : 'text-gray-400 hover:text-white hover:bg-white/5'
                     }`}
                     title={label}
@@ -1901,14 +2107,21 @@ export default function UnifiedProjectPipeline() {
               <span className="text-xs tabular-nums text-gray-500">
                 ${getTotalValue(filteredItems).toLocaleString()}
               </span>
-              <div className="ml-auto flex items-center gap-1">
+              {/*
+                The sort switch was the tightest thing on the screen: three
+                buttons 4px apart, each 11px text in px-2 py-1 — about 22px
+                tall. Spaced and given a real height on a phone; the desktop
+                proportions are kept behind `sm:`, where a cursor makes them
+                fine.
+              */}
+              <div className="ml-auto flex items-center gap-2 sm:gap-1">
                 <span className="mr-1 text-[10px] uppercase tracking-wider text-gray-600">Sort</span>
                 {(['age', 'value', 'customer'] as const).map((key) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => setSortBy(key)}
-                    className={`rounded-md px-2 py-1 text-[11px] font-semibold capitalize transition ${
+                    className={`rounded-md px-3 py-2 text-xs sm:px-2 sm:py-1 sm:text-[11px] font-semibold capitalize transition ${
                       sortBy === key ? 'bg-white/15 text-white' : 'text-gray-500 hover:text-gray-300'
                     }`}
                   >
@@ -1955,6 +2168,60 @@ export default function UnifiedProjectPipeline() {
                         </span>
                         <span className="min-w-0">
                           <span className="block truncate text-sm font-semibold text-white">{item.customerName}</span>
+                          {/*
+                            THE MONEY THAT HAS ACTUALLY ARRIVED.
+
+                            Eric, 2026-11-30: "why dont i see the payment in
+                            the pipline once the payment was accepted it
+                            should post in there".
+
+                            Because nothing on this board asked. The card
+                            carried the budget and the stage and no notion of
+                            whether a penny had come in — so a deposit could
+                            be paid, recorded and receipted while the screen
+                            Eric works from looked exactly as it had the day
+                            before.
+
+                            `paid` here comes from PAYMENT RECORDS, not from
+                            the schedule claiming it: a schedule marked paid
+                            is a claim, and on 2026-11-30 one of them was
+                            wrong in each direction. Where the two disagree
+                            the card says so rather than picking one.
+                          */}
+                          {(() => {
+                            const prog = progressFor(item);
+                            if (!prog || (prog.paidTotal <= 0 && !prog.next)) return null;
+                            return (
+                              <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px]">
+                                {prog.paidTotal > 0 && (
+                                  <span className="font-bold text-emerald-400 tabular-nums">
+                                    ${prog.paidTotal.toLocaleString()} in
+                                  </span>
+                                )}
+                                {prog.remaining > 0 && (
+                                  <span className="text-gray-500 tabular-nums">
+                                    ${prog.remaining.toLocaleString()} left
+                                  </span>
+                                )}
+                                {prog.next && (
+                                  <span className="text-gray-500">
+                                    next: {prog.next.label} ${prog.next.amount.toLocaleString()}
+                                  </span>
+                                )}
+                                {prog.remaining <= 0 && prog.paidTotal > 0 && (
+                                  <span className="font-bold text-emerald-400">paid in full</span>
+                                )}
+                                {prog.discrepancy && (
+                                  <span
+                                    title={prog.discrepancy}
+                                    className="rounded bg-amber-500/20 px-1 font-bold text-amber-300"
+                                  >
+                                    check
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })()}
                           <span className="flex items-center gap-2 truncate text-[11px] text-gray-500">
                             {item.title}
                             {worst && (
@@ -1987,6 +2254,84 @@ export default function UnifiedProjectPipeline() {
                   <p className="text-sm text-gray-400">{selectedItem.title}</p>
                 </div>
 
+                {/*
+                  PAYMENTS AND WHAT IS STILL TO COME, on the job in hand.
+                  The card shows the headline; this is where Eric answers
+                  "has she paid, and what is next" without opening Stripe.
+                */}
+                {(() => {
+                  const prog = progressFor(selectedItem);
+                  if (!prog || (prog.draws.length === 0 && prog.paidTotal <= 0)) return null;
+                  return (
+                    <div className="rounded-lg border border-white/10 bg-black/30 p-3">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-gray-500">Payments</p>
+                        <p className="text-xs tabular-nums text-gray-400">
+                          <span className="font-bold text-emerald-400">${prog.paidTotal.toLocaleString()}</span>
+                          {' of '}${prog.contractTotal.toLocaleString()}
+                        </p>
+                      </div>
+
+                      {/* A bar on the contract figure, never on the charged
+                          total — the card fee and any tip are not part of
+                          what the job costs. */}
+                      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-all"
+                          style={{ width: `${prog.percentPaid}%` }}
+                        />
+                      </div>
+
+                      {prog.draws.length > 0 && (
+                        <ul className="mt-2 space-y-1">
+                          {prog.draws.map((draw: any) => (
+                            <li key={draw.id} className="flex items-center justify-between gap-3 text-[11px]">
+                              <span className={draw.status === 'paid' ? 'text-gray-500 line-through' : 'text-gray-300'}>
+                                {draw.label}
+                                {draw.trigger && draw.status !== 'paid' && (
+                                  <span className="text-gray-600"> · {draw.trigger}</span>
+                                )}
+                              </span>
+                              <span className="flex shrink-0 items-center gap-2 tabular-nums">
+                                <span className={draw.status === 'paid' ? 'text-gray-500' : 'text-white'}>
+                                  ${draw.amount.toLocaleString()}
+                                </span>
+                                {draw.status === 'paid' ? (
+                                  <span className="text-emerald-400">paid</span>
+                                ) : (
+                                  <span className="text-gray-600">due</span>
+                                )}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {prog.lastPaid && (
+                        <p className="mt-2 text-[10px] text-gray-500">
+                          Last in: ${prog.lastPaid.amount.toLocaleString()} ({prog.lastPaid.label})
+                          {prog.lastPaid.at ? ` on ${new Date(prog.lastPaid.at).toLocaleDateString()}` : ''}
+                        </p>
+                      )}
+
+                      {prog.pendingCount > 0 && (
+                        <p className="mt-1 text-[10px] text-gray-500">
+                          {prog.pendingCount} checkout{prog.pendingCount === 1 ? '' : 's'} opened and not completed.
+                        </p>
+                      )}
+
+                      {/* The two sources disagreeing is a real event — it
+                          happened here when a paid deposit was ignored by the
+                          webhook — so it is stated, not smoothed over. */}
+                      {prog.discrepancy && (
+                        <p className="mt-2 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300">
+                          {prog.discrepancy}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className={`rounded-lg border px-3 py-2 ${lookFor(selectedItem.stage).chip}`}>
                   <p className="text-[10px] font-bold uppercase tracking-wider opacity-70">Stage</p>
                   <p className="text-sm font-bold">{pipelineStages.find((c) => c.stage === selectedItem.stage)?.label || selectedItem.stage}</p>
@@ -2002,6 +2347,116 @@ export default function UnifiedProjectPipeline() {
                   <div className="flex justify-between"><dt className="text-gray-500">Raised</dt>
                     <dd className="text-gray-300">{selectedItem.createdDate ? new Date(selectedItem.createdDate).toLocaleDateString() : '—'}</dd></div>
                 </dl>
+
+                {/*
+                  ASSIGN THE CREW, ON THE JOB.
+
+                  Eric, 2026-12-01: *"when we get a deposite where can i go to
+                  assign them to employees?"*
+
+                  One appointment per person is written by the server, not one
+                  appointment with three names on it: `availabilityOn` and
+                  every diary screen read per-person appointments, so a single
+                  row would quietly break "who is working on Thursday" —
+                  which is the question the crew actually asks.
+
+                  All or nothing. If one of them cannot work that day the
+                  whole booking is refused and says who; a partial crew booked
+                  quietly is how two people turn up for a three-person day.
+                */}
+                <div className="mt-4 rounded-xl border border-[#2A2A2A] bg-[#111] p-3">
+                  <p className="text-xs font-black uppercase tracking-wide text-gray-400">Who is going</p>
+
+                  {roster.length === 0 ? (
+                    <p className="mt-2 text-xs text-gray-500">
+                      Nobody is on the time-clock roster yet, so there is nobody to send.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                        <input type="date" value={crewDate}
+                          onChange={(ev) => setCrewDate(ev.target.value)}
+                          className="rounded-lg border border-[#2A2A2A] bg-[#0a0a0a] px-3 py-2 text-sm text-white" />
+                        <input type="time" value={crewTime}
+                          onChange={(ev) => setCrewTime(ev.target.value)}
+                          className="rounded-lg border border-[#2A2A2A] bg-[#0a0a0a] px-3 py-2 text-sm text-white" />
+                        <input type="number" min={1} max={12} value={crewHours}
+                          title="Hours each, that day"
+                          onChange={(ev) => setCrewHours(Math.min(12, Math.max(1, Number(ev.target.value) || 1)))}
+                          className="rounded-lg border border-[#2A2A2A] bg-[#0a0a0a] px-3 py-2 text-sm text-white" />
+                      </div>
+
+                      {/*
+                        EVERYBODY, AND WHETHER THEY ARE OFF — see `standing`.
+                        Free first; anybody who cannot work that day is shown
+                        with the reason and cannot be ticked, because the server
+                        refuses the whole booking if one person in it is
+                        unavailable.
+                      */}
+                      <div className="mt-2 grid gap-1 sm:grid-cols-2">
+                        {[...roster].sort((a, b) => {
+                          const sa = standing[a.id]?.available === false ? 1 : 0;
+                          const sb = standing[b.id]?.available === false ? 1 : 0;
+                          return sa - sb;
+                        }).map((person) => {
+                          const on = crewPicked.includes(person.id);
+                          const how = standing[person.id];
+                          const cannot = how?.available === false;
+                          return (
+                            <button
+                              key={person.id}
+                              disabled={cannot}
+                              title={cannot ? how?.reason : how ? `${how.hoursFree}h free` : 'Standing unknown for this day'}
+                              onClick={() => setCrewPicked((picked) => (
+                                on ? picked.filter((p) => p !== person.id) : [...picked, person.id]
+                              ))}
+                              className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition disabled:cursor-not-allowed ${
+                                cannot
+                                  ? 'border-amber-500/20 bg-amber-500/5 text-gray-400 opacity-70'
+                                  : on
+                                    ? 'border-emerald-500/50 bg-emerald-500/10 text-white'
+                                    : 'border-[#2A2A2A] bg-[#0a0a0a] text-white hover:border-gray-600'
+                              }`}
+                            >
+                              <span className="min-w-0 truncate">
+                                {person.name || person.email || person.id}
+                              </span>
+                              <span className={`shrink-0 font-semibold ${
+                                cannot ? 'text-amber-400' : how ? 'text-gray-500' : 'text-gray-600'
+                              }`}>
+                                {cannot ? `OFF — ${how?.reason}` : how ? `${how.hoursFree}h free` : '?'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        onClick={() => void bookCrew(selectedItem.id)}
+                        disabled={crewBusy || crewPicked.length === 0 || !crewDate}
+                        className={`mt-3 ${ACTION_PRIMARY}`}
+                      >
+                        {crewBusy ? 'Booking…' : `Book ${crewPicked.length || ''} ${crewPicked.length === 1 ? 'person' : 'people'}`}
+                      </button>
+                      <p className="mt-2 text-[11px] text-gray-500">
+                        Each person gets their own appointment, so the schedule stays right.
+                        Anybody who cannot work that day stops the whole booking.
+                      </p>
+                      {/* The whole board, on this job and this day, for when the
+                          question is "what else is on that week". */}
+                      <button
+                        onClick={() => {
+                          const q = new URLSearchParams({ job: String(selectedItem.id) });
+                          if (crewDate) q.set('date', crewDate);
+                          window.location.assign(`/work-board?${q.toString()}`);
+                        }}
+                        className={`mt-2 ${ACTION_QUIET_SM}`}
+                      >
+                        Open the work board for this job
+                      </button>
+                    </>
+                  )}
+                </div>
 
                 {/*
                   Overhead, profit and contingency, on this quote.
@@ -2074,7 +2529,24 @@ export default function UnifiedProjectPipeline() {
                   confident number with nothing behind it.
                 */}
                 {(() => {
-                  const money = jobFinancials(quoteTotal(selectedItem.quote), invoicesByJobId.get(selectedItem.id));
+                  /*
+                    PAYMENTS, NOT ONLY INVOICES.
+
+                    Eric, 2026-11-30: "the paid amount is shown as 0.00 and it
+                    fully paid … we can not have miss matching amounts this is
+                    very important." His demo quote was paid in full by two
+                    draws, which raise no invoice — and every figure here came
+                    from invoices, so it read zero.
+
+                    `directPaidTotal` is the part with no invoice behind it,
+                    summed by `paymentProgress` on the server so this does not
+                    become a second opinion about the same money.
+                  */
+                  const money = jobFinancials(
+                    quoteTotal(selectedItem.quote),
+                    invoicesByJobId.get(selectedItem.id),
+                    Number(progressFor(selectedItem)?.directPaidTotal) || 0,
+                  );
                   if (money.quoted === null && money.invoiceCount === 0) return null;
                   const fmt = (n: number) => `${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
                   return (
@@ -2089,8 +2561,14 @@ export default function UnifiedProjectPipeline() {
                           <dd className="tabular-nums text-white">{fmt(money.invoiced)}{money.invoiceCount > 1 ? ` (${money.invoiceCount})` : ''}</dd></div>
                         <div className="flex justify-between"><dt className="text-gray-500">Paid</dt>
                           <dd className="tabular-nums text-emerald-300">{fmt(money.paid)}</dd></div>
+                        {/*
+                          WHAT THEY STILL OWE, which is not the same as what is
+                          unpaid on invoices. `outstanding` only knows invoices,
+                          so on a job collected entirely through its schedule it
+                          is zero whether they have paid everything or nothing.
+                        */}
                         <div className="flex justify-between"><dt className="text-gray-500">Owed</dt>
-                          <dd className={`tabular-nums ${money.outstanding > 0 ? 'text-amber-300' : 'text-gray-400'}`}>{fmt(money.outstanding)}</dd></div>
+                          <dd className={`tabular-nums ${(money.stillToCollect ?? money.outstanding) > 0 ? 'text-amber-300' : 'text-gray-400'}`}>{fmt(money.stillToCollect ?? money.outstanding)}</dd></div>
                         {money.toInvoice !== null && money.toInvoice > 0 && (
                           <div className="flex justify-between border-t border-white/5 pt-1.5"><dt className="text-gray-500">Still to bill</dt>
                             <dd className="tabular-nums text-cyan-300">{fmt(money.toInvoice)}</dd></div>
@@ -2116,6 +2594,25 @@ export default function UnifiedProjectPipeline() {
 
                 {/* The same actions the cards carried, against the same handlers. */}
                 <div className="space-y-2 border-t border-white/5 pt-3">
+                  {/*
+                    DELETE LIVES HERE NOW, at the end of this block.
+
+                    Eric, 2026-11-30: "find it and move it to the right side bar
+                    and and a second prompt to confirm for fail safe". It had
+                    been in the quote editor's toolbar since 17 October, one
+                    tile among five, and he could not find it — asked for it
+                    twice as though it did not exist.
+
+                    This is the panel somebody is looking at when they decide a
+                    quote should go, rather than inside the thing being deleted.
+                    It is placed LAST and separated below, so it is findable
+                    without sitting next to Open quote where a mis-click lands.
+
+                    The failsafe is `useQuoteDelete`, shared with the editor's
+                    button: the server refuses a signed or contracted quote with
+                    a 409 naming what must be accepted, and only those reasons
+                    are echoed back.
+                  */}
                   <button type="button" onClick={() => handleEditQuote(selectedItem)}
                     className="w-full rounded-lg bg-[#ea580c] px-3 py-2 text-sm font-bold text-white transition hover:bg-orange-600">
                     {selectedItem.quote ? 'Open quote' : 'Build quote'}
@@ -2196,6 +2693,39 @@ export default function UnifiedProjectPipeline() {
                     className="w-full rounded-lg border border-white/15 px-3 py-2 text-sm font-semibold text-gray-200 transition hover:bg-white/5">
                     Messages
                   </button>
+
+                  {/*
+                    Last, and below a rule of its own. Everything above opens
+                    something; this one destroys it, and the gap is what keeps a
+                    mis-click on "Messages" from landing here.
+                  */}
+                  {selectedItem.quote?.id && (
+                    <div className="mt-3 border-t border-white/5 pt-3">
+                      <DeleteQuoteButton
+                        quote={selectedItem.quote as any}
+                        customerName={selectedItem.customerName}
+                        onDeleted={() => {
+                          /*
+                             The JOB is still here; only its quote has gone. So
+                             the item stays on the board with its quote removed
+                             rather than the row disappearing — a job whose
+                             quote you deleted is a job that needs a new one,
+                             and dropping it off the board would hide that.
+
+                             Updated in place instead of refetching: the board's
+                             loader is scoped to its effect, and a delete is one
+                             known change rather than a reason to re-read
+                             everything.
+                          */
+                          const deletedFrom = selectedItem.id;
+                          setItems(prev => prev.map(i => (
+                            i.id === deletedFrom ? { ...i, quote: undefined } as PipelineItem : i
+                          )));
+                          setSelectedItem(null);
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -2323,6 +2853,8 @@ export default function UnifiedProjectPipeline() {
       {showFinancialSheet && financialSheetItem && (
         <FinancialDataSheet
           project={financialSheetItem}
+          /* The same figure the card and the board show. */
+          progress={progressFor(financialSheetItem)}
           onClose={() => {
             setShowFinancialSheet(false);
             setFinancialSheetItem(null);

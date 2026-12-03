@@ -226,3 +226,63 @@ test('a photo takeoff keeps its own basis and is not folded into the estimator',
   assert.equal(normalizeQuoteDoc({ pricingBasis: 'invented' } as any).pricingBasis, '',
     'an unknown basis is still absent rather than trusted');
 });
+
+/**
+ * The burden is the part of `directCost` that has no line.
+ *
+ * `directCost` is materials + (labour + burden) + soft costs, and
+ * `laborSubtotal` stays the wage bill on purpose. A saved quote that drops
+ * `laborBurdenAmount` therefore cannot be reconciled from its own contents:
+ * the rows are short of `directCost` and nothing names the gap.
+ *
+ * That gap printed Q-2026-0006 at $10,827.13 under a total of $13,345.11 on
+ * 2026-11-19, because the only way to read it was as work removed.
+ */
+test('the labour burden survives being saved', () => {
+  const doc: any = normalizeQuoteDoc({
+    materialsSubtotal: 2943.2,
+    laborSubtotal: 6917.5,
+    additionalCostsSubtotal: 550,
+    laborBurdenAmount: 2421.13,
+    directCost: 12831.83,
+    totalCost: 13345.11,
+  });
+  assert.equal(doc.laborBurdenAmount, 2421.13);
+  // And the record now reconciles: rows + burden === directCost.
+  const rows = doc.materialsSubtotal + doc.laborSubtotal + doc.additionalCostsSubtotal;
+  assert.equal(Math.round((rows + doc.laborBurdenAmount) * 100) / 100, doc.directCost);
+});
+
+test('no burden saves as zero, not as a missing field', () => {
+  const doc: any = normalizeQuoteDoc({ materialsSubtotal: 100, laborSubtotal: 200 });
+  assert.equal(doc.laborBurdenAmount, 0);
+  // The PERCENT is the override and must stay absent — only the amount is
+  // a computed figure that collapses to zero.
+  assert.equal(doc.laborBurdenPercent, null);
+});
+
+/**
+ * A PAID DRAW KEEPS THE PROOF IT WAS PAID.
+ *
+ * Eric, 2026-11-29: the quote link now takes the deposit and the final
+ * payment. `withDrawPaid` stamps `paidAt` and `paymentId` on the draw when
+ * Stripe confirms the money, and this whitelist did not name either — so
+ * `status: 'paid'` survived an editor save and the timestamp and the payment
+ * id did not. The record would still have said paid, with nothing to say when
+ * or by what, the next time anybody opened the quote.
+ */
+test('a settled draw keeps its paidAt and its paymentId through a save', () => {
+  const doc: any = normalizeQuoteDoc({
+    paymentSchedule: [
+      { id: 'demo-d1', type: 'deposit', label: 'Deposit', amount: 5, status: 'paid', paidAt: '2026-11-29T12:00:00.000Z', paymentId: 'pay_abc' },
+      { id: 'demo-d2', type: 'balance', label: 'Final payment', amount: 5, status: 'pending' },
+    ],
+  });
+  assert.equal(doc.paymentSchedule[0].status, 'paid');
+  assert.equal(doc.paymentSchedule[0].paidAt, '2026-11-29T12:00:00.000Z');
+  assert.equal(doc.paymentSchedule[0].paymentId, 'pay_abc');
+  assert.equal(doc.paymentSchedule[0].id, 'demo-d1', 'and the id the payment names it by');
+  // An unpaid draw gains neither field rather than gaining an empty one.
+  assert.equal(doc.paymentSchedule[1].paidAt, undefined);
+  assert.equal(doc.paymentSchedule[1].paymentId, undefined);
+});

@@ -33,7 +33,7 @@
  *
  * WHY IT LIVES HERE NOW
  *
- * `quotes.tsx` imports `npm:hono@4`, so nothing in it can be loaded by the
+ * `quotes.tsx` imports `npm:hono@4.13.19 so nothing in it can be loaded by the
  * test runner — the function deciding which parts of a quote are allowed to
  * exist could not be asserted at all. Same move as `quoteMargins`,
  * `invoiceDraft`, `quoteCustomerPrice` and `quoteTotal` before it: pure,
@@ -50,9 +50,25 @@ export function normalizeQuoteDoc(input: any) {
     type: input.type === "invoice" ? "invoice" : "estimate",
     number: String(input.number || ""),
     // Embedded client fields (may be empty — an unassigned quote).
-    clientName: String(input.clientName || ""),
-    clientEmail: String(input.clientEmail || ""),
-    clientPhone: String(input.clientPhone || ""),
+    /**
+     * WHO THE QUOTE IS FOR, under whichever spelling it arrived in.
+     *
+     * Eric, 2026-11-21: "yes fix the email".
+     *
+     * Three layers disagree about the name of this field — the pipeline item
+     * says `customerEmail`, the quote record says `clientEmail`, and the
+     * work request says `client_email` — and this whitelist named only one of
+     * them. So a caller sending `customerEmail` had it dropped here, read
+     * back as empty, and the quote addressed nobody.
+     *
+     * Folded into one field rather than stored twice: two spellings of the
+     * same fact is how they come to disagree. `client*` wins because it is
+     * what this list already kept and what every stored quote carries, and
+     * every reader of `customerEmail` already falls back to it.
+     */
+    clientName: String(input.clientName || input.customerName || input.customer_name || ""),
+    clientEmail: String(input.clientEmail || input.customerEmail || input.customer_email || ""),
+    clientPhone: String(input.clientPhone || input.customerPhone || input.customer_phone || ""),
     clientAddress: String(input.clientAddress || ""),
     // Real link to a CRM customer, if one has been assigned.
     customerId: input.customerId ? String(input.customerId) : "",
@@ -226,6 +242,24 @@ export function normalizeQuoteDoc(input: any) {
       materials: input?.customerSections?.materials !== false,
       labor: input?.customerSections?.labor !== false,
       processDetail: input?.customerSections?.processDetail !== false,
+      /*
+       * Whether the payment schedule goes on the customer's copy.
+       *
+       * Absent means shown, like every switch beside it: a schedule exists
+       * only because somebody built one, and the point of building it is
+       * that the customer reads it. Only an explicit `false` takes it off —
+       * which is what the editor writes when the schedule is still being
+       * worked out and the quote needs to go out without fixing the draws.
+       */
+      paymentSchedule: input?.customerSections?.paymentSchedule !== false,
+      /*
+       * Whether the discount is ITEMISED to the customer. Never whether it
+       * is applied — the price is the price, and a quote that charged the
+       * discounted total while showing the list one would not add up.
+       * This is the same distinction a hidden line item makes: charged,
+       * not itemised.
+       */
+      discount: input?.customerSections?.discount !== false,
     },
     aiSummary: String(input.aiSummary || ""),
     aiAssumptions: Array.isArray(input.aiAssumptions) ? input.aiAssumptions : [],
@@ -309,6 +343,18 @@ export function normalizeQuoteDoc(input: any) {
             ? String(draw.status)
             : 'pending',
           invoiceId: draw?.invoiceId ? String(draw.invoiceId).slice(0, 120) : undefined,
+          /**
+           * WHEN IT WAS PAID, AND BY WHICH PAYMENT.
+           *
+           * `withDrawPaid` writes these when a draw is settled from the quote
+           * link. This whitelist did not name them, so `status: 'paid'`
+           * survived an editor save and the two fields that say WHEN and
+           * PROVE IT did not — the thread from the money back to the record,
+           * gone the next time anybody touched the quote. That is the eighth
+           * field this normaliser has quietly eaten; see the header.
+           */
+          paidAt: draw?.paidAt ? String(draw.paidAt).slice(0, 40) : undefined,
+          paymentId: draw?.paymentId ? String(draw.paymentId).slice(0, 120) : undefined,
         }))
       : [],
 
@@ -364,6 +410,22 @@ export function normalizeQuoteDoc(input: any) {
      * hand-built quote that never had any, every time it was saved.
      */
     directCost: Number(input.directCost) || 0,
+    /*
+     * HOW MUCH OF `directCost` IS BURDEN.
+     *
+     * `directCost` is materials + (labour + burden) + soft costs, and
+     * `laborSubtotal` deliberately stays the WAGE bill. Without this
+     * figure the two cannot be reconciled: the rows are short of
+     * `directCost` by an amount the record does not name.
+     *
+     * That is not theoretical. It printed Q-2026-0006 at $10,827.13 under
+     * a total of $13,345.11, because the burden had to be INFERRED and
+     * the inference was that the missing money was work removed from the
+     * quote. `laborBurdenPercent` below is the override and has to treat
+     * absent and zero differently; this is a computed amount, so it reads
+     * `|| 0` like every other money field here.
+     */
+    laborBurdenAmount: Number(input.laborBurdenAmount) || 0,
     overheadPercent: Number(input.overheadPercent) || 0,
     overheadAmount: Number(input.overheadAmount) || 0,
     profitPercent: Number(input.profitPercent) || 0,
@@ -409,6 +471,27 @@ export function normalizeQuoteDoc(input: any) {
      * produced it, and every invoice raised afterwards would quietly go back
      * to the list price.
      */
+    /**
+     * HOURS SPENT FROM A MAINTENANCE PLAN against this quote.
+     *
+     * Named here or the next save drops it, like the seven before it. It is
+     * an INTENTION, not a debit: the plan balance moves when the work is
+     * invoiced through /maintenance-plans/:id/log-hours, because a quote the
+     * customer never accepts must not spend their hours.
+     *
+     * Coerced rather than trusted — a NaN here becomes a deduction of  on
+     * a document somebody sends.
+     */
+    planHours: input?.planHours && Number(input.planHours.hours) > 0
+      ? {
+          planId: String(input.planHours.planId || '').slice(0, 120),
+          planName: String(input.planHours.planName || '').slice(0, 200),
+          hours: Math.round((Number(input.planHours.hours) || 0) * 100) / 100,
+          rate: Math.round((Number(input.planHours.rate) || 0) * 100) / 100,
+          amount: Math.round((Number(input.planHours.amount) || 0) * 100) / 100,
+          basis: input.planHours.basis === 'plan-overage-rate' ? 'plan-overage-rate' : 'quote-rate',
+        }
+      : null,
     agreedTotal: Number(input.agreedTotal) || 0,
     agreedAt: String(input.agreedAt || ""),
     agreedDiscount: input.agreedDiscount ?? null,

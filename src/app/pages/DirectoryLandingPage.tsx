@@ -276,7 +276,24 @@ export default function DirectoryLandingPage({ onNavigate }: DirectoryLandingPag
     } catch {
       // Can't tell? Send them to sign-up; it offers a way to sign in instead.
     }
-    handleNavigate(signedIn ? 'customer-portal-app?tab=trash-estimate' : 'sign-up?next=trash-estimate');
+    /*
+     * A VISITOR PRICES FIRST AND MAKES AN ACCOUNT AFTERWARDS.
+     *
+     * This sent anybody without a session to `sign-up?next=trash-estimate`,
+     * which is the opposite of what the anonymous path was built for. Eric,
+     * in `anonPricer.ts`: "Some Should not have to login to use the junk
+     * remaval picer until they decied to create an account and get 5 percent
+     * off.. anyone can try the pricer."
+     *
+     * The server has allowed anonymous estimates since that was written, and
+     * nothing on the site reached it: this line was the only way in, and it
+     * required an account first. Found by trying to use the site as a new
+     * customer rather than by reading it.
+     *
+     * The panel offers the account, and the discount, at the point somebody
+     * wants to book.
+     */
+    handleNavigate(signedIn ? 'customer-portal-app?tab=trash-estimate' : 'junk-pricer');
   };
 
   // Route to the correct quote form based on cohort type
@@ -706,7 +723,32 @@ export default function DirectoryLandingPage({ onNavigate }: DirectoryLandingPag
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.8, delay: 0.2 }}
             className="text-6xl md:text-8xl font-bold mb-8 bg-gradient-to-r from-orange-400 via-red-400 to-purple-400 bg-clip-text text-transparent text-center w-full"
-            style={{ textAlign: 'center' }}
+            /*
+             * F-2 — the name was clipped at both edges on a laptop.
+             *
+             * `md:text-8xl` is a FIXED 96px from 768px upward. "The Black
+             * Phoenix Company" is twenty-five characters, and at 96px bold
+             * that is roughly 1,320px of text inside a `max-w-7xl` column
+             * which is 1,248px after its padding. So it overflowed, and
+             * because the heading is centred it lost a slice off BOTH ends:
+             * "The" on the left and "Company" on the right.
+             *
+             * One property, no structural change. The font size is now fluid
+             * and capped at 5rem, which fits the column with room to spare at
+             * every width the fixed size used to break, and still scales down
+             * on a phone. The inline style wins over the two Tailwind size
+             * classes, which are left in place as the fallback if this line is
+             * ever removed.
+             *
+             * Nothing else here is touched on purpose. The last change to this
+             * hero restructured it and Eric's words were "why did you change
+             * the layout of the home page it was only the logo please fix it".
+             */
+            style={{
+              textAlign: 'center',
+              fontSize: 'clamp(2.25rem, 6vw, 5rem)',
+              textWrap: 'balance',
+            }}
           >
             {companyName}
           </motion.h1>
@@ -1033,7 +1075,7 @@ export default function DirectoryLandingPage({ onNavigate }: DirectoryLandingPag
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.6, delay: 0.1 }}
             onClick={() => handleNavigate('public-store')}
-            className="group relative overflow-hidden text-left"
+            className="group relative cursor-pointer overflow-hidden text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
             style={{
               borderRadius: '16px',
               background: 'linear-gradient(135deg, #0a0a0a 0%, #1a0800 50%, #0a0a0a 100%)',
@@ -1123,8 +1165,8 @@ export default function DirectoryLandingPage({ onNavigate }: DirectoryLandingPag
               {/* Stat chips */}
               <div className="flex gap-3 mb-6 flex-wrap">
                 {['Fast Shipping', 'Top Brands', 'New Arrivals Daily'].map(t => (
-                  <span key={t} className="text-[11px] font-semibold text-orange-300 px-2.5 py-1 rounded-md"
-                    style={{ background: 'rgba(251,146,60,0.1)', border: '1px solid rgba(251,146,60,0.2)' }}>
+                  <span key={t} className="inline-flex items-center gap-1.5 text-[11px] font-medium text-orange-300/90">
+                    <CheckCircle2 className="w-3 h-3 shrink-0 opacity-70" />
                     {t}
                   </span>
                 ))}
@@ -1149,7 +1191,7 @@ export default function DirectoryLandingPage({ onNavigate }: DirectoryLandingPag
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.6, delay: 0.2 }}
             onClick={() => handleNavigate('request-service')}
-            className="group relative overflow-hidden text-left"
+            className="group relative cursor-pointer overflow-hidden text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
             style={{
               borderRadius: '16px',
               background: 'linear-gradient(135deg, #0a0a0a 0%, #00081a 50%, #0a0a0a 100%)',
@@ -1240,8 +1282,8 @@ export default function DirectoryLandingPage({ onNavigate }: DirectoryLandingPag
               {/* Stat chips */}
               <div className="flex gap-3 mb-6 flex-wrap">
                 {['Free Quote', 'Licensed & Insured', 'Same-Day Response'].map(t => (
-                  <span key={t} className="text-[11px] font-semibold text-blue-300 px-2.5 py-1 rounded-md"
-                    style={{ background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.2)' }}>
+                  <span key={t} className="inline-flex items-center gap-1.5 text-[11px] font-medium text-blue-300/90">
+                    <CheckCircle2 className="w-3 h-3 shrink-0 opacity-70" />
                     {t}
                   </span>
                 ))}
@@ -1266,7 +1308,7 @@ export default function DirectoryLandingPage({ onNavigate }: DirectoryLandingPag
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.6, delay: 0.3 }}
             onClick={() => setShowSignUpModal(true)}
-            className="group relative overflow-hidden text-left"
+            className="group relative cursor-pointer overflow-hidden text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
             style={{
               borderRadius: '16px',
               background: 'linear-gradient(135deg, #0a0a0a 0%, #021206 50%, #0a0a0a 100%)',
@@ -1357,8 +1399,8 @@ export default function DirectoryLandingPage({ onNavigate }: DirectoryLandingPag
               {/* Stat chips */}
               <div className="flex gap-3 mb-6 flex-wrap">
                 {['Free to Join', 'Fast Onboarding', 'Grow With Us'].map(t => (
-                  <span key={t} className="text-[11px] font-semibold text-green-300 px-2.5 py-1 rounded-md"
-                    style={{ background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.2)' }}>
+                  <span key={t} className="inline-flex items-center gap-1.5 text-[11px] font-medium text-green-300/90">
+                    <CheckCircle2 className="w-3 h-3 shrink-0 opacity-70" />
                     {t}
                   </span>
                 ))}
@@ -2070,8 +2112,8 @@ export default function DirectoryLandingPage({ onNavigate }: DirectoryLandingPag
 
                 <div className="flex flex-wrap gap-3 mt-5 justify-center sm:justify-start">
                   {['Free to Join', 'No Credit Card', 'Instant Access'].map(t => (
-                    <span key={t} className="text-[11px] font-semibold text-red-300 px-2.5 py-1 rounded-md"
-                      style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.2)' }}>
+                    <span key={t} className="inline-flex items-center gap-1.5 text-[11px] font-medium text-red-300/90">
+                      <CheckCircle2 className="w-3 h-3 shrink-0 opacity-70" />
                       {t}
                     </span>
                   ))}
@@ -2118,7 +2160,7 @@ export default function DirectoryLandingPage({ onNavigate }: DirectoryLandingPag
         >
           <button
             onClick={() => handleNavigate('security')}
-            className="flex items-center gap-1.5 text-[11px] font-semibold text-red-300 px-2.5 py-1 rounded-md hover:text-red-200 transition-colors"
+            className="flex items-center gap-1.5 text-[11px] font-semibold text-red-300 px-2.5 py-1 rounded-md cursor-pointer hover:text-red-100 hover:border-red-400/60 hover:bg-red-500/20 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/70"
             style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.2)' }}
           >
             <ShieldCheck className="w-3.5 h-3.5" />

@@ -20,7 +20,7 @@ async function serverRequest(path: string, init: RequestInit = {}) {
 }
 
 function normalizeSubscription(record: any): Subscription {
-  return { ...record, id: record.id, stakeholderId: record.stakeholderId || record.stakeholderEmail, stakeholderName: record.stakeholderName || record.ownerName || record.stakeholderEmail || '', stakeholderEmail: record.stakeholderEmail || record.ownerEmail || '', type: record.type || 'customer', plan: record.plan || record.planName || '', status: record.status || 'pending', billingCycle: record.billingCycle || 'monthly', amount: Number(record.amount ?? record.monthlyTotal ?? 0), startDate: record.startDate || record.createdAt || new Date().toISOString(), renewalDate: record.renewalDate || record.renewsOn || '', hoursIncluded: Number(record.hoursIncluded ?? record.hours?.included ?? 0), hoursUsed: Number(record.hoursUsed ?? record.hours?.used ?? 0), hoursRollover: Number(record.hoursRollover ?? record.hours?.rollover ?? 0), hoursGifted: Number(record.hoursGifted ?? record.hours?.gifted ?? 0), autoRenew: record.autoRenew ?? true, paymentMethod: record.paymentMethod || '', createdAt: record.createdAt || new Date().toISOString(), updatedAt: record.updatedAt || new Date().toISOString() };
+  return { ...record, id: record.id, stakeholderId: record.stakeholderId || record.stakeholderEmail, stakeholderName: record.stakeholderName || record.ownerName || record.stakeholderEmail || '', stakeholderEmail: record.stakeholderEmail || record.ownerEmail || '', type: record.type || 'customer', plan: record.plan || record.planName || '', status: record.status || 'pending', billingCycle: record.billingCycle || 'monthly', amount: record.amount === null || record.amount === undefined ? (record.monthlyTotal === undefined ? null : Number(record.monthlyTotal)) : Number(record.amount), startDate: record.startDate || record.createdAt || new Date().toISOString(), renewalDate: record.renewalDate || record.renewsOn || '', hoursIncluded: Number(record.hoursIncluded ?? record.hours?.included ?? 0), hoursUsed: Number(record.hoursUsed ?? record.hours?.used ?? 0), hoursRollover: Number(record.hoursRollover ?? record.hours?.rollover ?? 0), hoursGifted: Number(record.hoursGifted ?? record.hours?.gifted ?? 0), autoRenew: record.autoRenew ?? true, paymentMethod: record.paymentMethod || '', createdAt: record.createdAt || new Date().toISOString(), updatedAt: record.updatedAt || new Date().toISOString() };
 }
 
 // Helper to check if we're in a browser environment
@@ -70,7 +70,16 @@ export interface Subscription {
   plan: string;
   status: 'active' | 'paused' | 'cancelled' | 'expired' | 'pending';
   billingCycle: 'monthly' | 'quarterly' | 'annual';
-  amount: number;
+  /**
+   * NULL MEANS UNKNOWN, NOT FREE.
+   *
+   * D2 of tasks/subscriptions-audit-2026-11-30.md: the subscriptions list is
+   * now built from both stores, and a Stripe-backed grant whose tier cannot be
+   * found has no price we can state. Coercing that to 0 made an unknown
+   * subscription read as a free one and quietly shortened every revenue total
+   * on the screen.
+   */
+  amount: number | null;
   startDate: string;
   renewalDate: string;
   hoursIncluded?: number;
@@ -79,6 +88,15 @@ export interface Subscription {
   hoursGifted?: number;
   autoRenew: boolean;
   paymentMethod: string;
+  /**
+   * Which store this row came from, and what it therefore means.
+   *
+   * 'stripe' is a billed subscription, 'trial' a trial granted by hand,
+   * 'granted' access somebody gave, 'one-off' a single payment that covers one
+   * period and stops. Only 'stripe' is revenue. See subscriptionsView.ts.
+   */
+  source?: 'stripe' | 'trial' | 'granted' | 'one-off';
+  sourceNote?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -265,7 +265,7 @@ export default function AiSeoEngine() {
 
       <div className="max-w-6xl mx-auto px-6">
         {/* Tabs */}
-        <div className="flex gap-1 -mt-4 mb-6 bg-white rounded-xl shadow-sm border border-gray-100 p-1 overflow-x-auto">
+        <div className="flex gap-2 sm:gap-1 -mt-4 mb-6 bg-white rounded-xl shadow-sm border border-gray-100 p-1.5 sm:p-1 overflow-x-auto">
           {TABS.map((t) => {
             const Icon = t.icon;
             return (

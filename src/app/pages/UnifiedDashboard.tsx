@@ -27,8 +27,9 @@ import { toast } from 'sonner';
 import { LineChart, Line, AreaChart, Area, ResponsiveContainer, XAxis, YAxis, Tooltip } from 'recharts';
 
 import AdminAlertsPanel from '../components/AdminAlertsPanel';
+import UnconfirmedPaymentsBanner from '../components/payments/UnconfirmedPaymentsBanner';
+import NeedsYouPanel from '../components/owner/NeedsYouPanel';
 import DealPublisher from '../components/DealPublisher';
-import MaintenancePlanCreator from '../components/MaintenancePlanCreator';
 import TechRosterManager from '../components/TechRosterManager';
 import MultiDropshipperManager from '../components/MultiDropshipperManager';
 import AutomationOverviewPanel from '../components/owner/AutomationOverviewPanel';
@@ -42,6 +43,7 @@ import OfflineModeBanner from '../components/OfflineModeBanner';
 import { useCompany } from '../contexts/CompanyContext';
 import { usePendingApprovals } from '../lib/hooks/usePendingApprovals';
 import { publicAnonKey } from '../utils/supabase/info';
+import { getAdminAlerts } from '../utils/adminAlerts';
 import { authedHeaders } from '../utils/authHeaders';
 import { useUser } from '../lib/user-context';
 import { UserRole } from '../lib/rbac';
@@ -157,7 +159,110 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
    */
   const [companyName, setCompanyName] = useState('The Black Phoenix Company');
   const [showAdminAlerts, setShowAdminAlerts] = useState(false);
-  const [alertCount, setAlertCount] = useState(8);
+  /**
+   * HOW MANY ALERTS THERE ACTUALLY ARE.
+   *
+   * Eric, 2026-11-20, about a real customer who had just signed up and filed
+   * a deck rebuild: "i didnt get notified in my unified dash".
+   *
+   * He was not. This was `useState(8)` and `setAlertCount` was never called
+   * anywhere in the file — so the badge read "8 pending" before Michael
+   * Saverse arrived and "8 pending" afterwards. A number that cannot change
+   * is not a notification; it is a drawing of one, and it had been sat on
+   * the dashboard long enough to be trusted.
+   *
+   * COUNTED FROM THE SERVER AS WELL AS THIS BROWSER. The alert for a work
+   * request is written server-side, and `admin_alerts` in localStorage only
+   * has it if this device has already opened the panel. Eric reads this on
+   * his phone, so a count from localStorage alone would stay silent on the
+   * device he is actually holding. Merged by id, unread only, and the local
+   * count still stands if the request fails.
+   */
+  const [alertCount, setAlertCount] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    // -1 until the first count lands; see the toast below.
+    let lastUnread = -1;
+
+    const recount = async () => {
+      const status = new Map<string, string>();
+      try {
+        for (const a of getAdminAlerts()) {
+          if (a?.id) status.set(String(a.id), String(a.status || 'unread'));
+        }
+      } catch { /* a bad localStorage payload must not blank the badge */ }
+
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        const token = session?.access_token || publicAnonKey;
+        const res = await fetch(
+          `${API_BASE_URL}/make-server-3eae23a6/notifications/admin-alerts`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        if (res.ok) {
+          const data = await res.json();
+          for (const a of (data?.alerts || [])) {
+            // An id this browser already knows keeps ITS status: a thing read
+            // here is read, whatever the server still calls it.
+            if (a?.id && !status.has(String(a.id))) status.set(String(a.id), String(a.status || 'unread'));
+          }
+        }
+      } catch { /* offline, or the host is down — keep the local count */ }
+
+      if (!alive) return;
+      const unread = [...status.values()].filter((x) => x === 'unread').length;
+
+      /*
+       * SAY IT OUT LOUD WHEN THE NUMBER GOES UP.
+       *
+       * A badge going from 2 to 3 is only a notification if somebody happens
+       * to be looking at the badge. Eric: "so we done miss leads." So a rise
+       * also raises a toast that stays up long enough to read.
+       *
+       * `lastUnread` starts at -1 so the first count is silent — there is no
+       * "before" to compare with on load, and toasting every refresh would
+       * cry wolf until it was ignored, which is how the hardcoded 8 came to be
+       * trusted in the first place.
+       */
+      if (lastUnread >= 0 && unread > lastUnread) {
+        const n = unread - lastUnread;
+        toast.success(
+          `${n} new ${n === 1 ? 'lead' : 'leads'} — open Alerts to see ${n === 1 ? 'it' : 'them'}`,
+          { duration: 12000 },
+        );
+      }
+      lastUnread = unread;
+      setAlertCount(unread);
+    };
+
+    void recount();
+    // Long enough not to be chatty, short enough that a request filed while
+    // the dashboard is open is noticed without a reload. Eric asked for five
+    // minutes; a minute is well inside that and this is already the cheap
+    // call, so it stays at a minute.
+    const timer = setInterval(() => { void recount(); }, 60000);
+    const onChanged = () => { void recount(); };
+    /*
+     * Coming back to the tab is exactly when this is most likely to be stale —
+     * the phone has been in a pocket while a request came in. The metrics
+     * effect above does the same for the same reason.
+     */
+    const onFocus = () => { if (!document.hidden) void recount(); };
+    window.addEventListener('admin-alert-added', onChanged);
+    window.addEventListener('admin-alerts-updated', onChanged);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      window.removeEventListener('admin-alert-added', onChanged);
+      window.removeEventListener('admin-alerts-updated', onChanged);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, []);
   const [showMasterSchedule, setShowMasterSchedule] = useState(false);
   const [showStartQuote, setShowStartQuote] = useState(false);
   const [serverDeployed, setServerDeployed] = useState<boolean | null>(null);
@@ -167,6 +272,19 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
   const [totalRevenue, setTotalRevenue] = useState(0);
   const [revenueTrend, setRevenueTrend] = useState(0);
   const [activeJobsCount, setActiveJobsCount] = useState(0);
+  /**
+   * JOBS WITH NOBODY GOING, for the Work Board button.
+   *
+   * Eric, 2026-12-01: *"add a button in the unified dash"* — for the work
+   * board, which he had asked for and found through a tile in a list of
+   * forty. The number is the point of the button: "Work Board" is a place,
+   * "3 need a crew" is a reason to open it this morning.
+   *
+   * `null` until it is known, and it stays null for anybody the board refuses
+   * — the board is staff-only, so a portal login gets a plain label rather
+   * than a zero that would read as "nothing to do".
+   */
+  const [needingCrew, setNeedingCrew] = useState<number | null>(null);
   const [jobsTrend, setJobsTrend] = useState(0);
   const [customersCount, setCustomersCount] = useState(0);
   const [customersTrend, setCustomersTrend] = useState(0);
@@ -269,6 +387,29 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
       }
     };
     fetchMetrics();
+
+    /*
+     * The board's own count, from the board's own endpoint, so the button can
+     * never disagree with the screen it opens. One small request; the board
+     * answers the whole day in one call either way.
+     */
+    void (async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) return;
+        const n = new Date();
+        const today = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+        const res = await fetch(
+          `${API_BASE_URL}/make-server-3eae23a6/schedule/board?date=${today}`,
+          { headers: { Authorization: `Bearer ${session.access_token}` } },
+        );
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success) return;
+        setNeedingCrew(Number(json.counts?.needingCrew ?? 0));
+      } catch {
+        /* The button still works without its number. */
+      }
+    })();
     const interval = setInterval(fetchMetrics, 60000);
     // Coming back to the tab is exactly when these are most likely to be stale
     // — somebody has just been settling an invoice or approving a request in
@@ -464,6 +605,7 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
         { label: 'Projects', path: '/projects-new', icon: Building2, color: 'blue', description: 'Project management and tracking' },
         { label: 'Phoenix Exchange', path: '/bid-room', icon: Target, color: 'amber', description: 'Quick access to bidding center', badge: 'QUICK' },
         { label: 'Job Financials', path: '/job-tracking-hub', tab: 'job-financial', icon: DollarSign, color: 'green', description: 'Job costs and budgets' },
+        { label: 'Work Board', path: '/work-board', icon: Users, color: 'emerald', description: 'Every job and everybody — jobs with nobody on them first', badge: 'NEW' },
         { label: 'Master Schedule', path: '/job-tracking-hub', tab: 'master-schedule', icon: Calendar, color: 'purple', description: 'Company-wide scheduling' },
         { label: 'Service Schedule', path: '/job-tracking-hub', tab: 'service-schedule', icon: Clock, color: 'cyan', description: 'Service appointments' },
         { label: 'Change Orders', path: '/job-tracking-hub', tab: 'change-orders', icon: Edit2, color: 'yellow', description: 'Project change management' },
@@ -604,6 +746,7 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
       modules: [
         { label: 'CRM Hub', path: '/unified-crm', icon: Users, color: 'blue', description: 'Search all contacts, manage groups, email & message', badge: 'NEW' },
         { label: 'Cohort Management', path: 'cohort-management', icon: Layers, color: 'purple', description: 'Advanced cohort & subscription management', badge: 'DIRECT' },
+        { label: 'Pricing & Packages', path: 'pricing-and-packages', icon: DollarSign, color: 'orange', description: 'Every price, and the packages they are built from' },
         { label: 'User Management', path: 'user-management', icon: Users, color: 'cyan', description: 'User accounts' },
         { label: 'Role Management', path: 'role-management', icon: Shield, color: 'red', description: 'Access control' },
         { label: 'Module Manager', path: '/module-manager', icon: Layers, color: 'purple', description: 'System modules' },
@@ -752,6 +895,34 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
   if (!classicLayout) {
     return (
       <>
+        {/*
+          THE SECTION THAT NEEDS YOU, ON THE SCREEN THIS PAGE ACTUALLY SHOWS.
+
+          Eric, 2026-12-01: "i still dont see anything on the unified dash
+          that updates every 30 seconds to alert someone that things need
+          attention it just gets lost in the app" — then, with a link to
+          /unified-dashboard: "this is the unified dash where i was
+          notification every 30 seconds updated".
+
+          He could not see it because it was not there. Both panels were
+          mounted in the CLASSIC layout further down this file, which sits
+          AFTER the `if (!classicLayout)` return above — so unless you append
+          ?classic=1 they never rendered at all. Two days of work on a panel
+          that was never on screen.
+
+          This file already carries the same lesson about the quote button:
+          "reachable ONLY from the classic layout... Eric found that the way
+          anybody would: 'i dont have that button?'". Same early return, same
+          invisible feature, five hundred lines apart. Anything added to the
+          classic layout below has to be added here too, or it does not exist.
+
+          Padded, because CommandCenterHome brings its own gutters and a
+          full-bleed panel above it would sit flush to the window edge.
+        */}
+        <div className="px-4 pt-4 sm:px-6 sm:pt-6">
+          <NeedsYouPanel onNavigate={(route) => handleNavigation(route)} />
+          <UnconfirmedPaymentsBanner />
+        </div>
         <CommandCenterHome
           tabCategories={tabCategories}
           companyName={companyName}
@@ -1094,6 +1265,60 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
               )}
             </button>
           )}
+
+          {/*
+            Work Board — every job and everybody, jobs with nobody on them
+            first. Above Master Schedule deliberately: that screen answers
+            "what is on Thursday", this one answers "who is going", and the
+            second question is the one that has work waiting behind it.
+          */}
+          <button
+            onClick={() => onNavigate?.('work-board')}
+            className={`relative w-full p-4 rounded-xl border transition-all duration-300 ${
+              needingCrew && needingCrew > 0
+                ? 'bg-amber-600/15 border-amber-500/50 hover:bg-amber-600/25'
+                : 'bg-[#1A1A1A] border-[#2A2A2A] hover:border-emerald-500/50 hover:bg-emerald-600/10'
+            }`}
+          >
+            {sidebarCollapsed ? (
+              <div className="flex flex-col items-center">
+                <Users className={`w-6 h-6 ${needingCrew && needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+                {needingCrew !== null && (
+                  <span className={`text-sm mt-1 ${needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                    {needingCrew}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${
+                    needingCrew && needingCrew > 0 ? 'bg-amber-500/10' : 'bg-emerald-500/10'
+                  }`}>
+                    <Users className={`w-5 h-5 ${needingCrew && needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+                  </div>
+                  <div className="text-left">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-bold text-white">Work Board</p>
+                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-emerald-600 text-white">NEW</span>
+                    </div>
+                    {/*
+                      The number, or the purpose. Never a zero that was never
+                      read — see `needingCrew`.
+                    */}
+                    <p className="text-sm text-gray-400">
+                      {needingCrew === null
+                        ? 'Every job and everybody'
+                        : needingCrew > 0
+                          ? `${needingCrew} job${needingCrew === 1 ? '' : 's'} with nobody going`
+                          : 'Every active job has a crew'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className={`w-5 h-5 ${needingCrew && needingCrew > 0 ? 'text-amber-400' : 'text-emerald-400'}`} />
+              </div>
+            )}
+          </button>
 
           {/* Master Schedule Button */}
           <button
@@ -1571,6 +1796,37 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
 
         {/* Module Grid */}
         <div className="flex-1 overflow-y-auto p-6">
+          {/*
+            MONEY THAT MAY HAVE BEEN TAKEN AND NEVER RECORDED.
+
+            Eric, 2026-11-30: "yes put the button somewhere global". The sweep
+            was offered inside one quote's payment panel, which only helps
+            somebody who already suspects that job — and the two payments that
+            actually went missing, $199 in September and $79 in November, were
+            subscriptions carrying no quote at all. No quote screen would ever
+            have mentioned them, and they sat for ten weeks and two weeks.
+
+            Above every tab rather than inside one, and silent whenever there is
+            nothing unresolved, which is the common case.
+          */}
+          {/*
+            THE DEDICATED SECTION, first thing on the page and above every tab.
+
+            Eric, 2026-12-01: "i still dont see anything on the unified dash
+            that updates every 30 seconds to alert someone that things need
+            attention it just gets lost in the app. wwe should be a decicated
+            section."
+
+            It is always drawn now, including when there is nothing to say —
+            that is the change. A section that appears only when something is
+            wrong cannot be found by somebody looking for it, and an owner who
+            has never seen it has no reason to think it works. It polls every
+            thirty seconds while the tab is in front of somebody and prints the
+            time it last looked, so being live is visible rather than claimed.
+          */}
+          {!searchQuery && <NeedsYouPanel onNavigate={(route) => { window.location.href = `/${route}`; }} />}
+          {!searchQuery && <UnconfirmedPaymentsBanner />}
+
           {/* Quote to Contract - Featured Button (Operations Tab Only) */}
           {activeTab === 'operations' && !searchQuery && (
             <div className="mb-6">
@@ -1666,9 +1922,24 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
             <DealPublisher />
           )}
 
-          {/* Maintenance Plan Creator — full-width panel */}
+          {/* Plan Creator — a pointer now; building and pricing a package live
+              together in Pricing & Packages. See Phase 4 of
+              tasks/pricing-in-one-place.md. */}
           {activeTab === 'plan-creator' && !searchQuery && (
-            <MaintenancePlanCreator />
+            <div className="px-6 py-16 text-center">
+              <Clock className="w-10 h-10 text-zinc-600 mx-auto mb-4" />
+              <h2 className="text-lg font-semibold text-white mb-2">Plan building moved</h2>
+              <p className="text-zinc-400 text-sm max-w-xl mx-auto">
+                Maintenance packages are created, assigned and tracked in Pricing &amp; Packages,
+                beside the prices they are sold at.
+              </p>
+              <button
+                onClick={() => handleNavigation('pricing-and-packages')}
+                className="mt-4 px-4 py-2 rounded-lg bg-[#ea580c] hover:bg-[#f97316] text-white text-sm font-medium"
+              >
+                Open Pricing &amp; Packages
+              </button>
+            </div>
           )}
 
           {/* Tech Roster Manager — full-width panel */}

@@ -9,7 +9,7 @@
  * - Convert approved quotes to contracts
  */
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   X,
   FileText,
@@ -45,7 +45,7 @@ import {
   MessageSquare,
   ThumbsUp,
   ThumbsDown,
-  Loader2,
+  Loader2, Receipt, Undo2,
   ArrowRight,
   Download,
   Printer,
@@ -65,13 +65,18 @@ import {
 import { toast } from 'sonner';
 import { publicAnonKey } from '../utils/supabase/info';
 import { supabase } from '../lib/supabase';
-import { buildPaymentSchedule, scheduleTotal, groupPhasesInto, DEPOSIT_MINIMUM, type Draw } from '../lib/paymentSchedule';
+import { buildPaymentSchedule, scheduleTotal, groupPhasesInto, DEPOSIT_MINIMUM, amountForPercent, percentOfTotal, balanceDraws, withBalancedFinal, type Draw } from '../lib/paymentSchedule';
 import { drawReadiness, isPhaseComplete, withPhaseCompletion, dueCount } from '../lib/phaseCompletion';
 import { renamePhase, wouldMerge } from '../lib/phaseRename';
 import { schedulePhasesOf, contractTotalOf } from '../lib/quoteToSchedule';
+/* The one place the labour discount is worked out — shared with the approval
+   page and the PDF, so no screen can disagree about a price. */
+import { labourDiscountAmount } from '../../../supabase/functions/server/discounts.ts';
 import { drawToInvoice } from '../lib/drawToInvoice';
 import DocumentPreviewModal from './documents/DocumentPreviewModal';
 import QuoteDocument from './documents/QuoteDocument';
+import QuoteDiscountPanel from './quotes/QuoteDiscountPanel';
+import { planHoursDeduction } from '../lib/planHoursOnQuote';
 import { quoteToPDFData } from './documents/quoteMath';
 import { buildQuotePdf } from '../lib/services/quotePdfLayout';
 import { quoteToPdfDocument } from '../lib/quoteToPdfDocument';
@@ -83,7 +88,13 @@ import {
   Material,
 } from '../lib/services/materialsHubService';
 import { QuoteProcessEnhancements } from './QuoteProcessEnhancements';
+import {
+  ACTION_CARD, ACTION_CARD_LG, ACTION_QUIET, ACTION_QUIET_LG, ACTION_GO,
+  ACTION_GO_LG, ACTION_PRIMARY, ACTION_DANGER, ACTION_ICON_DANGER,
+} from '../lib/actionButtons';
 import { UnpricedSendDialog } from './quotes/UnpricedSendDialog';
+import DeckSurveyPanel from './quotes/DeckSurveyPanel';
+import { saveDesignProject, ownerKeyForCurrentUser } from '../lib/designProjectService';
 import { QuoteAttachmentsPanel } from './quotes/QuoteAttachmentsPanel';
 import WorkRequestFullView from './WorkRequestFullView';
 import { CompanyDatabaseService } from '../lib/services/companyDatabaseService';
@@ -101,6 +112,7 @@ import { pricingRatesToPersist } from '../lib/quotePricingToPersist';
 import {
   customerPricingOf, preTaxTotalOf, allocate,
 } from '../../../supabase/functions/server/quoteCustomerPrice.ts';
+import { customerLabourOf } from '../../../supabase/functions/server/customerQuoteView.ts';
 
 interface MaterialItem {
   id: string;
@@ -529,6 +541,71 @@ function IncludeToggle({ on, onToggle, noun }: { on: boolean; onToggle: () => vo
   );
 }
 
+/**
+ * ONE ROW, ONE SHAPE.
+ *
+ * Eric, 2026-11-30: "can you fix the buttons in the top of the quote editor
+ * as well the are all mis matched".
+ *
+ * They were. Seven controls across that toolbar, each written at a
+ * different moment and each picking its own look: orange filled, orange
+ * outline, purple outline, blue outline, grey outline, red outline — five
+ * accent colours for one row of actions. And only one of them carried
+ * `min-h-11`, so it stood a few pixels taller than its neighbours, which is
+ * the part the eye actually catches.
+ *
+ * THE COLOUR WAS CARRYING NO MEANING. Purple for the estimator and blue for
+ * the customer view did not say anything about either — they were just the
+ * colour that was to hand. Five accents in a row means none of them reads
+ * as emphasis, so the one button that genuinely matters could not stand out
+ * by being coloured, because everything already was.
+ *
+ * So: one quiet shape for everything that merely looks or navigates, ONE
+ * filled button for the action that sends money requests, and red kept for
+ * the only destructive control. `min-h-11` on all of them — the row is used
+ * on a phone, where a 44px target is the difference between pressing a
+ * button and pressing near it.
+ */
+/**
+ * THE COMMAND CENTRE'S CARD LANGUAGE, AT HALF SCALE.
+ *
+ * Eric, 2026-11-30: "can we make them look like the buttons on the unified
+ * dash revenue owed to you overdue active job but make them half the size".
+ *
+ * Those are `StatCard` in `CommandCenterHome` — a bordered, gradient-tinted
+ * tile with a small uppercase label and its icon, `p-4` and a 2xl figure,
+ * which lands around 88px tall. Half of that is 44px, which is also the
+ * minimum tap target this row needs on a phone, so the two constraints
+ * agree: `min-h-11`, `px-3 py-2`, an 11px uppercase label, and the same
+ * `rounded-xl border bg-gradient-to-br` with `hover:brightness-125`.
+ *
+ * THE TINTS STILL MEAN SOMETHING, which is the half worth keeping from the
+ * dashboard. There, green is money collected and red is overdue — the
+ * colour is the reading, not the decoration. Here almost everything is a
+ * neutral tile, because looking at a PDF and opening the estimator are not
+ * events; green marks the one control that asks a customer for money, and
+ * red the one that destroys something. That is the opposite of the five
+ * accents this row had before, where nothing stood out because everything
+ * did.
+ */
+const TOOLBAR_CARD = 'inline-flex min-h-11 items-center gap-2 rounded-xl border bg-gradient-to-br px-3 py-2 text-[11px] font-bold uppercase tracking-wide transition hover:brightness-125 disabled:opacity-50';
+/** Looks, navigates, opens a panel — most of the row. */
+const TOOLBAR_QUIET = `${TOOLBAR_CARD} border-[#2A2A2A] from-[#1A1A1A] to-[#141414] text-gray-300`;
+/** A quiet tile whose thing is currently open. */
+const TOOLBAR_QUIET_ON = `${TOOLBAR_CARD} border-orange-500/30 from-orange-600/15 to-orange-700/5 text-orange-300`;
+/** Money leaving the customer towards us: the one emphasis in the row. */
+const TOOLBAR_PRIMARY = `${TOOLBAR_CARD} border-green-500/30 from-green-600/15 to-green-700/5 text-green-300`;
+
+/*
+ * The buttons inside this screen come from one module now.
+ *
+ * Eric, 2026-11-30: *"WHY DIDNT the buttons in the editor change in the editor
+ * like i asked to look like the button in the unified dash"*. They did, at the
+ * top, and nowhere else — because the look lived in whichever file somebody
+ * had open. `quotes/quoteActionButtons.ts` says where the figures come from and
+ * what each tint means; `QuoteProcessEnhancements`, which renders inside this
+ * editor, imports the same ones.
+ */
 export function QuoteToContractEditor({
   workRequest,
   onClose,
@@ -637,7 +714,17 @@ export function QuoteToContractEditor({
    * to. Holds the server's own reason, so the dialog does not invent a second
    * wording of it. Null means nothing is being asked.
    */
-  const [unpricedSend, setUnpricedSend] = useState<{ reason: string; basis: string } | null>(null);
+  /**
+   * `origin` decides what "Send anyway" then does, and what it SAYS.
+   *
+   * The same refusal can now come from two places: sending the quote for
+   * approval, where nothing has gone out yet, and emailing the PDF, where it
+   * already has. Confirming the second one is a decision about the RECORD,
+   * and telling somebody their estimate is about to be sent when it landed
+   * in the customer's inbox a second ago is how you lose track of what the
+   * customer actually has.
+   */
+  const [unpricedSend, setUnpricedSend] = useState<{ reason: string; basis: string; origin: 'send' | 'email' } | null>(null);
 
   const [activeTab, setActiveTab] = useState<'quote' | 'bidding' | 'approval'>('quote');
   const [quoteEditTab, setQuoteEditTab] = useState<'phases' | 'materials' | 'labor' | 'process'>('phases');
@@ -855,6 +942,50 @@ export function QuoteToContractEditor({
     };
   }, [currentQuote, phaseOptions]);
 
+  /*
+   * ACCEPT IT AS AN ACTIVE JOB, WITHOUT INVENTING A PAYMENT.
+   *
+   * Eric, 2026-12-01: *"i want to add a button in the quote editor to accept
+   * as an active job so i can push something into the system and schedule it
+   * out"*.
+   *
+   * A settled Stripe deposit already moves a job to active. A cheque, a bank
+   * transfer, or a customer saying yes on the phone does not, and until now
+   * the only way to get such a job onto the active count — and in front of
+   * the crew scheduler — was to record a payment that had not happened.
+   *
+   * The server decides, not this screen: `/work-requests/:id/activate` is
+   * forward-only and administrator-only, and answers `moved: false` with the
+   * current status when the job is already active rather than failing. Both
+   * answers are worth showing, and they are different sentences.
+   */
+  const [activating, setActivating] = useState(false);
+  const [wrStatus, setWrStatus] = useState<string>(String((workRequest as any)?.status || ''));
+  const jobIsActive = ['approved', 'assigned', 'in-progress', 'completed', 'closed']
+    .includes(String(wrStatus || "").trim().toLowerCase());
+
+  const handleAcceptAsActiveJob = async () => {
+    const wrId = String(workRequest?.id || '').trim();
+    if (!wrId) { toast.error('This quote is not attached to a work request yet.'); return; }
+    setActivating(true);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/work-requests/${encodeURIComponent(wrId)}/activate`,
+        { method: 'POST', headers: await quoteAuthHeaders(true), body: JSON.stringify({}) },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'That job could not be activated.');
+      setWrStatus(String(data.status || 'approved'));
+      if (data.moved) {
+        toast.success('Accepted. It is an active job now — book the crew from the pipeline.');
+      } else {
+        toast.info(`Already active — this job is at "${data.status}".`);
+      }
+      syncQuote({ ...workRequest, status: data.status || 'approved' } as any);
+    } catch (err: any) { toast.error(err?.message || 'That job could not be activated.'); }
+    finally { setActivating(false); }
+  };
+
   const handleConvertToContract = async () => {
     const quoteId = currentQuote?.id || workRequest.quote?.id;
     if (!quoteId) { toast.error('Save the quote before generating a contract.'); return; }
@@ -1023,6 +1154,53 @@ export function QuoteToContractEditor({
     return n;
   }, [currentQuote]);
 
+  /**
+   * The discount that applies to this quote, as the server resolved it.
+   *
+   * Held here rather than inside the panel because the PDF needs it too, and
+   * two components each asking the server the same question is two answers
+   * waiting to differ. The panel reports what it read; this passes it to the
+   * document.
+   */
+  const [quoteDiscount, setQuoteDiscount] = useState<{ percent: number; why?: string } | null>(null);
+
+  /**
+   * The labour hours on this quote, which decide what an hour off a plan is
+   * worth. Summed from the lines rather than stored, because the lines are
+   * what gets edited and a stored figure would go stale the first time one
+   * changed.
+   */
+  const labourHoursOnQuote = useMemo(() => {
+    const rows: any[] = Array.isArray((currentQuote as any)?.labor) ? (currentQuote as any).labor : [];
+    return rows
+      .filter((r) => r?.included !== false)
+      .reduce((sum, r) => sum + (Number(r?.hours) || 0), 0);
+  }, [currentQuote]);
+
+  /**
+   * Put hours from a maintenance plan on the quote, or take them back off.
+   *
+   * Stored on the quote as an intention. THE PLAN BALANCE IS NOT TOUCHED —
+   * that happens when the work is invoiced, through the log-hours route, so a
+   * quote that is never accepted does not spend somebody's hours and a quote
+   * revised twice does not spend them twice.
+   */
+  const applyPlanHoursToQuote = async (applied: any | null) => {
+    const base: any = currentQuote || editedQuote;
+    if (!base) { toast.error('The quote is still loading.'); return; }
+    const updated = { ...base, planHours: applied } as any;
+    setEditedQuote(updated);
+    if (editMode) return;
+    const quoteId = workRequest.quote?.id;
+    if (!quoteId) { toast.success('Hours changed. Save the quote to keep it.'); return; }
+    const ok = await persistQuotePatch({ planHours: applied });
+    if (!ok) { setEditedQuote(base); toast.error('Could not save those hours.'); return; }
+    syncQuote({ ...workRequest, quote: updated } as any);
+    toast.success(applied
+      ? `${applied.hours} hour${applied.hours === 1 ? '' : 's'} from ${applied.planName} applied — the balance moves when this is invoiced.`
+      : 'Plan hours taken off this quote.');
+  };
+
   const buildPdf = (forCustomer: boolean) =>
     buildQuotePdf(quoteToPdfDocument(
       { ...(currentQuote as any), clientName: workRequest.customerName },
@@ -1042,6 +1220,13 @@ export function QuoteToContractEditor({
          * used changes.
          */
         company: companyInfo as any,
+        /*
+         * The discount goes on the document, which it did not until
+         * 2026-11-21 — it was on the approval page and nowhere else, so a
+         * customer could read one price in the browser and another on the
+         * PDF attached to the same email.
+         */
+        discount: quoteDiscount,
       },
     ));
 
@@ -1158,6 +1343,84 @@ export function QuoteToContractEditor({
     if (emailingQuote) setEmailTo(workRequest.customerEmail || '');
   }, [emailingQuote, workRequest.customerEmail]);
 
+  /**
+   * RECORD THAT THE QUOTE HAS GONE TO THE CUSTOMER.
+   *
+   * Eric, 2026-11-21: "i emailed jason quote but it still sayd not send in
+   * the quote editor why?"
+   *
+   * Because emailing it and recording it were two different actions and only
+   * one of them was happening. `handleEmailQuote` builds the PDF in the page
+   * and posts it to `/email-center/send`, which sends an email and knows
+   * nothing about quotes. `POST /quotes/:id/send-to-customer` is the route
+   * that owns "this has gone out" — it sets `status: sent`, `sentAt` and
+   * `sentBy`, and sends no email at all. Nothing connected them.
+   *
+   * Checked against the record: the email reached
+   * Jason@luksbarandgrill.com at 01:34:15 with status `sent` and no error,
+   * while both copies of the quote still said `draft` with a null `sentAt`.
+   * The editor was telling the truth about what it knew.
+   *
+   * WHY IT RUNS AFTER THE EMAIL, NOT BEFORE. Marking first and emailing
+   * second means a failed email leaves a quote recorded as sent that the
+   * customer never got — Eric would be waiting on a reply to something that
+   * never arrived. This way round, the worst case is the bug being fixed
+   * here: the customer has it and the record lags, which is visible and
+   * recoverable. So the email is the thing that must succeed first.
+   */
+  const markQuoteSent = async (acknowledgedUnpriced = false): Promise<boolean> => {
+    const quoteId = (currentQuote as any)?.id || workRequest.quote?.id;
+    if (!quoteId) return false;
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/quotes/${encodeURIComponent(quoteId)}/send-to-customer`,
+        {
+          method: 'POST',
+          headers: await quoteAuthHeaders(true),
+          body: JSON.stringify({
+            customerEmail: workRequest.customerEmail,
+            customerName: workRequest.customerName,
+            message: 'Estimate emailed from the quote editor.',
+            ...(acknowledgedUnpriced ? { acknowledgedUnpriced: true } : {}),
+          }),
+        },
+      );
+
+      /*
+       * The unpriced gate still applies, and it is deliberately not waved
+       * through just because the email has gone. Eric asked to be able to
+       * send or not send an unpriced quote knowingly; passing the
+       * acknowledgement automatically would quietly remove the one place he
+       * takes that decision. The dialog says the estimate HAS been emailed,
+       * so the choice is about the record, not about the customer.
+       */
+      if (res.status === 409) {
+        const refusal = await res.json().catch(() => ({} as any));
+        if (refusal?.code === 'UNPRICED_QUOTE_NEEDS_ACKNOWLEDGEMENT') {
+          setUnpricedSend({
+            reason: String(refusal.error || 'This quote was not priced from your own figures.'),
+            basis: String(refusal.pricingBasis || ''),
+            origin: 'email',
+          });
+          return false;
+        }
+      }
+
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => ({}));
+      if (data?.quote) {
+        // Keep the screen in step with the record, so it stops saying "not
+        // sent" without needing a reload.
+        const merged = { ...(editedQuote || currentQuote), ...data.quote } as any;
+        setEditedQuote(merged);
+        syncQuote({ ...workRequest, quote: merged } as any);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const handleEmailQuote = async () => {
     const to = emailTo.trim();
     if (!/^\S+@\S+\.\S+$/.test(to)) { toast.error('Enter a valid email address.'); return; }
@@ -1241,9 +1504,22 @@ export function QuoteToContractEditor({
         }
       }
 
+      /*
+       * The email has gone. Now the record says so — see `markQuoteSent`.
+       * Its failure is reported rather than swallowed: a quote the customer
+       * has, still showing as a draft, is exactly the state being fixed here,
+       * and it must not go unsaid a second time.
+       */
+      const recorded = await markQuoteSent();
+
       toast.success(
         invited ? `Estimate and account invitation sent to ${to}.` : `Estimate emailed to ${to}.`,
       );
+      if (!recorded) {
+        toast.warning('Emailed, but the quote is still marked as a draft.', {
+          description: 'The customer has it. Use Send to Customer to record it as sent.',
+        });
+      }
       setEmailingQuote(false);
     } catch (err: any) {
       toast.error(`Could not send the email: ${err?.message || err}`);
@@ -1266,9 +1542,169 @@ export function QuoteToContractEditor({
    * state and rides along with everything else on Save, which avoids writing
    * half-finished edits to the server.
    */
+  /**
+   * Does this job involve a deck?
+   *
+   * Shown on the strength of the words the job arrived with, because that is
+   * all there is: Michael Saverse's request said "Replace deck" in its
+   * description while its service type read "Full Home Renovation" — the
+   * intake form's default, not his answer. Keying off `serviceType` alone
+   * would have hidden this from the one request it was built for.
+   *
+   * Deliberately broad. A false positive is a panel Eric ignores; a false
+   * negative is a feature he cannot find.
+   */
+  const looksLikeDeck = useMemo(() => {
+    const q: any = currentQuote || {};
+    const haystack = [
+      workRequest.title, workRequest.description, (workRequest as any).serviceType,
+      (workRequest as any).project_type, q.title,
+      ...(Array.isArray(q.processSteps) ? q.processSteps.map((x: any) => x?.title) : []),
+    ].filter(Boolean).join(' ').toLowerCase();
+    return /\bdeck|porch|railing|baluster|joist/.test(haystack);
+  }, [currentQuote, workRequest]);
+
+  /**
+   * GENERATE THE FIRST QUOTE, FROM THE SCREEN THAT SAYS THERE ISN'T ONE.
+   *
+   * Eric, 2026-11-21: "i cant do anything with mikes quote".
+   *
+   * He could not. Michael Saverse's job was on the pipeline with no quote on
+   * it, and opening the editor produced a panel reading "This work request
+   * doesn't have a quote yet. Generate one first." whose only button was
+   * Close. It named the thing to do and offered no way to do it.
+   *
+   * Checked against the record rather than guessed: his pipeline item exists
+   * at stage `quote-draft` with `workRequest` attached and no `quote`, there
+   * is no `quote_draft:` cache for him, and the ai_call_log holds no
+   * quote-generator row for his request at all — so no draft was ever
+   * attempted, not one that failed quietly.
+   *
+   * This is the same route the Generate button in project details uses. It
+   * belongs here too because this is where Eric works: "i am going to do
+   * most of my work out of the quote editor so lets make sure everyhthing is
+   * getting triggered from there".
+   */
+  const [generatingFirst, setGeneratingFirst] = useState(false);
+
+  const generateFirstQuote = async () => {
+    const wrId = String(workRequest.id || '').trim();
+    if (!wrId) { toast.error('This job has no id to quote against.'); return; }
+    setGeneratingFirst(true);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/quote-draft/${encodeURIComponent(wrId)}/pipeline`,
+        {
+          method: 'POST',
+          headers: await quoteAuthHeaders(true),
+          body: JSON.stringify({}),
+          // A full takeoff does not finish in fifteen seconds; that exact
+          // timeout is why the old path paid for answers and discarded them.
+          signal: AbortSignal.timeout(180000),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        toast.error(data?.error || `Could not generate the quote (HTTP ${res.status}).`);
+        return;
+      }
+      const fresh = data?.item?.quote || data?.quote;
+      if (!fresh) {
+        toast.error('The draft came back without any lines. Nothing was saved over.');
+        return;
+      }
+      /* Handed up so the parent re-renders this editor WITH the quote,
+         rather than leaving him on the empty state he just acted on. */
+      syncQuote({ ...workRequest, quote: fresh } as any);
+      const total = Number(fresh?.totalCost);
+      toast.success(Number.isFinite(total) && total > 0
+        ? `Quote drafted — $${total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+        : 'Quote drafted. It has no priced lines yet — price them here.');
+    } catch (e: any) {
+      toast.error(e?.name === 'TimeoutError'
+        ? 'The takeoff is taking more than three minutes. It may still finish — reopen this shortly.'
+        : 'Could not reach the server to generate this quote.');
+    } finally {
+      setGeneratingFirst(false);
+    }
+  };
+
+  /**
+   * Put a surveyed deck into the design centre and open it there.
+   *
+   * Eric: "so it can build be a framed deck in my design center ... that i
+   * can review and then render".
+   *
+   * `DeckDesigner` takes no props — it is a page holding its own session,
+   * and the only way in is `?projectId=`, which it already reads. So the
+   * handoff is a real saved project rather than something passed in memory,
+   * which is also what makes it survive the navigation and be there
+   * tomorrow.
+   *
+   * SAVED THROUGH THE DESIGNER'S OWN SERVICE, deliberately. `open()` fetches
+   * with `?owner=${ownerKeyForCurrentUser()}`, so a project written under any
+   * other owner key is saved successfully and then cannot be found — which
+   * looks like the designer losing the deck rather than the save using the
+   * wrong key.
+   */
+  const [sendingToDesigner, setSendingToDesigner] = useState(false);
+
+  const openDeckInDesigner = async (deck: Record<string, unknown>, which: 'as-built' | 'proposed') => {
+    if (sendingToDesigner) return;
+    setSendingToDesigner(true);
+    try {
+      const customer = String(workRequest.customerName || '').trim();
+      const name = [customer || 'Deck', which === 'proposed' ? 'proposed deck' : 'existing deck']
+        .filter(Boolean).join(' — ');
+
+      const { project } = await saveDesignProject({
+        name,
+        ownerKey: await ownerKeyForCurrentUser(),
+        /*
+         * `meta.model` is what `open()` requires and refuses without, and
+         * `kind: deck` is what the designer filters its own list on. The
+         * site travels with it because a deck cannot be permitted without
+         * the address, and the loads depend on where it is.
+         */
+        meta: {
+          kind: 'deck',
+          model: deck,
+          site: {
+            projectName: name,
+            address: String((workRequest as any).location || (workRequest as any).site_address || ''),
+          },
+          customerName: customer,
+          /*
+           * The email travels, because without it the design centre's "Create
+           * the quote" refuses: `quoteRefusalReason` stops a quote that could
+           * never reach the customer's portal, since `ownsQuote` matches on the
+           * email. A deck handed over without one arrives looking complete and
+           * cannot be quoted.
+           */
+          customerEmail: String(workRequest.customerEmail || '').trim(),
+          jobAddress: String((workRequest as any).location || (workRequest as any).site_address || ''),
+          jobTitle: String(workRequest.title || ''),
+          jobId: String((workRequest as any).jobId || ''),
+          /* Which deck this is, so a surveyed pair cannot be mistaken for
+             one another once they are two projects in a list. */
+          surveyedAs: which,
+          workRequestId: String(workRequest.id || ''),
+        },
+        note: which === 'proposed' ? 'Proposed from the survey' : 'As built, from the survey',
+      });
+
+      toast.success(`Saved as “${name}”. Opening the design centre…`);
+      window.location.href = `/deck-designer?projectId=${encodeURIComponent(project.id)}`;
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not put that deck into the design centre.');
+    } finally {
+      setSendingToDesigner(false);
+    }
+  };
+
   const [savingSections, setSavingSections] = useState(false);
 
-  const toggleCustomerSection = async (key: 'materials' | 'labor' | 'processDetail') => {
+  const toggleCustomerSection = async (key: 'materials' | 'labor' | 'processDetail' | 'paymentSchedule' | 'discount') => {
     /**
      * Built on `currentQuote` — WHAT IS ON THE SCREEN — not on `editedQuote`.
      *
@@ -1285,7 +1721,7 @@ export function QuoteToContractEditor({
     if (!base) { toast.error('The quote is still loading — try that again in a moment.'); return; }
 
     const current = base.customerSections
-      || { materials: true, labor: true, processDetail: true };
+      || { materials: true, labor: true, processDetail: true, paymentSchedule: true };
 
     /**
      * Materials and labour cycle THREE states; process detail stays on/off.
@@ -1300,8 +1736,10 @@ export function QuoteToContractEditor({
      */
     const cycle: Record<string, string> = { full: 'no-rates', 'no-rates': 'off', off: 'full' };
     const readMode = (v: any) => (v === false || v === 'off' ? 'off' : v === 'no-rates' ? 'no-rates' : 'full');
-    const next = key === 'processDetail'
-      ? { ...current, processDetail: current.processDetail === false }
+    /* Process detail and the payment schedule are on or off — there is no
+       half a paragraph and no half a draw. Only the two line sections cycle. */
+    const next = key === 'processDetail' || key === 'paymentSchedule' || key === 'discount'
+      ? { ...current, [key]: current[key] === false }
       : { ...current, [key]: cycle[readMode(current[key])] };
     const updated = { ...base, customerSections: next } as any;
     setEditedQuote(updated);
@@ -1318,7 +1756,10 @@ export function QuoteToContractEditor({
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       syncQuote({ ...workRequest, quote: updated } as any);
-      const label = key === 'processDetail' ? 'Process detail' : key === 'labor' ? 'Labour' : 'Materials';
+      const label = key === 'discount' ? 'The discount'
+        : key === 'processDetail' ? 'Process detail'
+        : key === 'paymentSchedule' ? 'Payment schedule'
+          : key === 'labor' ? 'Labour' : 'Materials';
       const landed = (next as any)[key];
       toast.success(
         landed === false || landed === 'off' ? `${label} hidden from the customer.`
@@ -1418,10 +1859,67 @@ export function QuoteToContractEditor({
   const [savingSchedule, setSavingSchedule] = useState(false);
 
   const contractTotal = contractTotalOf(currentQuote);
+
+  /**
+   * WHAT THE DRAWS HAVE TO ADD UP TO, once a discount applies.
+   *
+   * Eric, 2026-11-30: "when i have discounts added to the quote it needs to be
+   * listed and deducted from payment scheduler".
+   *
+   * The schedule apportioned `contractTotal`, which is the price BEFORE any
+   * discount. So a 10% discount on a $20,000 job produced draws adding up to
+   * $20,000 while the customer's own copy showed $18,000 and they signed for
+   * that — and every invoice raised off those draws billed back the discount
+   * they had just been given. The arithmetic was never wrong; it was
+   * apportioning the wrong number.
+   *
+   * `contractTotalOf` already prefers `agreedTotal` once a quote is SIGNED,
+   * which is why this has not bitten on a signed job. The gap is the window
+   * where it matters most: the quote is being built, the discount has just
+   * been added, and the schedule is written from the undiscounted figure
+   * before anybody sees it.
+   *
+   * THE DISCOUNT IS ON LABOUR ONLY, and `labourDiscountAmount` is the one
+   * place that arithmetic lives — the same function the approval page and the
+   * PDF use. Computing it here a second way is how two screens come to
+   * disagree about a price.
+   */
+  /*
+   * THE LABOUR THE CUSTOMER SEES, not the bare subtotal.
+   *
+   * Eric, 2026-11-30: "the difference is the discount so place make the
+   * scheduler add that into the total."
+   *
+   * This passed `laborSubtotal` straight in, and `labourDiscountAmount`
+   * documents the opposite: the figure must be the one the CUSTOMER sees,
+   * markup included, so the percentage divides into the row printed above it.
+   * The PDF already did that; the schedule did not, so the same grant produced
+   * two different discounts.
+   *
+   * On Michael Saverse's quote with his 10% "Family" grant:
+   *
+   *     bare labour      15,140.00 x 10% = 1,514.00  -> draws billed 52,031.47
+   *     customer labour  22,762.91 x 10% = 2,276.29  -> agreed      51,269.18
+   *
+   * 22,762.91 is not derived here either. It is `agreedDiscount.labourShown`,
+   * stamped on his record at acceptance, so the schedule now apportions the
+   * same figure the signed document did.
+   *
+   * His schedule billed 762.29 — the markup on the discount — above the figure
+   * he had already paid $17,000 against. `customerLabourOf` is now the one
+   * answer, shared with the document.
+   */
+  const discountAmount = labourDiscountAmount(
+    customerLabourOf(currentQuote),
+    quoteDiscount?.percent || 0,
+  );
+  /* Never below zero, and never above the contract: a discount larger than
+     the job would otherwise produce negative draws. */
+  const scheduleBase = Math.max(0, Math.round((contractTotal - discountAmount) * 100) / 100);
   const savedDepositPct = (() => {
     const deposit = paymentSchedule.find((d) => d.type === 'deposit');
-    if (!deposit || !(contractTotal > 0)) return null;
-    return Math.round((deposit.amount / contractTotal) * 100);
+    if (!deposit || !(scheduleBase > 0)) return null;
+    return Math.round((deposit.amount / scheduleBase) * 100);
   })();
   /**
    * The deposit, never below the company minimum.
@@ -1459,8 +1957,26 @@ export function QuoteToContractEditor({
    * what a customer will be invoiced against is one too many.
    */
   const commitSchedule = async (draws: Draw[], note?: string) => {
+    /**
+     * THE FINAL PAYMENT ABSORBS THE DIFFERENCE, ON EVERY WRITE.
+     *
+     * Eric: "the final payent should make sure they all total amount it
+     * should do this automatically."
+     *
+     * So it is no longer the Rebalance button's job alone. Every path that
+     * stores a schedule — adding a payment, removing one, typing an amount,
+     * typing a percentage, reordering — comes through here, and what gets
+     * stored always totals the contract.
+     *
+     * `withBalancedFinal` declines when every draw has been invoiced or when
+     * the balance would go negative, and in both cases the schedule is
+     * stored exactly as typed and the mismatch banner says what is wrong.
+     * That is deliberate: those two are mistakes to show, not to paper over.
+     */
+    const balanced = withBalancedFinal(draws, scheduleBase);
     const base: any = editedQuote || currentQuote;
-    const updated = { ...base, paymentSchedule: draws } as any;
+    const updated = { ...base, paymentSchedule: balanced.draws } as any;
+    draws = balanced.draws;
     setEditedQuote(updated);
     if (editMode) return;
 
@@ -1475,7 +1991,18 @@ export function QuoteToContractEditor({
       return;
     }
     syncQuote({ ...workRequest, quote: updated } as any);
-    if (note) toast.success(note);
+    /*
+     * Said out loud when money moved. Automatic is not the same as silent:
+     * the final payment changing is a fact about what the customer will be
+     * billed, and the person who just typed a percentage should see it
+     * rather than find it later.
+     */
+    const moved = balanced.moved !== 0
+      ? `${balanced.moved < 0 ? 'Took' : 'Added'} $${Math.abs(balanced.moved).toFixed(2)} `
+        + `${balanced.moved < 0 ? 'off' : 'on'} ${balanced.onto?.label?.trim() || 'the last payment'} `
+        + 'so the schedule totals the contract.'
+      : '';
+    if (note || moved) toast.success([note, moved].filter(Boolean).join(' '));
   };
 
   /**
@@ -1503,6 +2030,50 @@ export function QuoteToContractEditor({
    * is the same thing a rebuilt schedule gets when the quote moves under it.
    */
   const drawLocked = (d: Draw) => d.status !== 'pending';
+
+  /**
+   * Which payment carries the balance — the last one not yet invoiced.
+   *
+   * The same draw `withBalancedFinal` adjusts, named here so the row can show
+   * itself as computed rather than typed. Null when there is only one open
+   * payment, because a single draw has nothing above it to balance against
+   * and has to stay typeable or it could never be set at all.
+   */
+  const balancingDrawId = (() => {
+    const open = paymentSchedule.filter((d) => d.status === 'pending');
+    return open.length > 1 ? open[open.length - 1].id : null;
+  })();
+
+  /**
+   * A schedule that was stored short before any of this existed.
+   *
+   * Balancing on every write fixes schedules from now on and does nothing
+   * for the ones already saved — Michael Saverse's among them, four draws
+   * $2,783.18 under a contract that moved after they were typed. Those only
+   * come right if somebody happens to edit a draw, which is exactly the
+   * "remember to press the button" this was meant to remove.
+   *
+   * So opening the quote fixes it, once, and says so. Deliberately narrow:
+   * not in edit mode (the quote's own Save owns that), only with a quote id
+   * to write to, only when there is a gap that CAN be carried by an unbilled
+   * payment, and at most once per quote and total — the ref is what stops a
+   * save that re-renders from saving again.
+   */
+  const autoBalanced = useRef<string | null>(null);
+  useEffect(() => {
+    const quoteId = workRequest.quote?.id;
+    if (editMode || !quoteId || !(scheduleBase > 0) || !paymentSchedule.length) return;
+    const mark = `${quoteId}:${scheduleBase}`;
+    if (autoBalanced.current === mark) return;
+
+    const balanced = withBalancedFinal(paymentSchedule, scheduleBase);
+    if (balanced.moved === 0) { autoBalanced.current = mark; return; }
+
+    autoBalanced.current = mark;
+    void commitSchedule(balanced.draws);
+    // `commitSchedule` raises the toast naming what moved.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workRequest.quote?.id, scheduleBase, paymentSchedule.length, editMode]);
 
   const addDraw = () => {
     const draws = [...paymentSchedule, {
@@ -1535,9 +2106,57 @@ export function QuoteToContractEditor({
       if (field === 'amount') {
         return { ...d, amount: Math.max(0, Math.round((Number(value) || 0) * 100) / 100) };
       }
+      /*
+       * A SHARE OF THE CONTRACT, TYPED AS ONE.
+       *
+       * Eric, 2026-11-20: "can we please fix the payement scheduler to allo me
+       * create the payment schedule to percentages".
+       *
+       * The share was already on the row and was READ-ONLY — the figure you
+       * had to work backwards from if you wanted a third up front. A payment
+       * plan is negotiated in percentages out loud, so it should be typed in
+       * them, and the dollars follow.
+       *
+       * The stored figure stays the AMOUNT. A percentage of a total that later
+       * changes is a payment that silently changes with it, and the draws are
+       * what invoices are raised against. So this converts once, here, and
+       * what is kept is the money.
+       */
+      if (field === 'percent') {
+        return { ...d, amount: amountForPercent(scheduleBase, Number(value)) };
+      }
       return { ...d, [field]: value };
     });
     void commitSchedule(draws);
+  };
+
+  /**
+   * Put the difference on the last unbilled payment.
+   *
+   * Percentages do not divide into a contract. A third each is 33.33% three
+   * times, which is 99.99% of the job and leaves a cent — and the one rule
+   * this schedule cannot bend is that the draws sum to the contract
+   * EXACTLY, because a schedule a cent out is one the customer finds.
+   *
+   * `buildPaymentSchedule` solves this with largest-remainder when it
+   * generates a schedule. A hand-typed one has no such pass, so this is it:
+   * one click, onto the last payment that has not been invoiced, which is
+   * where a builder would put it anyway.
+   */
+  const balanceSchedule = () => {
+    if (!paymentSchedule.some((d) => !drawLocked(d))) {
+      toast.error('Every payment here has already been billed. Rebuild the schedule instead.');
+      return;
+    }
+    const balanced = balanceDraws(paymentSchedule, scheduleBase);
+    if (!balanced) {
+      toast.error('That cannot be balanced onto the last payment — lower the other percentages first.');
+      return;
+    }
+    void commitSchedule(
+      balanced.draws,
+      `Balanced to the contract total — ${balanced.by < 0 ? 'took' : 'added'} $${Math.abs(balanced.by).toFixed(2)} on ${balanced.movedOnto.label || 'the last payment'}.`,
+    );
   };
 
   const removeDraw = (id: string) => {
@@ -1586,7 +2205,7 @@ export function QuoteToContractEditor({
      * row is there, and every figure is zero. Refusing, and saying which
      * thing is missing, is the whole fix — the arithmetic was never wrong.
      */
-    if (!(contractTotal > 0)) {
+    if (!(scheduleBase > 0)) {
       toast.error("This quote has no total yet, so there is nothing to split into payments. Price the quote first.");
       return;
     }
@@ -1597,7 +2216,7 @@ export function QuoteToContractEditor({
        exactly. Nothing about the arithmetic changes with the count. */
     const fresh = buildPaymentSchedule({
       phases: groupPhasesInto(phases, paymentCount),
-      total: contractTotal,
+      total: scheduleBase,
       depositRate: depositPct / 100,
     });
     const previous = new Map(paymentSchedule.map((d) => [d.id, d]));
@@ -1754,9 +2373,28 @@ export function QuoteToContractEditor({
        * a job can only be billed for a phase once. The invoice id is kept so
        * there is a trail back from the schedule to the document.
        */
+      /*
+       * NO ID, NO MARK.
+       *
+       * This took `body?.invoice?.id || body?.id` and froze the row whatever
+       * came back, so a response without a record still locked the draw — and
+       * a locked draw renders no inputs, which locks the whole schedule
+       * because the balancing payment cannot be recomputed around it. Leaving
+       * the row pending after a raise that did not land is the recoverable
+       * failure: the button is still there and can be pressed again.
+       */
+      const newInvoiceId = String(body?.invoice?.id || body?.id || '').trim();
+      if (!newInvoiceId) {
+        toast.error(
+          `${draw.label} was not invoiced — the server did not return an invoice. `
+          + 'The payment is unchanged; try again.',
+        );
+        return;
+      }
+
       const draws = paymentSchedule.map((d) =>
         d.id === draw.id
-          ? { ...d, status: 'invoiced' as const, invoiceId: body?.invoice?.id || body?.id }
+          ? { ...d, status: 'invoiced' as const, invoiceId: newInvoiceId }
           : d,
       );
       const updated = { ...(editedQuote || currentQuote), paymentSchedule: draws } as any;
@@ -1782,6 +2420,158 @@ export function QuoteToContractEditor({
       toast.error(`Could not raise that invoice: ${err?.message || err}`);
     } finally {
       setRaisingDraw(null);
+    }
+  };
+
+  /**
+   * Call an invoice back, so this payment can be changed again.
+   *
+   * WHY THERE HAD TO BE A WAY BACK
+   *
+   * Raising an invoice marks the draw `invoiced`, and the inputs above render
+   * only for a `pending` draw. So the row froze — and a frozen row freezes the
+   * whole schedule, because the balancing payment cannot be recomputed around
+   * a locked sibling. Michael Saverse's fifth draw is in exactly that state in
+   * production, against an invoice id that was never stored: the mark above
+   * takes `body?.invoice?.id || body?.id` and does not check a record came
+   * back. Eric: "i need to adjust the payment schedule but we need a fix going
+   * forward so that can be changed."
+   *
+   * The server owns every rule — whether the invoice may be voided, whether
+   * money has already arrived, and writing both copies of the quote. This asks
+   * and reports. It deliberately does NOT decide locally that a recall is
+   * allowed, because the one state that must be refused is the one the browser
+   * cannot see: a payment that landed by webhook after this page loaded.
+   */
+  const [recallingDraw, setRecallingDraw] = useState<string | null>(null);
+
+  /**
+   * WHAT HAS ACTUALLY ARRIVED, as opposed to what the schedule plans to bill.
+   *
+   * Eric, 2026-11-30: "the quote editor is still showing a ten dollar balance
+   * when it has been all paid. this is a serious problem."
+   *
+   * It was not a wrong sum. The footer below says "the draws add up to the
+   * contract total of $10.00" — true, and about whether the SCHEDULE matches
+   * the CONTRACT. Nothing on this screen has ever said what was RECEIVED, so a
+   * job paid in full reads exactly like a job that has paid nothing, and the
+   * only figure on the page is the one still being billed.
+   *
+   * From the server, through `paymentProgress` — the one module that answers
+   * this, deliberately, because "a payment summary computed four times is four
+   * chances to disagree about whether a job is paid up". It takes `paid` from
+   * the PAYMENT RECORDS rather than from the draws: a draw marked paid is a
+   * claim, a payment record is the evidence, and where they differ it reports
+   * a discrepancy instead of picking one.
+   */
+  const [progress, setProgress] = useState<any>(null);
+
+  const loadProgress = useCallback(async () => {
+    const quoteId = workRequest.quote?.id || (currentQuote as any)?.id;
+    if (!quoteId) { setProgress(null); return; }
+    try {
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/progress`, {
+        headers: await quoteAuthHeaders(),
+      });
+      const body = await res.json().catch(() => ({}));
+      /* Absent is not zero. A failed fetch leaves this null and the summary
+         simply does not draw — stating "$0.00 received" because a request
+         failed is worse than saying nothing. */
+      setProgress(res.ok && body?.success ? (body.progress?.[quoteId] ?? null) : null);
+    } catch {
+      setProgress(null);
+    }
+  }, [workRequest.quote?.id, (currentQuote as any)?.id]);
+
+  useEffect(() => { void loadProgress(); }, [loadProgress]);
+
+  /**
+   * Ask Stripe about payments that were started and never confirmed.
+   *
+   * The settlement paths are both best-effort — the return leg needs the
+   * browser to come back, the webhook needs the event to arrive — and when
+   * both miss, the money is taken and nothing says so. This is the third
+   * path: ask the only party that actually knows.
+   *
+   * It settles nothing itself; the server hands each paid session to the same
+   * confirm route the webhook calls, which sends the receipt. A session Stripe
+   * does not report as paid is left exactly alone and reported back.
+   */
+  const [reconciling, setReconciling] = useState(false);
+
+  const reconcilePayments = async () => {
+    setReconciling(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/reconcile-pending`, {
+        method: 'POST', headers: await quoteAuthHeaders(true), body: JSON.stringify({}),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body?.success) throw new Error(body?.error || `HTTP ${res.status}`);
+      const settled = Number(body.settled) || 0;
+      const examined = Number(body.examined) || 0;
+      if (settled > 0) {
+        toast.success(
+          `${settled} payment${settled === 1 ? '' : 's'} confirmed and receipted`
+          + ` (of ${examined} checked).`,
+        );
+      } else {
+        /* Not a failure. "Nothing was owing" is the answer most of the time,
+           and reporting it as success with a zero is how somebody learns to
+           trust the button. */
+        toast.success(examined
+          ? `Checked ${examined} unconfirmed payment${examined === 1 ? '' : 's'} — Stripe has taken none of them.`
+          : 'No unconfirmed payments to check.');
+      }
+      void loadProgress();
+    } catch (err: any) {
+      toast.error(`Could not check with Stripe: ${err?.message || err}`);
+    } finally {
+      setReconciling(false);
+    }
+  };
+
+  const recallDraw = async (draw: Draw) => {
+    const quoteId = workRequest.quote?.id || (currentQuote as any)?.id;
+    if (!quoteId) {
+      toast.error('This quote has not been saved yet, so there is nothing to call back.');
+      return;
+    }
+
+    setRecallingDraw(draw.id);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/quotes/${encodeURIComponent(quoteId)}`
+        + `/draws/${encodeURIComponent(draw.id)}/recall`,
+        { method: 'POST', headers: await quoteAuthHeaders(true), body: JSON.stringify({}) },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body?.success) {
+        /* The server's sentence, not a generic one: a refusal here says
+           whether to refund instead, which is the thing worth reading. */
+        throw new Error(body?.error || `HTTP ${res.status}`);
+      }
+
+      /* From the server's schedule rather than a local edit, so the page shows
+         what was actually stored — including the trail it stamped on the row. */
+      if (Array.isArray(body.paymentSchedule)) {
+        const updated = { ...(editedQuote || currentQuote), paymentSchedule: body.paymentSchedule } as any;
+        setEditedQuote(updated);
+        syncQuote({ ...workRequest, quote: updated } as any);
+      }
+
+      toast.success(`${draw.label} can be changed again. ${body.note || ''}`.trim());
+      /* What is owed has moved. */
+      void loadProgress();
+      if (body.pipelineUpdated === false) {
+        /* Said out loud rather than swallowed. The editor reads the pipeline
+           copy, so if only one copy moved, a reload would undo what was just
+           shown — and silently is the worst way to find that out. */
+        toast.error('Only one copy of the quote was updated. Reload before editing further.');
+      }
+    } catch (err: any) {
+      toast.error(`Could not call that invoice back: ${err?.message || err}`);
+    } finally {
+      setRecallingDraw(null);
     }
   };
 
@@ -1853,6 +2643,272 @@ export function QuoteToContractEditor({
    * be worse than no preview.
    */
   const [previewing, setPreviewing] = useState(false);
+  const [sendingLink, setSendingLink] = useState(false);
+  /**
+   * THE LINK, ON SCREEN, when we could not send it for them.
+   *
+   * Eric, 2026-11-30: "i am trying to get a deposit for a job and want it
+   * fuctioning correct."
+   *
+   * The payment side of this works — the customer can approve the quote and
+   * pay the deposit from this link today. What is broken is the mail
+   * provider, and a failed send used to leave the link on the CLIPBOARD and
+   * nowhere else. That is fine until the clipboard write is refused (it needs
+   * a permission, and Safari withholds it outside a direct user gesture), and
+   * then the one thing that would have got the deposit paid is gone and there
+   * is no way to ask for it again.
+   *
+   * So it is also rendered, selectable, with the link visible rather than
+   * described. Shown only after a send that could not deliver — a link
+   * sitting on the page as a matter of course is a credential left lying
+   * about, and this one signs a contract.
+   */
+  const [unsentLink, setUnsentLink] = useState<string | null>(null);
+
+  /**
+   * ASK THE CUSTOMER FOR ONE SCHEDULED PAYMENT.
+   *
+   * Eric, 2026-11-30: "how can i request the final payment there must be step
+   * to trigger the next payments".
+   *
+   * `POST /quotes/:id/request-payment` prices the draw from the stored
+   * schedule, refuses one already paid, sends a link for exactly that
+   * payment by email and text, and records the ask on the draw in both
+   * copies of the quote.
+   *
+   * Both channels are reported, and separately. A failure hands the link back
+   * so it can be sent by hand — the same rule as the quote itself: the
+   * payment still works, only the delivery failed.
+   */
+  const [requestingDraw, setRequestingDraw] = useState<string | null>(null);
+
+  const requestPayment = async (drawId: string, label?: string) => {
+    const quoteId = (currentQuote as any)?.id || workRequest.quote?.id;
+    if (!quoteId) { toast.error('Save the quote before requesting a payment.'); return; }
+    setRequestingDraw(drawId);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/quotes/${encodeURIComponent(quoteId)}/request-payment`,
+        {
+          method: 'POST',
+          headers: await quoteAuthHeaders(true),
+          body: JSON.stringify({ drawId }),
+        },
+      );
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.success) {
+        toast.error(data?.error || `Could not request that payment (HTTP ${res.status}).`);
+        return;
+      }
+
+      const went = [
+        data.emailed?.sent ? `emailed ${data.emailed.to}` : null,
+        data.texted?.sent ? `texted ${data.texted.to}` : null,
+      ].filter(Boolean).join(' and ');
+      const missed = [
+        !data.emailed?.sent && data.emailed?.error ? `Email: ${data.emailed.error}` : null,
+        !data.texted?.sent && data.texted?.error ? `Text: ${data.texted.error}` : null,
+      ].filter(Boolean).join(' ');
+
+      if (went) {
+        toast.success(`${label || 'Payment'} requested — ${went}.`, {
+          description: missed || `They can pay $${Number(data.chargedTotal || data.amount || 0).toFixed(2)} from the link.`,
+        });
+      } else {
+        /* Nothing was delivered. The link is real and the payment works, so
+           it goes on screen rather than being lost with the failure. */
+        if (data.link) setUnsentLink(String(data.link));
+        toast.error(missed || 'The link was created but nothing was sent.', {
+          description: 'The link is below — send it yourself and the payment still works.',
+        });
+      }
+
+      /*
+       * Mark it locally from what the server just returned, so the
+       * "requested" badge appears without a refetch.
+       *
+       * The server has already written `requestedAt` to both copies of the
+       * quote; this mirrors that write rather than guessing at it, using the
+       * timestamp the response carries. A refetch would be a second request
+       * for data we were just handed.
+       */
+      if (data.requestedAt) {
+        const base: any = editedQuote || currentQuote;
+        const schedule = Array.isArray(base?.paymentSchedule) ? base.paymentSchedule : [];
+        const patched = {
+          ...base,
+          paymentSchedule: schedule.map((d: any) => (
+            String(d?.id || '') === String(data.drawId)
+              ? { ...d, requestedAt: data.requestedAt }
+              : d
+          )),
+        };
+        setEditedQuote(patched);
+        syncQuote({ ...workRequest, quote: patched } as any);
+      }
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not request that payment just now.');
+    } finally {
+      setRequestingDraw(null);
+    }
+  };
+
+  /**
+   * CAN THIS PLATFORM SEND EMAIL AT ALL?
+   *
+   * Eric, 2026-11-29: "yes add the check".
+   *
+   * Email stopped working on 25 November and was found on the 29th, in a log.
+   * Resend had stopped treating the sending domain as verified and answered
+   * 403 to everything; the DNS it asks for was live and correct throughout.
+   * Five attempts to email one customer his estimate all failed and nothing
+   * on this screen said why — so the next four days of quotes went nowhere
+   * while the editor looked exactly as it does when it works.
+   *
+   * Checked when the editor opens, so the warning is on screen BEFORE the
+   * send rather than after it. `canSend !== false` is the test used below:
+   * `unknown` (the provider could not be reached) must not raise an alarm,
+   * for the reason set out in `emailDomainStatus.ts` — a check that cries
+   * wolf is one people learn to ignore.
+   */
+  const [mailDomain, setMailDomain] = useState<
+    { canSend: boolean; state: string; summary: string; action?: string } | null
+  >(null);
+
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/make-server-3eae23a6/email-center/domain-status`,
+          { headers: await quoteAuthHeaders(true) },
+        );
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (live && data?.success) setMailDomain(data);
+      } catch {
+        /* A status line that cannot be fetched stays absent. It must never
+           become a banner saying the mail is broken. */
+      }
+    })();
+    return () => { live = false; };
+  }, []);
+
+  /**
+   * SEND THE LINK — the quote, its deposit button and its payment schedule.
+   *
+   * Eric, 2026-11-29: "i see it in the quote editor but i dont see where i can
+   * send the deposit request."
+   *
+   * Because there was nowhere. This editor had three controls that all sound
+   * like the answer and none of which is:
+   *
+   *   Email customer     emails the PDF. A document, with no way to pay.
+   *   View as customer   opens the page in a tab and emails nobody.
+   *   Send to Customer   records `status: sent`. Sends nothing at all.
+   *
+   * The only button on the platform that emailed the signing-and-deposit link
+   * was "Send Quote" on the pipeline card — so a quote reached through the
+   * editor could not be sent to the person it was for, and a quote with no
+   * pipeline card could not be sent at all.
+   *
+   * `generate-link` is the route that owns it: it mints the share token,
+   * builds the email with the total and the deposit, and sends it. This asks
+   * for that and then records the quote as sent.
+   *
+   * THE EMAIL FIRST, THE RECORD SECOND — the order `markQuoteSent` already
+   * argues for. Marking first means a failed email leaves a quote recorded as
+   * sent that the customer never got, and Eric waiting on a reply to
+   * something that never arrived. This way the worst case is visible: they
+   * have it and the record lags.
+   *
+   * AND IT REPORTS WHAT THE MAIL ACTUALLY DID. `emailed` carries the address
+   * or the reason, because "probably sent" is useless here — the customer is
+   * waiting and the only other copy of that token is a clipboard.
+   */
+  const handleSendQuoteLink = async () => {
+    const quoteId = (currentQuote as any)?.id || workRequest.quote?.id;
+    if (!quoteId) { toast.error('Save the quote before sending it.'); return; }
+
+    const to = String(workRequest.customerEmail || '').trim();
+    const phone = String(workRequest.customerPhone || '').trim();
+    const hasEmail = /^\S+@\S+\.\S+$/.test(to);
+    const hasPhone = phone.replace(/\D/g, '').length >= 10;
+    /* Either one is enough — the link goes by both legs and the route reports
+       each. Refusing because one is missing would block a send the other
+       could have made. The commonest cause of a missing email, worth naming:
+       a quote drafted from a work request carried none at all until
+       2026-11-21. */
+    if (!hasEmail && !hasPhone) {
+      toast.error('This quote has no customer email or mobile number on it.', {
+        description: 'Add one in the customer details above, then send.',
+      });
+      return;
+    }
+
+    setSendingLink(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/quotes/generate-link`, {
+        method: 'POST',
+        headers: await quoteAuthHeaders(true),
+        body: JSON.stringify({
+          quoteId,
+          ...(hasEmail ? { email: to } : {}),
+          ...(hasPhone ? { phone } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.link) {
+        toast.error(data?.error || `Could not send the quote link (HTTP ${res.status}).`);
+        return;
+      }
+
+      /* Both legs are reported, and separately. "Sent" when only one of the
+         two went is the kind of half-truth that has Eric waiting on a reply
+         to a message that never arrived. */
+      /* A send that worked clears any link left over from one that did not,
+         so a stale credential is not left on screen reading as current. */
+      if (data.emailed?.sent || data.texted?.sent) setUnsentLink(null);
+
+      if (data.emailed?.sent || data.texted?.sent) {
+        const went = [
+          data.emailed?.sent ? `emailed ${data.emailed.to}` : null,
+          data.texted?.sent ? `texted ${data.texted.to}` : null,
+        ].filter(Boolean).join(' and ');
+        const missed = [
+          !data.emailed?.sent && data.emailed?.error ? `Email: ${data.emailed.error}` : null,
+          !data.texted?.sent && data.texted?.error ? `Text: ${data.texted.error}` : null,
+        ].filter(Boolean).join(' ');
+        toast.success(`Quote ${went}.`, {
+          description: missed
+            ? `${missed} They can still approve and pay the deposit from the link that did go.`
+            : 'They can approve it and pay the deposit from the link. Paying accepts the quote.',
+        });
+      } else {
+        /*
+         * The link exists and the email did not go. Said plainly rather than
+         * reported as a success, and copied to the clipboard so the send can
+         * still happen by hand — which is what everyone was doing before this
+         * route learned to send.
+         */
+        navigator.clipboard?.writeText(data.link).catch(() => {});
+        /* And on screen, because the clipboard can refuse — see `unsentLink`. */
+        setUnsentLink(String(data.link));
+        toast.error(
+          data.emailed?.error || data.texted?.error || 'The link was created but nothing was sent.',
+          { description: 'The link is below — send it yourself and the deposit still works.' },
+        );
+      }
+
+      /* Records `status: sent`, `sentAt` and `sentBy`. May raise the unpriced
+         dialog, which is Eric's decision to make and not this function's. */
+      await markQuoteSent();
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not send the quote link just now.');
+    } finally {
+      setSendingLink(false);
+    }
+  };
 
   const handlePreviewAsCustomer = async () => {
     const quoteId = workRequest.quote?.id;
@@ -1862,7 +2918,22 @@ export function QuoteToContractEditor({
       const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/quotes/generate-link`, {
         method: 'POST',
         headers: await quoteAuthHeaders(true),
-        body: JSON.stringify({ quoteId }),
+        /**
+         * `notify: false` — A PREVIEW MUST NOT EMAIL THE CUSTOMER.
+         *
+         * `generate-link` started sending the quote-link email on 2026-11-29
+         * ("check if it emails and wire it if not"), and this call did not say
+         * it was a preview. So from that deploy until this fix, a staff member
+         * pressing "Preview as customer" sent the customer their quote — a
+         * link, a price and a deposit request they had not been shown on
+         * purpose, triggered by a button whose whole promise is that it only
+         * LOOKS.
+         *
+         * The link is still minted, and the warning above still stands: a
+         * preview issues a real, sendable credential. What it no longer does
+         * is put that credential in somebody's inbox.
+         */
+        body: JSON.stringify({ quoteId, notify: false }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.link) {
@@ -3031,6 +4102,39 @@ export function QuoteToContractEditor({
    */
   const [savingTax, setSavingTax] = useState(false);
 
+  /**
+   * The rate to put back when tax is switched on again.
+   *
+   * Eric, 2026-11-30: "can you give me an on off tab for the taxes".
+   *
+   * Off has to store an explicit 0, because that is what every total on the
+   * quote is then computed from — but a 0 cannot say what the rate WAS, so
+   * switching back on would silently leave the quote untaxed while the
+   * switch read on. That is the shape of mistake this file keeps being
+   * fixed for, so the figure is kept here for the length of the session.
+   *
+   * Not stored on the quote: a remembered rate is a convenience for the
+   * person editing, not a fact about the job, and a second tax field on the
+   * record is a second thing for the PDF to read by mistake.
+   */
+  const [taxRateBeforeOff, setTaxRateBeforeOff] = useState<number | null>(null);
+
+  /**
+   * Switched on, but no rate typed yet.
+   *
+   * The switch cannot be derived from the rate alone: a quote at 0% and a quote
+   * charging tax at a rate nobody has entered look identical in the record, and
+   * they are not the same thing to the person editing. This holds the gap
+   * between pressing the switch and typing the figure, so the box can be
+   * enabled and waiting rather than the press appearing to do nothing.
+   *
+   * Nothing is saved from it. The quote only ever learns about a real rate.
+   */
+  const [taxOnWithoutRate, setTaxOnWithoutRate] = useState(false);
+
+  /** Is this quote charging sales tax? A stored rate, or a switch just flipped. */
+  const taxOn = (Number((currentQuote as any)?.taxRate) || 0) > 0 || taxOnWithoutRate;
+
   const changeTaxRate = async (percent: number) => {
     const base: any = currentQuote || editedQuote;
     if (!base) { toast.error('The quote is still loading — try that again in a moment.'); return; }
@@ -3157,6 +4261,25 @@ export function QuoteToContractEditor({
         creditsSubtotal: editedQuote.creditsSubtotal || 0,
         materialsSubtotal: editedQuote.materialsSubtotal,
         laborSubtotal: editedQuote.laborSubtotal,
+        /**
+         * THE SOFT COSTS, WHICH HAVE NEVER BEEN SAVED.
+         *
+         * Permits, disposal, dump fees. They are real money, they are in
+         * `directCost`, and they were on no save payload this file has
+         * ever had — checked with `git log -S`, not assumed.
+         *
+         * Because the server MERGES the body, the omission did not wipe
+         * them; it meant they never arrived in the first place. So the
+         * canonical `quote:` record carried a total that its own contents
+         * could not account for, while the pipeline copy the editor reads
+         * had the rows. Measured on Q-2026-0006 on 2026-11-19: $550 of
+         * Building Permit and Disposal Fee on one copy and not the other,
+         * and no `additionalCostsSubtotal` on the canonical one at all —
+         * which makes `directCostOf` fall back to materials plus labour
+         * and understate what the job costs us by exactly that.
+         */
+        additionalCosts: (editedQuote as any).additionalCosts || [],
+        additionalCostsSubtotal: (editedQuote as any).additionalCostsSubtotal || 0,
         taxRate: editedQuote.taxRate,
         taxAmount: editedQuote.taxAmount,
         totalCost: editedQuote.totalCost,
@@ -3348,6 +4471,7 @@ export function QuoteToContractEditor({
           setUnpricedSend({
             reason: String(refusal.error || 'This quote was not priced from your own figures.'),
             basis: String(refusal.pricingBasis || ''),
+            origin: 'send',
           });
           return;
         }
@@ -3389,16 +4513,34 @@ export function QuoteToContractEditor({
         <div className="bg-gradient-to-br from-[#1a1a1a] to-[#0d0d0d] border border-gray-800 rounded-2xl p-8 max-w-md w-full mx-4">
           <div className="text-center">
             <AlertCircle className="w-16 h-16 text-yellow-500 mx-auto mb-4" />
-            <h3 className="text-xl font-bold text-white mb-2">No Quote Available</h3>
+            <h3 className="text-xl font-bold text-white mb-2">No quote on this job yet</h3>
             <p className="text-gray-400 mb-6">
-              This work request doesn't have a quote yet. Generate one first.
+              Draft one from the work request — the materials, labour and phases come back from the
+              estimator and you price them here.
             </p>
-            <button
-              onClick={onClose}
-              className="px-6 py-2 bg-black border border-[#ea580c]/50 hover:border-[#ea580c] hover:shadow-[0_0_15px_rgba(234,88,12,0.5)] text-[#ea580c] rounded-lg font-semibold transition-all"
-            >
-              Close
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                onClick={() => void generateFirstQuote()}
+                disabled={generatingFirst}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#ea580c] px-5 py-2.5 font-bold text-white transition-colors hover:bg-[#f97316] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {generatingFirst
+                  ? <><Loader2 className="h-4 w-4 animate-spin" />Drafting…</>
+                  : <><Receipt className="h-4 w-4" />Generate the quote</>}
+              </button>
+              <button
+                onClick={onClose}
+                disabled={generatingFirst}
+                className="min-h-[44px] rounded-lg border border-[#2A2A2A] px-5 py-2.5 font-semibold text-gray-300 transition-colors hover:border-gray-500 hover:text-white disabled:opacity-50"
+              >
+                Close
+              </button>
+            </div>
+            {generatingFirst && (
+              <p className="mt-3 text-xs text-gray-500">
+                A full takeoff can take a minute or two. Leave this open.
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -3459,7 +4601,7 @@ export function QuoteToContractEditor({
 
                             toast.success(`Purchase order exported for ${vendor}`);
                           }}
-                          className="flex items-center gap-2 px-3 py-1.5 bg-black border border-blue-500/50 hover:border-blue-500 hover:shadow-[0_0_10px_rgba(59,130,246,0.3)] text-blue-400 rounded-lg text-sm font-semibold transition-all"
+                          className={ACTION_QUIET}
                         >
                           <Download className="w-4 h-4" />
                           Export CSV
@@ -3490,7 +4632,7 @@ export function QuoteToContractEditor({
                               setLoading(false);
                             }
                           }}
-                          className="flex items-center gap-2 px-3 py-1.5 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_10px_rgba(34,197,94,0.3)] text-green-400 rounded-lg text-sm font-semibold transition-all"
+                          className={ACTION_GO}
                         >
                           <Send className="w-4 h-4" />
                           Send PO Request
@@ -3553,11 +4695,7 @@ export function QuoteToContractEditor({
           <div className="flex items-center gap-3">
             <button
               onClick={() => setShowWorkRequestDrawer(v => !v)}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition-all ${
-                showWorkRequestDrawer
-                  ? 'bg-orange-600 text-white'
-                  : 'bg-orange-600/20 border border-orange-500/40 text-orange-300 hover:bg-orange-600/30'
-              }`}
+              className={showWorkRequestDrawer ? TOOLBAR_QUIET_ON : TOOLBAR_QUIET}
             >
               👁 {showWorkRequestDrawer ? 'Hide' : 'View'} Work Request
             </button>
@@ -3576,9 +4714,9 @@ export function QuoteToContractEditor({
               <button
                 onClick={() => setPreviewDoc(true)}
                 title="See the quote as a document, print it, or save a PDF"
-                className="flex items-center gap-2 rounded-lg border border-[#2A2A2A] bg-[#141414] px-4 py-2 text-sm font-bold text-gray-300 transition-all hover:border-gray-500 hover:text-white"
+                className={TOOLBAR_QUIET}
               >
-                <FileText className="h-4 w-4" />
+                <FileText className="h-3.5 w-3.5" />
                 View / PDF
               </button>
             )}
@@ -3593,9 +4731,9 @@ export function QuoteToContractEditor({
             <button
               onClick={openEstimatorPanel}
               title="Write instructions for the AI estimator and re-price the quote"
-              className="flex items-center gap-2 rounded-lg border border-purple-500/40 bg-purple-600/10 px-4 py-2 text-sm font-bold text-purple-300 transition-all hover:bg-purple-600/20"
+              className={TOOLBAR_QUIET}
             >
-              <Sparkles className="h-4 w-4" />
+              <Sparkles className="h-3.5 w-3.5" />
               Ask the estimator
             </button>
             {/*
@@ -3614,22 +4752,147 @@ export function QuoteToContractEditor({
               <button
                 onClick={() => setEmailingQuote(true)}
                 title="Email this estimate to the customer as a PDF"
-                className="flex items-center gap-2 rounded-lg border border-[#ea580c]/40 bg-[#ea580c]/10 px-4 py-2 text-sm font-bold text-[#ea580c] transition-all hover:bg-[#ea580c]/20"
+                className={TOOLBAR_QUIET}
               >
-                <Mail className="h-4 w-4" />
+                <Mail className="h-3.5 w-3.5" />
                 Email customer
               </button>
             )}
+            {/*
+              THE ONE THAT ACTUALLY SENDS THE DEPOSIT REQUEST.
+
+              Deliberately first in this row and deliberately the only filled
+              button of the three, because "Email customer" (a PDF) and "View
+              as customer" (a tab) both read like the answer and neither sends
+              the link the customer pays from. Eric looked for this and could
+              not find it, which is the whole reason it exists.
+            */}
+            {/*
+              THE WARNING SITS ON THE BUTTON, not in a settings page nobody
+              opens. When the sending domain is refused, pressing Send cannot
+              deliver anything — so it says so here, before the press, and
+              names the one place that fixes it.
+
+              The button stays ENABLED on purpose. The link is still minted and
+              still copied to the clipboard on a failure, so sending by hand
+              remains possible — and a disabled button with no explanation is
+              how the four-day outage felt from this screen.
+            */}
+            {mailDomain && mailDomain.canSend === false && (
+              <div className="w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+                <p className="font-bold text-amber-300">Email is not sending — {mailDomain.summary}</p>
+                {mailDomain.action && (
+                  <p className="mt-1 text-amber-200/80">{mailDomain.action}</p>
+                )}
+                <p className="mt-1 text-amber-200/60">
+                  The deposit itself still works. Press Send and you will get the link to pass on yourself.
+                </p>
+              </div>
+            )}
+            {/*
+              THE LINK ITSELF, when the mail provider would not take it.
+              Selectable and visible rather than described: the customer can
+              approve and pay from this today, so it is the difference between
+              getting the deposit and not.
+            */}
+            {unsentLink && (
+              <div className="w-full rounded-lg border border-[#ea580c]/40 bg-[#ea580c]/5 px-4 py-3 text-sm">
+                <p className="font-bold text-[#ea580c]">Send this to the customer — it takes the deposit</p>
+                <p className="mt-1 text-gray-400">
+                  Text it or paste it into your own email. They approve the quote and pay from it;
+                  paying the deposit signs it.
+                </p>
+                <input
+                  id="unsent-quote-link"
+                  readOnly
+                  value={unsentLink}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="mt-2 w-full select-all rounded-lg border border-[#2A2A2A] bg-[#0A0A0A] px-3 py-2 font-mono text-xs text-gray-200"
+                />
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    onClick={() => {
+                      navigator.clipboard?.writeText(unsentLink)
+                        .then(() => toast.success('Link copied.'))
+                        /* Not a silent failure: the field above is the fallback
+                           and the message has to point at it. */
+                        .catch(() => toast.error('Could not copy — select the link above and copy it.'));
+                    }}
+                    className="min-h-11 rounded-lg border border-[#ea580c]/50 px-4 py-2 text-sm font-bold text-[#ea580c] transition hover:bg-[#ea580c]/10"
+                  >
+                    Copy link
+                  </button>
+                  <a
+                    href={`sms:?&body=${encodeURIComponent(`Your quote from Black Phoenix Builds — approve and pay the deposit here: ${unsentLink}`)}`}
+                    className="inline-flex min-h-11 items-center rounded-lg border border-[#2A2A2A] px-4 py-2 text-sm font-bold text-gray-300 transition hover:border-gray-500"
+                  >
+                    Text it
+                  </a>
+                  <button
+                    onClick={() => setUnsentLink(null)}
+                    className="min-h-11 rounded-lg px-3 py-2 text-sm text-gray-500 transition hover:text-gray-300"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
+            {(workRequest.quote?.id || (currentQuote as any)?.id) && (
+              <button
+                onClick={handleSendQuoteLink}
+                disabled={sendingLink}
+                title="Emails the customer their quote with a link to approve it and pay the deposit. Paying the deposit accepts the quote."
+                className={TOOLBAR_PRIMARY}
+              >
+                {sendingLink
+                  ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  : <Send className="h-3.5 w-3.5" />}
+                {sendingLink ? 'Sending…' : 'Send quote & deposit request'}
+              </button>
+            )}
+            {/*
+              PLAN THE WORK, from the desk the quote is written at.
+
+              Eric, 2026-12-01: *"can we add the work board link to the quote
+              editor so we can plan works ahead of time?"*.
+
+              It carries the job and the day the customer asked for, so the
+              board opens on this job with its crew panel already open rather
+              than on a list of forty to find it in. `preferredDate` first,
+              then `earliestDate` — what the customer asked for beats today,
+              because planning is about their day and not this one.
+
+              A day held against a quote that has not been accepted is HELD,
+              not booked: the availability rule still applies in full, so
+              nobody is double-booked by a plan, and the job's status is left
+              where the sale left it. The crew route decides that, not this
+              button — see `provisional` there.
+            */}
+            <button
+              onClick={() => {
+                const q = new URLSearchParams({ job: String(workRequest.id) });
+                const wanted = String(
+                  (workRequest as any).preferredDate || (workRequest as any).earliestDate || '',
+                ).slice(0, 10);
+                if (/^\d{4}-\d{2}-\d{2}$/.test(wanted)) q.set('date', wanted);
+                window.location.assign(`/work-board?${q.toString()}`);
+              }}
+              title="Opens the work board on this job: who is free, who is off, and the day the customer asked for. A day held before the quote is accepted is pencilled in, not booked."
+              className={TOOLBAR_QUIET}
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Plan the work
+            </button>
             {workRequest.quote?.id && (
               <button
                 onClick={handlePreviewAsCustomer}
                 disabled={previewing}
                 title="Opens the real customer page in a new tab. Issues a share link, which expires and can be revoked."
-                className="flex items-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/10 px-4 py-2 text-sm font-bold text-blue-300 transition-all hover:bg-blue-600/20 disabled:opacity-50"
+                className={TOOLBAR_QUIET}
               >
                 {previewing
-                  ? <Loader2 className="h-4 w-4 animate-spin" />
-                  : <Eye className="h-4 w-4" />}
+                  ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  : <Eye className="h-3.5 w-3.5" />}
                 {previewing ? 'Opening…' : 'View as customer'}
               </button>
             )}
@@ -3638,7 +4901,21 @@ export function QuoteToContractEditor({
               filled button: it sits beside the primary actions and should not
               compete with them, but it must be unmistakably destructive once
               it is armed.
+
+              SET APART FROM THE REST, 2026-11-30. Eric asked for "the ability
+              to delete quotes from the quote editor" — which had existed since
+              17 October, in this row, as one tile among five. He could not find
+              it, and a control nobody can find is not a feature.
+
+              `ml-auto` pushes it to the far end with a divider before it, so
+              the row reads as "the things you do with this quote … and the one
+              that destroys it". That makes it findable without making it easy
+              to hit: it still takes three deliberate clicks, and a fourth on a
+              sent or signed quote.
             */}
+            {workRequest.quote?.id && (
+              <span className="ml-auto h-7 w-px shrink-0 bg-[#2A2A2A]" aria-hidden="true" />
+            )}
             {workRequest.quote?.id && (
               <button
                 onClick={handleDeleteQuote}
@@ -3649,15 +4926,17 @@ export function QuoteToContractEditor({
                       ? deleteBlockers.map((b) => b.detail).join(' ')
                       : 'Click again to continue — nothing is deleted until the last step'
                 }
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition-all disabled:opacity-50 ${
+                className={`${TOOLBAR_CARD} ${
                   deleteStep === 0
-                    ? 'bg-red-600/10 border border-red-500/40 text-red-300 hover:bg-red-600/20'
+                    ? 'border-red-500/30 from-red-600/15 to-red-700/5 text-red-300'
                     : deleteStep === 1
-                      ? 'bg-red-600/30 border border-red-500/60 text-red-200 hover:bg-red-600/40'
-                      : 'bg-red-600 text-white hover:bg-red-500'
+                      ? 'border-red-500/60 from-red-600/40 to-red-700/20 text-red-200'
+                      /* Armed. A tile that still looked like its neighbours
+                         at the last step would be the wrong kind of calm. */
+                      : 'border-red-500 from-red-600 to-red-600 text-white'
                 }`}
               >
-                <Trash2 className="w-4 h-4" />
+                <Trash2 className="h-3.5 w-3.5" />
                 {deleting ? 'Deleting…'
                   : deleteStep === 0 ? 'Delete'
                   : deleteStep === 1 ? 'Delete — are you sure?'
@@ -3853,7 +5132,7 @@ export function QuoteToContractEditor({
                     <button
                       onClick={handleRegenerateFromBrief}
                       disabled={regenerating}
-                      className="flex items-center gap-2 rounded-lg border border-[#ea580c]/50 bg-black px-4 py-2 text-sm font-bold text-[#ea580c] transition-all hover:border-[#ea580c] hover:shadow-[0_0_15px_rgba(234,88,12,0.4)] disabled:opacity-50"
+                      className={ACTION_PRIMARY}
                     >
                       {regenerating
                         ? <Loader2 className="h-4 w-4 animate-spin" />
@@ -3905,7 +5184,7 @@ export function QuoteToContractEditor({
                   {!editMode ? (
                     <button
                       onClick={() => setEditMode(true)}
-                      className="flex items-center gap-2 px-4 py-2 bg-black border border-blue-500/50 hover:border-blue-500 hover:shadow-[0_0_15px_rgba(59,130,246,0.5)] text-blue-400 rounded-lg font-semibold transition-all"
+                      className={ACTION_QUIET_LG}
                     >
                       <Edit2 className="w-4 h-4" />
                       Edit Quote
@@ -3921,7 +5200,7 @@ export function QuoteToContractEditor({
                       <button
                         onClick={handleSaveQuote}
                         disabled={loading}
-                        className="flex items-center gap-2 px-4 py-2 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_15px_rgba(34,197,94,0.5)] text-green-400 rounded-lg font-semibold transition-all disabled:opacity-50"
+                        className={ACTION_GO_LG}
                       >
                         {loading ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -3982,7 +5261,11 @@ export function QuoteToContractEditor({
                   /* Spelled out rather than built from `tiles.length` — a
                      class name assembled at runtime is one Tailwind never
                      sees and therefore never emits. */
-                  const columns = tiles.length <= 3 ? 'grid-cols-3'
+                  /* Two across on a phone, never three: a tile holding "$21,371.55" at
+                     text-2xl needs about 140px, and three columns at 390px give
+                     it 105. The same squeeze that turned the contract cards
+                     into vertical text. */
+                  const columns = tiles.length <= 3 ? 'grid-cols-2 sm:grid-cols-3'
                     : tiles.length === 4 ? 'grid-cols-2 md:grid-cols-4'
                     : 'grid-cols-2 md:grid-cols-3';
 
@@ -4025,6 +5308,61 @@ export function QuoteToContractEditor({
                 <div className="mt-4 rounded-lg border border-gray-700 bg-black/20 px-4 py-3">
                   <div className="flex flex-wrap items-center gap-3">
                     <label className="text-sm font-semibold text-gray-300">Sales tax on materials</label>
+                    {/*
+                      THE ON/OFF SWITCH.
+                      
+                      Off writes a real 0 rather than clearing the field, because
+                      absent and zero mean different things here: absent is "nobody
+                      has said", and `customerPricingOf` treats a recorded rate as a
+                      decision. "No tax on this job" is a decision and has to be
+                      stored as one.
+                      
+                      It goes through `changeTaxRate`, so it is the same save path,
+                      the same recalculation and the same refusal when the labour
+                      burden has not loaded — a switch with its own save would be a
+                      second way to price a quote.
+                    */}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={taxOn}
+                      disabled={savingTax || !editMode}
+                      onClick={() => {
+                        if (taxOn) {
+                          const current = Number((currentQuote as any)?.taxRate) || 0;
+                          /* Only remember a real rate. Switching off a quote that
+                             was already at 0 must not record 0 as the thing to
+                             come back to. */
+                          if (current > 0) setTaxRateBeforeOff(current);
+                          setTaxOnWithoutRate(false);
+                          void changeTaxRate(0);
+                        } else {
+                          /* Nothing is invented. With no remembered rate the switch
+                             goes on and the box waits for a figure, rather than
+                             guessing a percentage and taxing a customer by it. */
+                          const back = taxRateBeforeOff;
+                          if (back && back > 0) {
+                            setTaxOnWithoutRate(false);
+                            /* Stored as a fraction, typed as a percent — the input
+                               does the same conversion, so this matches it. */
+                            void changeTaxRate(Math.round(back * 100 * 100) / 100);
+                          } else {
+                            setTaxOnWithoutRate(true);
+                          }
+                        }
+                      }}
+                      title={taxOn ? 'Switch sales tax off for this quote' : 'Charge sales tax on materials'}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition disabled:opacity-40 ${
+                        taxOn ? 'bg-emerald-600' : 'bg-[#2A2A2A] border border-[#3A3A3A]'
+                      }`}
+                    >
+                      <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
+                        taxOn ? 'translate-x-6' : 'translate-x-1'
+                      }`} />
+                    </button>
+                    <span className={`text-xs font-bold ${taxOn ? 'text-emerald-300' : 'text-gray-500'}`}>
+                      {taxOn ? 'Charged' : 'Not charged'}
+                    </span>
                     <input
                       type="number"
                       min="0"
@@ -4032,7 +5370,9 @@ export function QuoteToContractEditor({
                       step="0.01"
                       value={Number((((currentQuote as any).taxRate || 0) * 100).toFixed(4))}
                       onChange={(e) => changeTaxRate(Number(e.target.value))}
-                      disabled={savingTax}
+                      /* No typing a rate into a quote that is not charging tax —
+                         the figure would sit there looking applied. */
+                      disabled={savingTax || !taxOn}
                       className="w-24 rounded border border-gray-600 bg-black px-3 py-2 text-right text-sm text-white disabled:opacity-50"
                     />
                     <span className="text-sm text-gray-500">%</span>
@@ -4043,9 +5383,11 @@ export function QuoteToContractEditor({
                   </div>
                   <p className="mt-1.5 text-xs text-gray-500">
                     Materials only — labour is a service and is not taxed, which is what the
-                    estimator, the invoices and the payment schedule all assume. Set it to{' '}
-                    <strong className="text-gray-400">0</strong> where the work is not taxable;
-                    zero is honoured as a decision, not replaced by a default.
+                    estimator, the invoices and the payment schedule all assume.{' '}
+                    {taxOn
+                      ? <>Switch it off where the work is not taxable; off is stored as a
+                          decision, not as a blank, so nothing puts a default back.</>
+                      : <>This quote is not charging tax. Switch it on to enter a rate.</>}
                     {!editMode && ' Saved as soon as you change it.'}
                   </p>
                 </div>
@@ -4770,7 +6112,7 @@ export function QuoteToContractEditor({
                                 description: 'You can now manage vendors and create purchase orders. All materials are visible for internal work.',
                               });
                             }}
-                            className="flex items-center gap-2 px-3 py-1.5 bg-black border border-cyan-500/50 hover:border-cyan-500 hover:shadow-[0_0_10px_rgba(6,182,212,0.3)] text-cyan-400 rounded-lg text-sm font-semibold transition-all"
+                            className={ACTION_QUIET}
                           >
                             <Upload className="w-4 h-4" />
                             Add to Materials Hub
@@ -4790,7 +6132,7 @@ export function QuoteToContractEditor({
                               setPurchaseOrders(materialsByVendor);
                               setShowPurchaseOrders(true);
                             }}
-                            className="flex items-center gap-2 px-3 py-1.5 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_10px_rgba(34,197,94,0.3)] text-green-400 rounded-lg text-sm font-semibold transition-all"
+                            className={ACTION_GO}
                           >
                             <ShoppingCart className="w-4 h-4" />
                             Create PO Lists by Vendor
@@ -4800,7 +6142,7 @@ export function QuoteToContractEditor({
                       {editMode && (
                         <button
                           onClick={() => addMaterial()}
-                          className="flex items-center gap-2 px-3 py-1.5 bg-black border border-blue-500/50 hover:border-blue-500 hover:shadow-[0_0_10px_rgba(59,130,246,0.3)] text-blue-400 rounded-lg text-sm font-semibold transition-all"
+                          className={ACTION_QUIET}
                         >
                           <Plus className="w-4 h-4" />
                           Add Material
@@ -4872,7 +6214,7 @@ export function QuoteToContractEditor({
                               />
                               <button
                                 onClick={() => deleteMaterial(material.id)}
-                                className="p-1.5 bg-black border border-red-500/50 hover:border-red-500 hover:shadow-[0_0_10px_rgba(239,68,68,0.3)] text-red-400 rounded transition-all"
+                                className={ACTION_ICON_DANGER}
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -4930,7 +6272,7 @@ export function QuoteToContractEditor({
                                 <button
                                   onClick={() => findVendorAlternativesForMaterial(material)}
                                   disabled={loadingVendorAlternatives && comparingMaterialId === material.id}
-                                  className="flex items-center gap-2 px-3 py-1.5 bg-black border border-yellow-500/50 hover:border-yellow-500 hover:shadow-[0_0_10px_rgba(234,179,8,0.3)] text-yellow-400 rounded-lg text-xs font-semibold transition-all disabled:opacity-50"
+                                  className={ACTION_QUIET}
                                 >
                                   {loadingVendorAlternatives && comparingMaterialId === material.id ? (
                                     <>
@@ -5045,7 +6387,7 @@ export function QuoteToContractEditor({
                     {editMode && (
                       <button
                         onClick={() => addLabor()}
-                        className="flex items-center gap-2 px-3 py-1.5 bg-black border border-purple-500/50 hover:border-purple-500 hover:shadow-[0_0_10px_rgba(168,85,247,0.3)] text-purple-400 rounded-lg text-sm font-semibold transition-all"
+                        className={ACTION_QUIET}
                       >
                         <Plus className="w-4 h-4" />
                         Add Labor
@@ -5109,7 +6451,7 @@ export function QuoteToContractEditor({
                               />
                               <button
                                 onClick={() => deleteLabor(labor.id)}
-                                className="p-1.5 bg-black border border-red-500/50 hover:border-red-500 hover:shadow-[0_0_10px_rgba(239,68,68,0.3)] text-red-400 rounded transition-all"
+                                className={ACTION_ICON_DANGER}
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -5244,21 +6586,23 @@ export function QuoteToContractEditor({
                     the customer is agreeing to. Hidden either way: anything you have unticked
                     line by line, and your internal notes.
                   </p>
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     {([
                       ['materials', 'Materials', 'Each material and what it costs.'],
                       ['labor', 'Labour', 'Each role and what it costs.'],
                       ['processDetail', 'Process detail', 'The written account of each phase. The phase name and price stay either way.'],
+                      ['paymentSchedule', 'Payment schedule', 'The deposit and the draws, with what triggers each one. Nothing is drawn when the quote has no schedule.'],
                     ] as Array<[string, string, string]>).map(([key, label, blurb]) => {
                       const current = (editedQuote as any)?.customerSections
-                        || { materials: true, labor: true, processDetail: true };
+                        || { materials: true, labor: true, processDetail: true, paymentSchedule: true };
                       const rawMode = current[key];
                       const mode = rawMode === false || rawMode === 'off' ? 'off'
                         : rawMode === 'no-rates' ? 'no-rates' : 'full';
                       const on = mode !== 'off';
-                      /* Process detail has no middle state — there is no half
-                         a paragraph. Only the two line sections cycle. */
-                      const threeWay = key !== 'processDetail';
+                      /* Process detail and the payment schedule have no
+                         middle state — there is no half a paragraph and no
+                         half a draw. Only the two line sections cycle. */
+                      const threeWay = key !== 'processDetail' && key !== 'paymentSchedule';
                       const state = !threeWay
                         ? (on ? { text: 'Shown to the customer', tone: 'text-blue-300' }
                               : { text: 'Not sent at all', tone: 'text-amber-400' })
@@ -5271,7 +6615,7 @@ export function QuoteToContractEditor({
                         <button
                           key={key}
                           type="button"
-                          onClick={() => toggleCustomerSection(key as 'materials' | 'labor' | 'processDetail')}
+                          onClick={() => toggleCustomerSection(key as 'materials' | 'labor' | 'processDetail' | 'paymentSchedule')}
                           disabled={savingSections}
                           className={`rounded-lg border p-3 text-left transition disabled:opacity-60 ${
                             mode === 'full'
@@ -5304,6 +6648,33 @@ export function QuoteToContractEditor({
                     Turning a section off removes it from what the customer is sent — it is not
                     hidden in their browser. Costs stay in the phase totals either way.
                   </p>
+
+                  {/*
+                    THE DISCOUNT, beside the switches that decide what else
+                    the customer sees — because "shown or hidden" is the same
+                    question being asked about it.
+
+                    It writes a grant scoped to this quote rather than a field
+                    on the record, so the plan discount, an administrator's
+                    grants and this one are added up and capped in one place
+                    instead of stacking quietly. See the panel for why.
+                  */}
+                  <div className="mt-5 border-t border-gray-800 pt-4">
+                    <QuoteDiscountPanel
+                      quoteId={String(workRequest.quote?.id || (currentQuote as any)?.id || '')}
+                      customerEmail={String(workRequest.customerEmail || (workRequest as any).clientEmail || (currentQuote as any)?.customerEmail || '')}
+                      jobId={String((currentQuote as any)?.jobId || '') || undefined}
+                      labourShown={Number((currentQuote as any)?.laborSubtotal) || 0}
+                      total={contractTotal}
+                      itemised={(editedQuote as any)?.customerSections?.discount !== false}
+                      onToggleItemised={() => void toggleCustomerSection('discount')}
+                      togglePending={savingSections}
+                      onResolved={setQuoteDiscount}
+                      labourHours={labourHoursOnQuote}
+                      planHours={planHoursDeduction(currentQuote)}
+                      onApplyPlanHours={applyPlanHoursToQuote}
+                    />
+                  </div>
 
                   {/*
                     One line at a time.
@@ -5422,6 +6793,35 @@ export function QuoteToContractEditor({
                       <CalendarDays className="h-5 w-5 text-emerald-400" />
                       Payment schedule
                     </h4>
+
+                  {/*
+                    THE DISCOUNT, ON THE SCHEDULE ITSELF.
+
+                    Eric, 2026-11-30: "when i have discounts added to the quote
+                    it needs to be listed and deducted from payment scheduler".
+
+                    Deducted above — the draws apportion `scheduleBase` — and
+                    listed here, because a schedule whose draws quietly add up
+                    to less than the quote's headline total looks like an
+                    arithmetic fault rather than a discount. The line says
+                    which number the draws are against and why.
+                  */}
+                  {discountAmount > 0 && (() => {
+                    const m = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                    return (
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-sm">
+                      <span className="text-gray-300">
+                        Quote total <span className="tabular-nums text-gray-400">${m(contractTotal)}</span>
+                        {' '}less discount{quoteDiscount?.percent ? ` (${quoteDiscount.percent}% of labour)` : ''}
+                        {' '}<span className="tabular-nums text-emerald-400">−${m(discountAmount)}</span>
+                      </span>
+                      <span className="font-bold text-white">
+                        Draws apportion <span className="tabular-nums">${m(scheduleBase)}</span>
+                      </span>
+                    </div>
+                    );
+                  })()}
+
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="text-xs font-semibold text-gray-400">Deposit</label>
                       <input
@@ -5565,6 +6965,61 @@ export function QuoteToContractEditor({
                                     {draw.status}
                                   </span>
                                 )}
+                                {/*
+                                  BACK TO THE INVOICE THIS DRAW RAISED.
+
+                                  Eric, 2026-11-30: "i can pull that ivoice
+                                  back in the quote editor yet?"
+
+                                  Not until now. Raising an invoice from a draw
+                                  marked it `invoiced` and stored the invoice
+                                  id on it — the trail existed in the data and
+                                  nothing surfaced it, so the only way back was
+                                  to open the invoices page and find it by
+                                  customer name.
+
+                                  It opens THAT invoice: `?invoice=` is read by
+                                  the invoices page, which waits for its list
+                                  to load and then opens the preview. The
+                                  `?project=` filter rides along so that
+                                  closing the preview leaves this job's
+                                  invoices on screen rather than every invoice
+                                  ever raised.
+                                */}
+                                {(draw as any).invoiceId && (
+                                  <a
+                                    href={`/invoices-new?invoice=${encodeURIComponent(String((draw as any).invoiceId))}`
+                                      + `&project=${encodeURIComponent(String(workRequest.id || ''))}`}
+                                    title={`Open invoice ${(draw as any).invoiceId}`}
+                                    className="rounded border border-blue-500/30 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-blue-300 transition hover:bg-blue-500/10"
+                                  >
+                                    view invoice
+                                  </a>
+                                )}
+                                {/*
+                                  WHEN IT WAS PAID, AND WHEN IT WAS ASKED FOR.
+
+                                  Eric, 2026-11-30: "we need to know everywhere
+                                  that a payment was made". A badge reading
+                                  "paid" with no date is the start of the
+                                  question rather than the end of it, and
+                                  "requested" is what stops somebody asking the
+                                  same customer twice in a week.
+                                */}
+                                {draw.status === 'paid' && (draw as any).paidAt && (
+                                  <span className="text-[10px] text-emerald-500/80">
+                                    {new Date((draw as any).paidAt).toLocaleDateString()}
+                                  </span>
+                                )}
+                                {draw.status !== 'paid' && (draw as any).requestedAt && (
+                                  <span
+                                    title={`Asked for on ${new Date((draw as any).requestedAt).toLocaleString()}`
+                                      + ((draw as any).requestedBy ? ` by ${(draw as any).requestedBy}` : '')}
+                                    className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300"
+                                  >
+                                    requested {new Date((draw as any).requestedAt).toLocaleDateString()}
+                                  </span>
+                                )}
                               </div>
                               {draw.status === 'pending' ? (
                                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -5602,13 +7057,37 @@ export function QuoteToContractEditor({
                               {draw.status === 'pending' ? (
                                 <div className="flex items-center justify-end gap-1">
                                   <span className="text-sm font-bold text-gray-500">$</span>
+                                  {/*
+                                    THE BALANCING PAYMENT IS NOT TYPED.
+
+                                    It is whatever the contract has left after
+                                    the payments above it, recomputed on every
+                                    change, so the schedule cannot be stored
+                                    short. Leaving it editable would mean
+                                    typing a figure and watching it spring
+                                    back, which reads as a broken input rather
+                                    than as a rule.
+
+                                    Only when there is something above it to
+                                    balance against: a one-payment schedule has
+                                    to be typeable or it could never be set.
+                                  */}
                                   <input
                                     type="number"
                                     min={0}
                                     step="0.01"
                                     value={draw.amount}
+                                    readOnly={draw.id === balancingDrawId}
+                                    tabIndex={draw.id === balancingDrawId ? -1 : undefined}
+                                    title={draw.id === balancingDrawId
+                                      ? 'The balance — whatever the contract has left after the payments above. Change those and this follows.'
+                                      : undefined}
                                     onChange={(e) => updateDraw(draw.id, 'amount', e.target.value)}
-                                    className="w-28 rounded border border-gray-700 bg-black px-2 py-1 text-right text-sm font-bold text-white focus:border-emerald-500/50 focus:outline-none"
+                                    className={`w-28 rounded border px-2 py-1 text-right text-sm font-bold focus:outline-none ${
+                                      draw.id === balancingDrawId
+                                        ? 'cursor-default border-emerald-700/50 bg-[#0A0A0A] text-emerald-300'
+                                        : 'border-gray-700 bg-black text-white focus:border-emerald-500/50'
+                                    }`}
                                   />
                                   {/*
                                     The share of the contract, because that is
@@ -5617,10 +7096,28 @@ export function QuoteToContractEditor({
                                     nobody wants to work out by hand each time
                                     they nudge an amount.
                                   */}
-                                  {contractTotal > 0 && (
-                                    <span className="w-10 text-right text-[11px] text-gray-500">
-                                      {Math.round((draw.amount / contractTotal) * 100)}%
-                                    </span>
+                                  {scheduleBase > 0 && (
+                                    <div className="flex items-center gap-0.5">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={100}
+                                        step="0.01"
+                                        value={percentOfTotal(draw.amount, scheduleBase)}
+                                        readOnly={draw.id === balancingDrawId}
+                                        tabIndex={draw.id === balancingDrawId ? -1 : undefined}
+                                        onChange={(e) => updateDraw(draw.id, 'percent', e.target.value)}
+                                        className={`w-16 rounded border px-1.5 py-1 text-right text-[11px] focus:outline-none ${
+                                          draw.id === balancingDrawId
+                                            ? 'cursor-default border-emerald-700/50 bg-[#0A0A0A] text-emerald-400/80'
+                                            : 'border-gray-700 bg-black text-gray-300 focus:border-emerald-500/50'
+                                        }`}
+                                        title={draw.id === balancingDrawId
+                                          ? 'Whatever is left of the contract after the payments above'
+                                          : 'Type this payment as a share of the contract — the dollars follow'}
+                                      />
+                                      <span className="text-[11px] text-gray-500">%</span>
+                                    </div>
                                   )}
                                 </div>
                               ) : (
@@ -5660,6 +7157,38 @@ export function QuoteToContractEditor({
                                   >
                                     &darr;
                                   </button>
+                                  {/*
+                                    ASK THE CUSTOMER FOR THIS ONE.
+
+                                    Eric, 2026-11-30: "how can i request the
+                                    final payment there must be step to trigger
+                                    the next payments".
+
+                                    There was no such step. The quote link was
+                                    issued once and carried the deposit; every
+                                    later draw sat here with nothing able to ask
+                                    for it, so a progress payment or a final
+                                    payment had to be chased by phone or turned
+                                    into an invoice — a different document with
+                                    a different number for money the contract
+                                    already describes.
+
+                                    The server prices and validates the draw,
+                                    refuses one already paid, and sends the
+                                    customer a link for exactly that payment by
+                                    email and text. It records the ask on the
+                                    draw, which is what the "requested" badge
+                                    above reads.
+                                  */}
+                                  <button
+                                    type="button"
+                                    onClick={() => void requestPayment(draw.id, draw.label)}
+                                    disabled={requestingDraw !== null || savingSchedule}
+                                    title={`Email and text the customer a link to pay ${draw.label || 'this payment'}`}
+                                    className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 transition hover:bg-emerald-500/10 disabled:opacity-50"
+                                  >
+                                    {requestingDraw === draw.id ? 'Asking…' : 'Request'}
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => removeDraw(draw.id)}
@@ -5668,6 +7197,38 @@ export function QuoteToContractEditor({
                                     className="rounded border border-red-500/40 px-1.5 py-0.5 text-red-400 transition hover:border-red-500 hover:bg-red-500/10 disabled:opacity-30"
                                   >
                                     <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              )}
+                              {/*
+                                THE WAY BACK.
+
+                                An invoiced draw renders a plain number above —
+                                no amount input, no percent, no reorder, no
+                                remove — so without this the row is frozen and
+                                the schedule with it, since the balancing
+                                payment cannot be recomputed around a locked
+                                sibling.
+
+                                Not shown for a PAID draw. Money that has
+                                arrived is a refund, not a recall, and offering
+                                a button that can only be refused is worse than
+                                offering none. The server refuses it too; this
+                                just does not invite it.
+                              */}
+                              {draw.status === 'invoiced' && (
+                                <div className="mt-1.5 flex items-center justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => recallDraw(draw)}
+                                    disabled={recallingDraw === draw.id || savingSchedule}
+                                    title="Void the invoice for this payment and make it editable again. Refused if any of it has been paid."
+                                    className="flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/5 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition hover:border-amber-500 hover:bg-amber-500/15 disabled:opacity-40"
+                                  >
+                                    {recallingDraw === draw.id
+                                      ? <Loader2 className="h-3 w-3 animate-spin" />
+                                      : <Undo2 className="h-3 w-3" />}
+                                    Call invoice back
                                   </button>
                                 </div>
                               )}
@@ -5741,24 +7302,99 @@ export function QuoteToContractEditor({
                         needs telling. Silence here would mean the first person
                         to notice the gap is the customer.
                       */}
+                      {/*
+                        RECEIVED AND OUTSTANDING, which this panel never showed.
+                        Drawn before the schedule-versus-contract line below,
+                        because "what do they still owe" is the question being
+                        asked and "does the schedule foot" is the bookkeeping
+                        behind it.
+                      */}
+                      {progress && (Number(progress.paidTotal) > 0 || Number(progress.pendingCount) > 0) && (() => {
+                        const fmt = (n: number) => Number(n || 0)
+                          .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                        const paid = Number(progress.paidTotal) || 0;
+                        const left = Number(progress.remaining) || 0;
+                        const settled = left <= 0.005 && paid > 0;
+                        return (
+                          <div className="mt-3 rounded-xl border border-[#2A2A2A] bg-[#0F0F0F] p-3">
+                            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                              <span className={`text-sm font-bold ${settled ? 'text-emerald-300' : 'text-gray-200'}`}>
+                                {settled ? 'Paid in full' : `${fmt(left)} outstanding`}
+                              </span>
+                              <span className="text-xs text-gray-500">
+                                ${fmt(paid)} received of ${fmt(progress.contractTotal)}
+                              </span>
+                            </div>
+                            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#1A1A1A]">
+                              <div
+                                className={`h-full rounded-full ${settled ? 'bg-emerald-500' : 'bg-orange-500'}`}
+                                style={{ width: `${Math.min(100, Math.max(0, Number(progress.percentPaid) || 0))}%` }}
+                              />
+                            </div>
+                            {progress.lastPaid && (
+                              <p className="mt-2 text-[11px] text-gray-500">
+                                Last payment ${fmt(progress.lastPaid.amount)}
+                                {progress.lastPaid.label ? ` — ${progress.lastPaid.label}` : ''}
+                                {progress.lastPaid.at ? ` on ${new Date(progress.lastPaid.at).toLocaleDateString()}` : ''}
+                              </p>
+                            )}
+                            {/* A payment opened and never completed. Shown because it is
+                               money that may already have left the customer. */}
+                            {Number(progress.pendingCount) > 0 && (
+                              <p className="mt-1 text-[11px] text-amber-400">
+                                {progress.pendingCount} payment{Number(progress.pendingCount) === 1 ? '' : 's'} started
+                                {' '}and never confirmed.{' '}
+                                {/* Offered here because this is where the doubt is. */}
+                                <button
+                                  type="button"
+                                  onClick={reconcilePayments}
+                                  disabled={reconciling}
+                                  className="underline decoration-dotted hover:text-amber-300 disabled:opacity-50"
+                                >
+                                  {reconciling ? 'Asking Stripe…' : 'Ask Stripe whether they were paid'}
+                                </button>
+                              </p>
+                            )}
+                            {/* The books and the agreement disagreeing is not a
+                               rounding error; `paymentProgress` reports it rather
+                               than smoothing it over, so this says it out loud. */}
+                            {progress.discrepancy && (
+                              <p className="mt-1 text-[11px] text-amber-400">{progress.discrepancy}</p>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {(() => {
                         const drawn = scheduleTotal(paymentSchedule);
-                        const gap = Math.round((drawn - contractTotal) * 100) / 100;
+                        const gap = Math.round((drawn - scheduleBase) * 100) / 100;
                         const fmt = (n: number) =>
                           n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                         return gap === 0 ? (
                           <p className="mt-3 flex items-center gap-2 text-xs text-emerald-400">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            The draws add up to the contract total of ${fmt(contractTotal)}.
+                            The draws add up to the contract total of ${fmt(scheduleBase)}.
                           </p>
                         ) : (
                           <p className="mt-3 flex items-start gap-2 text-xs text-amber-400">
                             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                             <span>
                               This schedule bills ${fmt(drawn)} against a contract of
-                              {' '}${fmt(contractTotal)} — a difference of ${fmt(Math.abs(gap))}.
-                              The quote has changed since the schedule was built. Rebuild it
-                              before raising any more invoices.
+                              {' '}${fmt(scheduleBase)} — a difference of ${fmt(Math.abs(gap))}.
+                              {' '}
+                              {/*
+                                Offered rather than done. A gap is sometimes a
+                                typo in a percentage and sometimes a quote that
+                                moved under a schedule somebody negotiated, and
+                                those want different answers — so this says what
+                                it would do and waits to be asked.
+                              */}
+                              <button
+                                onClick={balanceSchedule}
+                                className="underline decoration-dotted hover:text-amber-300"
+                              >
+                                Put the difference on the last payment
+                              </button>
+                              , or rebuild the schedule from the phases.
                             </span>
                           </p>
                         );
@@ -5824,7 +7460,7 @@ export function QuoteToContractEditor({
                     {editMode && (
                       <button
                         onClick={addProcessStep}
-                        className="flex items-center gap-2 px-3 py-1.5 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_10px_rgba(34,197,94,0.3)] text-green-400 rounded-lg text-sm font-semibold transition-all"
+                        className={ACTION_GO}
                       >
                         <Plus className="w-4 h-4" />
                         Add Step
@@ -5884,7 +7520,7 @@ export function QuoteToContractEditor({
                               />
                               <button
                                 onClick={() => deleteProcessStep(step.id)}
-                                className="p-2 bg-black border border-red-500/50 hover:border-red-500 hover:shadow-[0_0_10px_rgba(239,68,68,0.3)] text-red-400 rounded transition-all"
+                                className={ACTION_ICON_DANGER}
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -5941,6 +7577,24 @@ export function QuoteToContractEditor({
                 </div>
               )}
 
+              {/*
+                * THE DECK THAT IS THERE NOW.
+                *
+                * Beside the quote it feeds, because Eric works from here: "i am
+                * going to do most of my work out of the quote editor so lets
+                * make sure everyhthing is getting triggered from there".
+                *
+                * Only for a job whose words mention a deck — see
+                * `looksLikeDeck`. It reads the customer's own video, so it needs
+                * a work request to hang the survey off.
+                */}
+              {looksLikeDeck && workRequest.id && (
+                <DeckSurveyPanel
+                  workRequestId={String(workRequest.id)}
+                  onOpenInDesigner={openDeckInDesigner}
+                />
+              )}
+
               {/* Materials Hub & Schedule Builder - Only in Process Tab when editing */}
               {(!editMode || quoteEditTab === 'process') && editMode && editedQuote && (
                 <QuoteProcessEnhancements
@@ -5974,7 +7628,7 @@ export function QuoteToContractEditor({
                       <button
                         onClick={loadSubcontractorBids}
                         disabled={loadingBids}
-                        className="flex items-center gap-2 px-4 py-2 bg-black border border-blue-500/50 hover:border-blue-500 hover:shadow-[0_0_15px_rgba(59,130,246,0.5)] text-blue-400 rounded-lg font-semibold transition-all disabled:opacity-50"
+                        className={ACTION_QUIET_LG}
                       >
                         {loadingBids ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -6016,7 +7670,7 @@ export function QuoteToContractEditor({
                     <button
                       onClick={handlePostToBidRoom}
                       disabled={postingBid || !chosenProviders.size || !postingOrgId}
-                      className="flex items-center gap-2 rounded-lg border border-[#ea580c]/50 bg-black px-4 py-2 text-sm font-bold text-[#ea580c] transition-all hover:border-[#ea580c] hover:shadow-[0_0_15px_rgba(234,88,12,0.4)] disabled:cursor-not-allowed disabled:opacity-40"
+                      className={`${ACTION_PRIMARY} disabled:cursor-not-allowed`}
                     >
                       {postingBid ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                       {postingBid
@@ -6119,11 +7773,11 @@ export function QuoteToContractEditor({
                             Submitted: {new Date(bid.submittedAt).toLocaleString()}
                           </div>
                           <div className="flex items-center gap-2">
-                            <button className="flex items-center gap-1 px-3 py-1.5 bg-black border border-green-500/50 hover:border-green-500 hover:shadow-[0_0_10px_rgba(34,197,94,0.3)] text-green-400 rounded text-sm font-semibold transition-all">
+                            <button className={ACTION_GO}>
                               <ThumbsUp className="w-3 h-3" />
                               Accept
                             </button>
-                            <button className="flex items-center gap-1 px-3 py-1.5 bg-black border border-red-500/50 hover:border-red-500 hover:shadow-[0_0_10px_rgba(239,68,68,0.3)] text-red-400 rounded text-sm font-semibold transition-all">
+                            <button className={ACTION_DANGER}>
                               <ThumbsDown className="w-3 h-3" />
                               Decline
                             </button>
@@ -6163,7 +7817,11 @@ export function QuoteToContractEditor({
                     )}
                     <div>
                       <div className="text-2xl font-bold text-white capitalize">
-                        {currentQuote.approvalStatus.replace('-', ' ')}
+                        {/* Null until somebody approves or a deposit lands, and this
+                            threw on it: Michael's quote carried approvalStatus: null
+                            while his job was active. Reads as 'pending', which is
+                            what an unanswered approval is. */}
+                        {(currentQuote.approvalStatus || 'pending').replace('-', ' ')}
                       </div>
                       {currentQuote.approvedAt && (
                         <div className="text-sm text-gray-400">
@@ -6181,14 +7839,20 @@ export function QuoteToContractEditor({
                   )}
                 </div>
 
-                {/* Customer Info */}
-                <div className="grid grid-cols-2 gap-4 mb-6">
+                {/*
+                  Customer Info — stacked on a phone, for the same reason as
+                  the contract cards below. Worse here, in fact: an email
+                  address contains no spaces, so in a 140px column it does not
+                  wrap, it breaks mid-word or runs out of the card.
+                */}
+                <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="bg-gradient-to-br from-[#0A0A0A] to-[#1a1a1a] border border-gray-700 rounded-lg p-4">
                     <div className="flex items-center gap-2 mb-2">
                       <Mail className="w-4 h-4 text-[#ea580c]" />
                       <div className="text-sm text-gray-400">Email</div>
                     </div>
-                    <div className="text-white font-semibold">{workRequest.customerEmail}</div>
+                    {/* `break-all`, because an address has no space to break at. */}
+                    <div className="break-all font-semibold text-white">{workRequest.customerEmail}</div>
                   </div>
                   {workRequest.customerPhone && (
                     <div className="bg-gradient-to-br from-[#0A0A0A] to-[#1a1a1a] border border-gray-700 rounded-lg p-4">
@@ -6268,7 +7932,7 @@ export function QuoteToContractEditor({
                     <button
                       onClick={() => handleSendToCustomer()}
                       disabled={loading}
-                      className="flex-1 flex items-center justify-center gap-2 px-6 py-3 bg-black border border-[#ea580c]/50 hover:border-[#ea580c] hover:shadow-[0_0_15px_rgba(234,88,12,0.5)] text-[#ea580c] rounded-lg font-semibold transition-all disabled:opacity-50"
+                      className={`${ACTION_PRIMARY} flex-1 px-6 py-3`}
                     >
                       {loading ? (
                         <Loader2 className="w-5 h-5 animate-spin" />
@@ -6285,7 +7949,7 @@ export function QuoteToContractEditor({
                     {/* Contract Type Selection */}
                     {!currentQuote.contractTypeSelected ? (
                       <div className="space-y-4">
-                        <div className="bg-gradient-to-br from-purple-500/10 to-blue-500/10 border-2 border-purple-500/50 rounded-xl p-6">
+                        <div className="rounded-xl border-2 border-purple-500/50 bg-gradient-to-br from-purple-500/10 to-blue-500/10 p-4 sm:p-6">
                           <div className="flex items-center gap-3 mb-4">
                             <Sparkles className="w-8 h-8 text-purple-400" />
                             <div>
@@ -6294,7 +7958,27 @@ export function QuoteToContractEditor({
                             </div>
                           </div>
                           
-                          <div className="grid grid-cols-2 gap-4">
+                          {/*
+                            ONE COLUMN ON A PHONE.
+
+                            Eric, 2026-11-30: "the two contract button are not
+                            legablie the coloums are really long and the words
+                            go vertical."
+
+                            `grid-cols-2` with no breakpoint. At 390px the two
+                            cards get about 95px of text width each once the
+                            page padding, the card's own p-6 and the gap are
+                            taken out — so "Soroban", "BLOCKCHAIN" and
+                            "milestones" have nowhere to break and wrap one
+                            letter per line, which is the vertical text. The
+                            columns then run the height of the screen.
+
+                            Stacked below `sm`, side by side above it. The
+                            padding and the 64px icons come down on small
+                            screens too, because they were most of what was
+                            squeezing the words.
+                          */}
+                          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                             {/* Standard Contract */}
                             <button
                               onClick={() => {
@@ -6313,11 +7997,11 @@ export function QuoteToContractEditor({
                                   description: 'Traditional contract with manual milestone tracking'
                                 });
                               }}
-                              className="group bg-gradient-to-br from-blue-500/10 to-blue-600/10 border-2 border-blue-500/50 hover:border-blue-400 hover:shadow-[0_0_20px_rgba(59,130,246,0.4)] rounded-xl p-6 transition-all"
+                              className="group bg-gradient-to-br from-blue-500/10 to-blue-600/10 border-2 border-blue-500/50 hover:border-blue-400 hover:shadow-[0_0_20px_rgba(59,130,246,0.4)] rounded-xl p-5 sm:p-6 transition-all"
                             >
                               <div className="flex flex-col items-center text-center">
-                                <FileText className="w-16 h-16 text-blue-400 mb-4 group-hover:scale-110 transition-transform" />
-                                <h5 className="text-lg font-bold text-white mb-2">Standard Contract</h5>
+                                <FileText className="mb-4 h-12 w-12 text-blue-400 transition-transform group-hover:scale-110 sm:h-16 sm:w-16" />
+                                <h5 className="mb-2 text-balance text-lg font-bold text-white">Standard Contract</h5>
                                 <p className="text-sm text-gray-400 mb-4">
                                   Traditional legal contract with manual payment processing and milestone tracking
                                 </p>
@@ -6360,7 +8044,7 @@ export function QuoteToContractEditor({
                                   description: 'Blockchain-powered contract with automated escrow and payments'
                                 });
                               }}
-                              className="group bg-gradient-to-br from-purple-500/10 to-purple-600/10 border-2 border-purple-500/50 hover:border-purple-400 hover:shadow-[0_0_20px_rgba(168,85,247,0.4)] rounded-xl p-6 transition-all relative overflow-hidden"
+                              className="group bg-gradient-to-br from-purple-500/10 to-purple-600/10 border-2 border-purple-500/50 hover:border-purple-400 hover:shadow-[0_0_20px_rgba(168,85,247,0.4)] rounded-xl p-5 sm:p-6 transition-all relative overflow-hidden"
                             >
                               <div className="absolute top-2 right-2">
                                 <span className="px-2 py-1 bg-purple-500 text-white text-xs font-bold rounded-full">
@@ -6368,8 +8052,8 @@ export function QuoteToContractEditor({
                                 </span>
                               </div>
                               <div className="flex flex-col items-center text-center">
-                                <Sparkles className="w-16 h-16 text-purple-400 mb-4 group-hover:scale-110 transition-transform" />
-                                <h5 className="text-lg font-bold text-white mb-2">Soroban Smart Contract</h5>
+                                <Sparkles className="mb-4 h-12 w-12 text-purple-400 transition-transform group-hover:scale-110 sm:h-16 sm:w-16" />
+                                <h5 className="mb-2 text-balance text-lg font-bold text-white">Soroban Smart Contract</h5>
                                 <p className="text-sm text-gray-400 mb-4">
                                   Blockchain-based contract on Stellar network with automated escrow and milestone payments
                                 </p>
@@ -6477,6 +8161,17 @@ export function QuoteToContractEditor({
                 className="px-6 py-2 bg-black border border-gray-600 hover:border-gray-500 text-gray-400 hover:text-white rounded-lg font-semibold transition-all"
               >
                 Close
+              </button>
+              <button
+                onClick={handleAcceptAsActiveJob}
+                disabled={activating || jobIsActive}
+                title={jobIsActive
+                  ? `This job is already ${wrStatus}.`
+                  : 'Put this job on the active list so it can be scheduled.'}
+                className="flex items-center gap-2 px-6 py-2 rounded-lg font-semibold transition-all border border-emerald-600 text-emerald-300 hover:bg-emerald-600 hover:text-white disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-emerald-300 disabled:cursor-not-allowed"
+              >
+                <CheckCircle2 className="w-5 h-5" />
+                {jobIsActive ? 'Active job' : activating ? 'Accepting…' : 'Accept as active job'}
               </button>
               {currentQuote.approvalStatus === 'approved' && currentQuote.contractTypeSelected && (
                 <button
@@ -6726,8 +8421,20 @@ export function QuoteToContractEditor({
           customerName={workRequest.customerName}
           customerEmail={workRequest.customerEmail}
           sending={loading}
+          alreadyEmailed={unpricedSend.origin === 'email'}
           onCancel={() => setUnpricedSend(null)}
-          onSendAnyway={() => handleSendToCustomer(true)}
+          onSendAnyway={() => {
+            if (unpricedSend.origin === 'email') {
+              // The customer already has it; this records that they do.
+              void markQuoteSent(true).then((ok) => {
+                setUnpricedSend(null);
+                if (ok) toast.success('Recorded as sent.');
+                else toast.error('Could not record it as sent.');
+              });
+              return;
+            }
+            void handleSendToCustomer(true);
+          }}
         />
       )}
     </>

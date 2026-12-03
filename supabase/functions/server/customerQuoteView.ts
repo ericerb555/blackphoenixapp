@@ -104,6 +104,30 @@ export interface CustomerCredit {
   note: string;
 }
 
+/** One payment the customer is being asked to make, and what triggers it. */
+export interface CustomerDraw {
+  /**
+   * The draw's own id, so the customer can PAY this one.
+   *
+   * Eric, 2026-11-29: "yes do the link for the final payment too". The
+   * approval page posts a `drawId` to `quotes/by-token/:token/pay` and the
+   * server prices that draw off the stored schedule. Without the id here the
+   * page has nothing to name, so it renumbered the list `draw-1`, `draw-2`
+   * for React keys and there was no way back to the real schedule — the
+   * final-payment button could not have worked at all.
+   *
+   * Safe to send. It is an opaque schedule label, not a credential: the route
+   * validates it against this quote's own schedule, and the holder of the
+   * token is already authorised for this quote and nothing else. It discloses
+   * no rate, no margin and no cost.
+   */
+  id: string;
+  label: string;
+  trigger: string;
+  amount: number;
+  status: string;
+}
+
 export interface CustomerQuote {
   id: string;
   quoteNumber: string;
@@ -119,6 +143,10 @@ export interface CustomerQuote {
   /** What the home owner is supplying. Deducted from the materials figure. */
   credits: CustomerCredit[];
   creditsSubtotal: number;
+  /** The deposit and the draws, when the quote carries a schedule and shows it. */
+  paymentSchedule: CustomerDraw[];
+  /** Hours spent from their maintenance plan, when any were. */
+  planHours: { planName: string; hours: number; rate: number; amount: number } | null;
   /** Materials at the customer's price — markup spread in, tax not. */
   materialsSubtotal: number;
   /** Labour at the customer's price. */
@@ -197,6 +225,10 @@ export interface CustomerSections {
   labor: boolean;
   /** The written account of each phase, as opposed to just its name. */
   processDetail: boolean;
+  /** The deposit and the per-phase draws. */
+  paymentSchedule: boolean;
+  /** Whether the saving is itemised. Never whether it is applied. */
+  discount: boolean;
 }
 
 /**
@@ -235,7 +267,7 @@ const sectionsOf = (quote: any): CustomerSections => {
    * line switches off with the phase text left alone.
    */
   if (!s && String(quote?.lineDetail || '').trim() === 'phase-totals') {
-    return { materials: false, labor: false, processDetail: true };
+    return { materials: false, labor: false, processDetail: true, paymentSchedule: true, discount: true };
   }
   const m = sectionModes(quote);
   return {
@@ -244,6 +276,19 @@ const sectionsOf = (quote: any): CustomerSections => {
     materials: m.materials !== 'off',
     labor: m.labor !== 'off',
     processDetail: s?.processDetail !== false,
+    /*
+     * The payment schedule. Absent means shown, like the three above.
+     *
+     * THE SAME PREDICATE RUNS IN THE BROWSER, in
+     * `src/app/lib/quotePdfSelection.ts`, which cannot be imported here —
+     * this is a Deno function outside the app build. The two are asserted to
+     * agree in `tests/quotePaymentSchedule.test.ts`, because a switch that
+     * hides the schedule on the PDF and sends it down the share link would
+     * be precisely the failure the header of this file exists to prevent.
+     */
+    paymentSchedule: s?.paymentSchedule !== false,
+    /* Itemised, not applied — see the note in quoteDoc.ts. */
+    discount: s?.discount !== false,
   };
 };
 
@@ -526,6 +571,54 @@ export function customerQuoteView(quote: any): CustomerQuote {
     })),
     creditsSubtotal: Math.abs(num(quote?.creditsSubtotal)),
     /**
+     * HOURS SPENT FROM THEIR PLAN, and what they were worth.
+     *
+     * NOT behind a section switch, for the same reason credits are not: it
+     * is money coming OFF their bill for something they already pay for, and
+     * a deduction a customer cannot see itemised is the one thing guaranteed
+     * to produce a phone call. Hiding it would also hide the hours leaving
+     * their bank, which is their property.
+     */
+    planHours: quote?.planHours && num(quote.planHours.hours) > 0
+      ? {
+          planName: str(quote.planHours.planName) || 'your maintenance plan',
+          hours: num(quote.planHours.hours),
+          rate: num(quote.planHours.rate),
+          amount: num(quote.planHours.amount),
+        }
+      : null,
+    /**
+     * HOW THE TOTAL GETS PAID — the deposit and the draws.
+     *
+     * Eric, 2026-11-21: "can we add the payment schedule to the quote please
+     * maybe give me the option to add or hide".
+     *
+     * The schedule has existed on the record for a while and never reached
+     * the customer: this allowlist did not name it, so the approval page
+     * computed a deposit and a balance of its own and the quote's real draws
+     * stayed in the office. That is the allowlist working as designed — a
+     * forgotten field is a missing section rather than a leak — and this is
+     * the field being added on purpose.
+     *
+     * Only four values travel. `phaseValue` and `depositCredit` are the
+     * arithmetic of working the deposit off; they are for whoever built the
+     * split, and on a customer's document they are two more numbers that do
+     * not sum to anything being asked for. `invoiceId` is an internal
+     * identifier and stays here.
+     */
+    paymentSchedule: sections.paymentSchedule
+      ? (Array.isArray(quote?.paymentSchedule) ? quote.paymentSchedule : []).map((draw: any) => ({
+          /* Needed to pay this draw from the link — see CustomerDraw. */
+          id: str(draw?.id),
+          label: str(draw?.label) || str(draw?.phase) || 'Payment',
+          trigger: str(draw?.trigger),
+          amount: num(draw?.amount),
+          status: ['pending', 'invoiced', 'paid'].includes(String(draw?.status))
+            ? String(draw.status)
+            : 'pending',
+        }))
+      : [],
+    /**
      * The sections at the customer's price, summing to `preTaxTotal`.
      *
      * Still never recomputed — `totalCost` below is the stored figure and
@@ -613,4 +706,55 @@ export function customerQuoteSummary(quote: any) {
     quote_approved: quote?.quote_approved === true,
     approvalUrl: String(quote?.approvalUrl || ''),
   };
+}
+
+/**
+ * The labour figure the customer was actually SHOWN — the base a discount
+ * comes off.
+ *
+ * WHY IT LIVES HERE AND DELEGATES
+ *
+ * `labourDiscountAmount` in `discounts.ts` states its contract: "the labour
+ * figure passed in is the one the CUSTOMER SEES, markup included, so the
+ * percentage divides into the row printed above the discount." Three places
+ * answered that question and they did not agree:
+ *
+ *   acceptance   `customerQuoteView(quote).laborSubtotal`  22,762.91  ← right
+ *   the PDF      `share * atCustomerPrice(laborSubtotal)`  15,442.80
+ *   the editor   `laborSubtotal`, bare                     15,140.00
+ *
+ * Measured on Michael Saverse's quote, 2026-11-30, with his 10% "Family"
+ * grant. The acceptance stamp is the one that counts — it is the figure printed
+ * on the document he read and the basis of the `agreedTotal` he then paid
+ * $17,000 against:
+ *
+ *     agreedDiscount: { percent: 10, amount: 2276.29, labourShown: 22762.91 }
+ *     agreedTotal:    51,269.18
+ *
+ * The other two produced smaller discounts, so his payment schedule billed
+ * 52,031.47 — 762.29 above what he had agreed. Eric: "the difference is the
+ * discount so place make the scheduler add that into the total."
+ *
+ * `atCustomerPrice` was the wrong tool for it: it scales by the markup FACTOR
+ * (1.02 here, overhead plus contingency), while the customer's labour row
+ * carries labour's apportioned share of the whole total — burden and margin
+ * spread across the lines, which is 1.5035 on this quote. The difference
+ * between those two is not small and is not a rounding question.
+ *
+ * It belongs in this file because this file already computes it, and because
+ * `quoteCustomerPrice.ts` cannot ask: that module is imported BY this one, so
+ * putting it there would close a cycle.
+ */
+export function customerLabourOf(quote: any): number {
+  if (!quote) return 0;
+  try {
+    return num(customerQuoteView(quote)?.laborSubtotal);
+  } catch {
+    /*
+     * The view can refuse a malformed quote. A discount base of zero means no
+     * discount, which is the safe direction: it bills the customer the full
+     * figure rather than inventing a reduction nobody approved.
+     */
+    return 0;
+  }
 }

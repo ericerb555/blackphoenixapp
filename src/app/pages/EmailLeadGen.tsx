@@ -14,6 +14,7 @@ import { motion } from 'motion/react';
 import { publicAnonKey } from '../utils/supabase/info';
 import { authedHeadersOrAnon } from "../utils/authHeaders";
 import { API_BASE_URL } from '../lib/apiConfig';
+import { SENDS_FROM } from '../lib/companyContact';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -555,7 +556,7 @@ export default function EmailLeadGen() {
                 : <><Zap className="w-4 h-4" /> AI Write & Send Email</>}
             </button>
 
-            <p className="text-xs text-gray-600 text-center">GPT-4o-mini writes a personalized email based on this lead's behavior, then Resend delivers it from hello@theblackphoenixcompany.com</p>
+            <p className="text-xs text-gray-600 text-center">GPT-4o-mini writes a personalized email based on this lead's behavior, then Resend delivers it from {SENDS_FROM}</p>
           </div>
         </div>
       )}
@@ -626,7 +627,7 @@ export default function EmailLeadGen() {
             {/* Summary */}
             <div className="p-4 rounded-xl bg-[#0A0A0A] border border-[#2A2A2A]">
               <p className="text-sm text-gray-400">
-                This will send <strong className="text-white">{blastType === 'all' ? stats.total : blastFilter === 'hot' ? stats.hot : blastFilter === 'warm' ? stats.warm : stats.cold} emails</strong> — one AI-personalized email per lead from <strong className="text-white">hello@theblackphoenixcompany.com</strong>
+                This will send <strong className="text-white">{blastType === 'all' ? stats.total : blastFilter === 'hot' ? stats.hot : blastFilter === 'warm' ? stats.warm : stats.cold} emails</strong> — one AI-personalized email per lead from <strong className="text-white">{SENDS_FROM}</strong>
               </p>
             </div>
 

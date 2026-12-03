@@ -64,6 +64,7 @@ import OnCallPricingAdmin from '../components/OnCallPricingAdmin';
 import TrashRatesPanel from '../components/owner/TrashRatesPanel';
 import JunkLinksPanel from '../components/owner/JunkLinksPanel';
 import JunkEstimatesPanel from '../components/owner/JunkEstimatesPanel';
+import JunkPricerActivityPanel from '../components/owner/JunkPricerActivityPanel';
 import TipsPanel from '../components/owner/TipsPanel';
 import InsurancePanel from '../components/owner/InsurancePanel';
 import RefundsPanel from '../components/owner/RefundsPanel';
@@ -151,13 +152,69 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
     checkAuth();
   }, []);
 
-  const [activeTab, setActiveTab] = useState<MainTab>('overview');
+  /**
+   * THE TAB CAN BE LINKED TO.
+   *
+   * Eric, 2026-12-02, about the alert for four junk price requests: "when i
+   * click it it brings me to the pricer it self? it should bring me to veiw
+   * the requests?"
+   *
+   * It did, because there was nowhere better to send him. The requests are
+   * shown by `JunkPricerActivityPanel`, which lives in this page's
+   * `trash-rates` tab — and this page read no query string at all, so no
+   * link could open it. A light that lands somebody on the wrong screen is
+   * barely better than no light.
+   *
+   * Read once, at mount. Not kept in sync with the URL afterwards: the tabs
+   * set their own state and a watcher would fight them.
+   */
+  const [activeTab, setActiveTab] = useState<MainTab>(() => {
+    try {
+      const asked = new URLSearchParams(window.location.search).get('tab');
+      return asked ? (asked as MainTab) : 'overview';
+    } catch {
+      return 'overview';
+    }
+  });
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
   const [showGiftModal, setShowGiftModal] = useState(false);
   const [showGiftManagement, setShowGiftManagement] = useState(false);
   const [giftTargetSub, setGiftTargetSub] = useState<SupabaseData.Subscription | null>(null);
   const [subscriptions, setSubscriptions] = useState<SupabaseData.Subscription[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
+
+  /**
+   * How many alerts are actually unread — see the note on the Admin Alerts tab.
+   *
+   * Polled rather than fetched once, because the point of this number is to
+   * change while somebody is looking at the screen: a deposit lands, the badge
+   * moves. A minute is often enough for that and rare enough not to matter.
+   *
+   * A failure leaves the count alone. A badge that drops to zero because one
+   * request failed would say "nothing needs you" at exactly the wrong moment.
+   */
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    const read = async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) return;
+        const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/notifications/admin-alerts`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        const data = await res.json().catch(() => null);
+        if (!live || !res.ok || !Array.isArray(data?.alerts)) return;
+        setUnreadAlerts(data.alerts.filter((a: any) => String(a?.status || 'unread') !== 'read').length);
+      } catch {
+        /* Leave the count as it was. */
+      }
+    };
+    void read();
+    const timer = setInterval(read, 60_000);
+    return () => { live = false; clearInterval(timer); };
+  }, []);
   const [pendingAccessRequests, setPendingAccessRequests] = useState(0);
   const [showFreePortalInvite, setShowFreePortalInvite] = useState(false);
   const [sendingFreePortalInvite, setSendingFreePortalInvite] = useState(false);
@@ -486,7 +543,22 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
     { id: 'overview' as MainTab, label: 'Overview', icon: LayoutDashboard },
     { id: 'companies' as MainTab, label: 'Companies', icon: Building2, badge: companies.length },
     { id: 'roles' as MainTab, label: 'Team & Access', icon: Key },
-    { id: 'alerts' as MainTab, label: 'Admin Alerts', icon: Bell, badge: '3' },
+    /**
+     * THE REAL UNREAD COUNT, not the number three.
+     *
+     * Eric, 2026-11-30: "in the command center we dont have enough
+     * notifications that we can see in the app once this happens".
+     *
+     * This badge was the literal string '3'. It said three whether there were
+     * none, one or ninety — so the one number on the command centre that
+     * exists to say "something needs you" was decoration, and a real alert
+     * arriving changed nothing on screen. Worse than absent: a badge that
+     * never moves is a badge you stop looking at.
+     *
+     * Undefined rather than 0 when there is nothing, so the chip disappears
+     * instead of reading "0".
+     */
+    { id: 'alerts' as MainTab, label: 'Admin Alerts', icon: Bell, badge: unreadAlerts || undefined },
     { id: 'review-queue' as MainTab, label: 'Waiting for Approval', icon: CheckCircle },
     { id: 'notifications' as MainTab, label: 'Notification Recipients', icon: Mail },
     { id: 'transfers' as MainTab, label: 'Transfer Approvals', icon: RefreshCw },
@@ -642,7 +714,7 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
         style={{ top: 'var(--app-header-h, 0px)' }}
       >
         <div className="max-w-[1920px] mx-auto px-6">
-          <div className="flex gap-1 overflow-x-auto scrollbar-thin scrollbar-thumb-[#2A2A2A] scrollbar-track-transparent">
+          <div className="flex gap-2 sm:gap-1 overflow-x-auto scrollbar-thin scrollbar-thumb-[#2A2A2A] scrollbar-track-transparent">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               return (
@@ -838,12 +910,12 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
             <DollarSign className="w-7 h-7 text-[#ea580c] mx-auto mb-3" />
             <div className="text-white font-semibold text-lg">Pricing has moved</div>
             <p className="text-zinc-400 text-sm mt-2 max-w-md mx-auto">
-              Plans, add-ons and their Stripe prices are now edited in Cohort
-              Management, alongside a catalogue view that says what can actually
+              Plans, add-ons and their Stripe prices are edited in Pricing and
+              Packages, alongside a catalogue view that says what can actually
               be bought and what is blocked.
             </p>
             <button
-              onClick={() => (onNavigate ? onNavigate('cohort-management') : (window.location.href = '/cohort-management'))}
+              onClick={() => (onNavigate ? onNavigate('pricing-and-packages') : (window.location.href = '/pricing-and-packages'))}
               className="mt-4 px-4 py-2 rounded-lg bg-[#ea580c] hover:bg-[#f97316] text-white text-sm font-medium"
             >
               Open pricing
@@ -869,6 +941,17 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
             <JunkEstimatesPanel />
             <TrashRatesPanel />
             <JunkLinksPanel />
+            {/*
+              And last, the figures across all of them.
+
+              It was briefly a page of its own at `/junk-pricer-activity`.
+              Eric: *"the junk pricer activity show only be in the owner
+              dash"* — so the route is gone. It sits at the BOTTOM for the
+              same reason the queue sits at the top: the queue has somebody
+              waiting at the other end, the rates and links spend money, and
+              this is the thing you read when none of that needs doing.
+            */}
+            <JunkPricerActivityPanel />
           </div>
         )}
         {activeTab === 'tips' && <TipsPanel />}

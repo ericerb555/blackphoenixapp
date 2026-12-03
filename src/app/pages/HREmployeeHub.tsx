@@ -173,6 +173,27 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
   // from the figures above until somebody says when the person actually
   // finished. Until then payroll is short and this is the only place that says
   // why, so it sits in front of the payroll runs rather than below them.
+  /**
+   * THE TIMESHEET ITSELF, AND A WAY TO ENTER A DAY THAT HAS ALREADY HAPPENED.
+   *
+   * Eric, 2026-12-01: *"can i add day from the past and approve them"* — then
+   * *"we need a place in the app i can do this?"*. The server routes existed
+   * (`POST /entries/manual`, `POST /entries/:id/approve`) and nothing in the
+   * app called either, so hours a crew worked on a Saturday nobody clocked
+   * could not be entered at all, and nothing that WAS clocked could be
+   * approved. Payroll was reading a number no screen could change.
+   *
+   * It lives on the payroll tab beside the held shifts, because those are the
+   * same job: the shifts between what the clock recorded and what somebody
+   * actually worked.
+   */
+  const [sheet, setSheet] = useState<any[]>([]);
+  const [sheetLoading, setSheetLoading] = useState(false);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [addingDay, setAddingDay] = useState(false);
+  const [daySaving, setDaySaving] = useState(false);
+  const [day, setDay] = useState({ employeeId: '', date: '', start: '07:00', finish: '15:30', breakMinutes: '30', note: '' });
+
   const [heldShifts, setHeldShifts] = useState<HeldShift[]>([]);
   const [fixingId, setFixingId] = useState<string | null>(null);
   const [finishDraft, setFinishDraft] = useState('');
@@ -334,6 +355,86 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
     }
   }
 
+  /** Every recorded shift, newest first. Admin, so this is everybody's. */
+  async function loadSheet() {
+    setSheetLoading(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) return;
+      const res = await fetch(`${TIME_API(projectId)}/entries`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      setSheet(Array.isArray(json?.entries) ? json.entries : []);
+    } catch {
+      /* The figures above still stand; a failed list is not worth a toast on
+         every page load. */
+    } finally {
+      setSheetLoading(false);
+    }
+  }
+
+  /**
+   * Enter a day that has already happened.
+   *
+   * Every rule that matters — no future dates, no overlapping a shift already
+   * on the timesheet, nothing past the sixteen-hour ceiling — is the server's,
+   * in `POST /entries/manual`. This form only has to send what somebody read
+   * off a paper timesheet and show the refusal if one comes back.
+   */
+  async function saveDay() {
+    if (!day.employeeId) { toast.error('Whose day is it?'); return; }
+    if (!day.date) { toast.error('Which day?'); return; }
+    setDaySaving(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Sign in again to record this.');
+      const res = await fetch(`${TIME_API(projectId)}/entries/manual`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          employeeId: day.employeeId,
+          date: day.date,
+          start: day.start,
+          finish: day.finish,
+          breakMinutes: Number(day.breakMinutes) || 0,
+          note: day.note,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || `Time tracking responded ${res.status}`);
+      toast.success(`${json.entry?.totalHours ?? 0}h recorded for ${json.entry?.employeeName || 'them'}. Approve it below when you are happy with it.`);
+      setAddingDay(false);
+      setDay((d) => ({ ...d, note: '' }));
+      await Promise.all([loadSheet(), refreshHours()]);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not add that day.');
+    } finally {
+      setDaySaving(false);
+    }
+  }
+
+  /** Approve one shift for payroll. The server refuses anything held. */
+  async function approveEntry(entry: any) {
+    setApprovingId(String(entry.id));
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Sign in again to approve this.');
+      const res = await fetch(`${TIME_API(projectId)}/entries/${encodeURIComponent(String(entry.id))}/approve`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || `Time tracking responded ${res.status}`);
+      toast.success(`${entry.totalHours || 0}h approved for ${entry.employeeName || 'them'}.`);
+      await Promise.all([loadSheet(), refreshHours()]);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not approve that shift.');
+    } finally {
+      setApprovingId(null);
+    }
+  }
+
   /**
    * Record when somebody actually finished a shift the clock closed for them.
    *
@@ -370,6 +471,10 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
       setSavingFinish(false);
     }
   }
+
+  /* The timesheet is only read on the tab that shows it — it is every shift
+     ever recorded, and the employees tab has no use for it. */
+  useEffect(() => { if (tab === 'payroll') void loadSheet(); }, [tab]);
 
   useEffect(() => { saveDual('hr_employees', employees); }, [employees]);
   useEffect(() => { saveDual('hr_payroll', payroll); }, [payroll]);
@@ -697,7 +802,7 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
           ))}
         </div>
 
-        <div className="flex gap-1 p-1 rounded-xl" style={{ background: '#111', border: '1px solid rgba(255,255,255,0.07)' }}>
+        <div className="flex gap-2 sm:gap-1 p-1.5 sm:p-1 rounded-xl" style={{ background: '#111', border: '1px solid rgba(255,255,255,0.07)' }}>
           {(['employees', 'payroll', 'time off'] as const).map(t => (
             <button key={t} onClick={() => setTab(t)} className="flex-1 py-2 rounded-lg text-sm font-bold capitalize transition"
               style={tab === t ? { background: '#ea580c', color: 'white' } : { color: '#6b7280' }}>
@@ -907,6 +1012,176 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
                 </div>
               </div>
             )}
+
+            {/* ─── The timesheet ───────────────────────────────────────────
+                Below the held shifts and above the payroll runs: what was
+                actually worked, what is approved, and the way to add a day
+                nobody clocked. */}
+            <div className="rounded-2xl p-4" style={{ background: '#111', border: '1px solid rgba(255,255,255,0.08)' }}>
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                  <p className="font-black text-white text-sm">Timesheet</p>
+                  <p className="text-xs text-gray-400 mt-0.5">
+                    Every recorded shift. A day nobody clocked can be entered here, and nothing
+                    reaches payroll until it is approved.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setAddingDay((v) => !v)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold text-orange-400 bg-orange-500/10 border border-orange-500/20"
+                >
+                  {addingDay ? 'Cancel' : '+ Add a worked day'}
+                </button>
+              </div>
+
+              {addingDay && (
+                <div className="mt-4 rounded-xl p-4" style={{ background: '#0a0a0a', border: '1px solid rgba(255,255,255,0.08)' }}>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="block text-[11px] font-bold uppercase tracking-wide text-gray-500">Who</span>
+                      <select
+                        value={day.employeeId}
+                        onChange={(e) => setDay((d) => ({ ...d, employeeId: e.target.value }))}
+                        className="mt-1 w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-sm text-white"
+                      >
+                        <option value="">Choose somebody</option>
+                        {employees.map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {[e.firstName, e.lastName].filter(Boolean).join(' ') || e.id}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="block text-[11px] font-bold uppercase tracking-wide text-gray-500">Which day</span>
+                      <input
+                        type="date"
+                        value={day.date}
+                        max={new Date().toISOString().slice(0, 10)}
+                        onChange={(e) => setDay((d) => ({ ...d, date: e.target.value }))}
+                        className="mt-1 w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-[11px] font-bold uppercase tracking-wide text-gray-500">Started</span>
+                      <input
+                        type="time"
+                        value={day.start}
+                        onChange={(e) => setDay((d) => ({ ...d, start: e.target.value }))}
+                        className="mt-1 w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-[11px] font-bold uppercase tracking-wide text-gray-500">Finished</span>
+                      <input
+                        type="time"
+                        value={day.finish}
+                        onChange={(e) => setDay((d) => ({ ...d, finish: e.target.value }))}
+                        className="mt-1 w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-[11px] font-bold uppercase tracking-wide text-gray-500">Unpaid break (minutes)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={day.breakMinutes}
+                        onChange={(e) => setDay((d) => ({ ...d, breakMinutes: e.target.value }))}
+                        className="mt-1 w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-[11px] font-bold uppercase tracking-wide text-gray-500">Note (optional)</span>
+                      <input
+                        value={day.note}
+                        onChange={(e) => setDay((d) => ({ ...d, note: e.target.value }))}
+                        placeholder="Where the hours came from"
+                        className="mt-1 w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-3">
+                    Entered by hand and stamped as such, with your name on it — these are the hours
+                    that get questioned later, so the record says who put them in. A finish before
+                    the start is read as an overnight shift.
+                  </p>
+                  <button
+                    onClick={() => void saveDay()}
+                    disabled={daySaving}
+                    className="mt-3 px-4 py-2 rounded-xl text-xs font-bold text-white bg-orange-600 disabled:opacity-50"
+                  >
+                    {daySaving ? 'Recording…' : 'Record the day'}
+                  </button>
+                </div>
+              )}
+
+              <div className="mt-4 space-y-2">
+                {sheetLoading && sheet.length === 0 && (
+                  <p className="text-xs text-gray-500">Loading the timesheet…</p>
+                )}
+                {!sheetLoading && sheet.length === 0 && (
+                  <p className="text-xs text-gray-500">
+                    No shifts recorded yet. They appear here as people clock out, or as days are
+                    entered above.
+                  </p>
+                )}
+                {sheet.slice(0, 25).map((e: any) => {
+                  const when = new Date(e.punchIn);
+                  const held = Boolean(e.needsReview);
+                  return (
+                    <div
+                      key={`${e.id}-${e.punchIn}`}
+                      className="flex items-center justify-between gap-3 flex-wrap rounded-xl px-3 py-2"
+                      style={{ background: '#0a0a0a', border: '1px solid rgba(255,255,255,0.06)' }}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-white truncate">
+                          {e.employeeName || e.employeeId}
+                          <span className="text-gray-500 font-normal">
+                            {' '}—{' '}{isNaN(when.getTime()) ? '' : when.toLocaleDateString()}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-gray-400 mt-0.5">
+                          {Number(e.totalHours || 0)}h
+                          {e.enteredManually ? ' · entered by hand' : ''}
+                          {e.crossedMidnight ? ' · overnight' : ''}
+                          {Array.isArray(e.allocations) && e.allocations.length
+                            ? ` · on ${e.allocations.map((a: any) => a.workOrderTitle || a.workOrderId).join(', ')}`
+                            : ' · not assigned to a job'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {held && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/20">
+                            Held
+                          </span>
+                        )}
+                        {e.approved ? (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold text-green-400 bg-green-500/10 border border-green-500/20">
+                            Approved
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => void approveEntry(e)}
+                            disabled={approvingId === String(e.id) || held}
+                            title={held ? 'This shift is waiting on a real finish time.' : 'Approve for payroll'}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-blue-400 bg-blue-500/10 border border-blue-500/20 disabled:opacity-40"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            {approvingId === String(e.id) ? 'Approving…' : 'Approve'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {sheet.length > 25 && (
+                  <p className="text-[11px] text-gray-600">
+                    Showing the 25 most recent of {sheet.length}.
+                  </p>
+                )}
+              </div>
+            </div>
 
             <button onClick={() => {
               const run: PayrollRun = { id: `PAY-${Date.now()}`, periodStart: '2026-07-26', periodEnd: '2026-08-08', status: 'draft', totalGross: Math.round(periodPay), employeeCount: active.length };

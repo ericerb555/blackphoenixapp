@@ -161,7 +161,36 @@ export interface QuotePdfData {
   subtotal: number;
   tax: number;
   taxRate?: number;
+  /**
+   * What the customer's discount takes off, already deducted from `total`.
+   *
+   * Drawn AFTER the tax so the column reads subtotal + tax − discount =
+   * total, which is how the approval page computes it. `itemised` false means
+   * the discount applies and the row is not shown — the office copy says so,
+   * the customer's copy simply carries the net total.
+   */
+  discount?: { percent: number; amount: number; label: string; itemised: boolean };
+  /**
+   * Hours spent from the customer's maintenance plan, already deducted from
+   * `total`. Always drawn when present, never switchable — hours leaving
+   * their bank are their property, and a deduction with nothing explaining it
+   * is the one that generates a phone call.
+   */
+  planHours?: { planName: string; hours: number; rate: number; amount: number } | null;
   total: number;
+  /**
+   * How the total gets paid: the deposit and the draws.
+   *
+   * Drawn BELOW the totals, because it is an answer to the figure above it,
+   * and above the notes, because it is a term of the deal rather than an
+   * aside. Absent on a quote with no schedule, which is most of them.
+   */
+  paymentSchedule?: {
+    draws: Array<{ label: string; trigger: string; amount: number; status: 'pending' | 'invoiced' | 'paid' }>;
+    total: number;
+    /** Office copy only: the schedule exists and the customer is not shown it. */
+    withheld: boolean;
+  };
   notes?: string;
   terms?: string;
 }
@@ -527,6 +556,48 @@ export function buildQuotePdf(data: QuotePdfData): jsPDF {
   if (data.tax) {
     totalRow(data.taxRate ? `Tax (${(data.taxRate * 100).toFixed(2)}%)` : 'Tax', money(data.tax));
   }
+  /*
+   * THE DISCOUNT, AFTER THE TAX, BECAUSE THAT IS WHAT MAKES THE COLUMN ADD UP.
+   *
+   * The approval page takes the discount off the stored total without
+   * recomputing the tax, and `data.total` here is already net of it. Drawing
+   * the row anywhere else would leave subtotal + tax − discount ≠ total, and
+   * a customer checking the arithmetic is exactly who this is for.
+   *
+   * `itemised` is false when the quote is set to apply the discount without
+   * showing it. The money has already come off `data.total` either way — the
+   * row is the only thing the switch governs, and on the office copy it is
+   * drawn with a note saying the customer did not see it.
+   */
+  /*
+   * The hours before the discount row, because they are a quantity of work
+   * already paid for rather than a reduction in its price — and because that
+   * is the order they come off in, which `planHoursOnQuote.ts` states: the
+   * percentage first, then hours against the labour that is left.
+   */
+  if (data.planHours && data.planHours.amount > 0) {
+    const h = data.planHours;
+    totalRow(
+      `${h.hours} hour${h.hours === 1 ? '' : 's'} from ${h.planName}`,
+      `-${money(h.amount)}`,
+    );
+  }
+  if (data.discount && data.discount.amount > 0) {
+    if (data.discount.itemised) {
+      totalRow(data.discount.label, `-${money(data.discount.amount)}`);
+    } else {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(7.5);
+      doc.setTextColor(150, 90, 20);
+      y = pageBreak(doc, y);
+      doc.text(
+        `Includes ${money(data.discount.amount)} discount, not shown to the customer`,
+        right, y, { align: 'right' },
+      );
+      doc.setTextColor(17, 17, 17);
+      y += 4;
+    }
+  }
   doc.setDrawColor(brand.r, brand.g, brand.b);
   doc.line(right - 80, y - 2, right, y - 2);
   y += 3;
@@ -560,6 +631,101 @@ export function buildQuotePdf(data: QuotePdfData): jsPDF {
   }
   doc.setTextColor(17, 17, 17);
   y += 2;
+
+  /* ── Payment schedule ───────────────────────────────────────────────── */
+  /**
+   * Eric: "can we add the payment schedule to the quote please maybe give me
+   * the option to add or hide".
+   *
+   * The editor has built a real schedule for a while — a deposit and a draw
+   * per phase, summing to the contract total to the cent — and no document
+   * ever printed it. A customer's only written payment terms were whatever
+   * the approval page worked out for itself.
+   *
+   * THE SUM IS CHECKED AND STATED. The draws must come to the total above;
+   * `buildPaymentSchedule` guarantees it with integer-cent arithmetic, but a
+   * draw can be edited by hand afterwards and a line can be unticked from the
+   * quote underneath it. A schedule that silently misses the contract total
+   * by a cent is exactly the thing a customer finds, so when the two disagree
+   * the document says so instead of printing two numbers and hoping.
+   */
+  const schedule = data.paymentSchedule;
+  if (schedule && (schedule.draws.length || schedule.withheld)) {
+    y = pageBreak(doc, y, 30) + 6;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(130, 130, 130);
+    doc.text('PAYMENT SCHEDULE', MARGIN, y);
+    y += 5;
+
+    if (schedule.withheld) {
+      // Office copy only — `selectPaymentSchedule` never sets this on the
+      // customer's. Says which of "no schedule" and "switched off" it is.
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.5);
+      doc.setTextColor(150, 90, 20);
+      doc.text('Not shown on the customer copy of this quote.', MARGIN, y);
+      doc.setTextColor(17, 17, 17);
+      y += 5;
+    } else {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      for (const draw of schedule.draws) {
+        y = pageBreak(doc, y);
+        doc.setTextColor(60, 60, 60);
+        /*
+         * The trigger is what makes a draw defensible — "Structural, on
+         * completion" is a thing the customer can check against work they
+         * can see, where "25% on the 14th" is the one they dispute. It is
+         * wrapped under the label rather than truncated beside it.
+         */
+        doc.text(draw.label, MARGIN, y);
+        doc.setTextColor(17, 17, 17);
+        doc.text(money(draw.amount), right, y, { align: 'right' });
+        y += 4.4;
+        if (draw.trigger) {
+          doc.setFontSize(7.5);
+          doc.setTextColor(130, 130, 130);
+          for (const wrapped of doc.splitTextToSize(draw.trigger, right - MARGIN - 34) as string[]) {
+            y = pageBreak(doc, y);
+            doc.text(wrapped, MARGIN + 3, y);
+            y += 3.4;
+          }
+          doc.setFontSize(9);
+          doc.setTextColor(17, 17, 17);
+        }
+        y += 1.2;
+      }
+
+      y = pageBreak(doc, y) + 1;
+      doc.setDrawColor(210, 210, 210);
+      doc.line(MARGIN, y, right, y);
+      y += 4.5;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.text('Scheduled', MARGIN, y);
+      doc.text(money(schedule.total), right, y, { align: 'right' });
+      y += 5;
+
+      const off = Math.round((schedule.total - data.total) * 100) / 100;
+      if (off !== 0) {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(7.5);
+        doc.setTextColor(150, 90, 20);
+        for (const wrapped of doc.splitTextToSize(
+          `The scheduled payments differ from the quote total by ${money(Math.abs(off))}. `
+          + 'Rebalance the schedule in the editor before this goes out.',
+          right - MARGIN,
+        ) as string[]) {
+          y = pageBreak(doc, y);
+          doc.text(wrapped, MARGIN, y);
+          y += 3.4;
+        }
+        doc.setTextColor(17, 17, 17);
+        y += 1.5;
+      }
+    }
+  }
 
   /* ── Notes and terms ────────────────────────────────────────────────── */
   for (const [label, body] of [['Notes', data.notes], ['Terms', data.terms]] as Array<[string, string | undefined]>) {

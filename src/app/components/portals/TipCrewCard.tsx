@@ -21,6 +21,7 @@ import { supabase } from '../../lib/supabase';
 import { publicAnonKey } from '../../utils/supabase/info';
 import { API_BASE_URL } from '../../lib/apiConfig';
 import TipControl from './TipControl';
+import { useCardFeeConsent } from '../payments/useCardFeeConsent';
 
 interface Props {
   /** The customer's jobs, most recent first. */
@@ -35,29 +36,38 @@ export default function TipCrewCard({ workRequests = [], customerEmail }: Props)
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
 
+  /**
+   * THE FEE IS SHOWN AND AGREED TO BEFORE THE CARD — see `useCardFeeConsent`.
+   *
+   * Eric, 2026-11-30: "yes always consent/ approval before payment".
+   *
+   * A tip carries the card surcharge like anything else, and this is the
+   * payment where an unexpected addition stings most: the customer picked the
+   * figure themselves, so a total that is not the figure they picked reads as
+   * a mistake rather than a fee. The dialog shows the tip, the fee and the
+   * total, and the route refuses the charge without the tick.
+   */
+  const { start: startPayment, dialog: feeDialog } = useCardFeeConsent({
+    headers: async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      return { Authorization: `Bearer ${session?.access_token || publicAnonKey}` };
+    },
+  });
+
   const send = async () => {
     if (tip <= 0) { toast.error('Choose an amount first.'); return; }
     setBusy(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const tok = session?.access_token || publicAnonKey;
-      const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          // No amount: this is a tip and nothing else. The server allows a
-          // payment of zero only when a tip is attached.
-          amount: 0,
-          tip,
-          tipMessage: message,
-          workRequestId: jobId || undefined,
-          description: 'Tip for the crew',
-          clientEmail: customerEmail,
-        }),
+      await startPayment({
+        // No amount: this is a tip and nothing else. The server allows a
+        // payment of zero only when a tip is attached.
+        amount: 0,
+        tip,
+        tipMessage: message,
+        workRequestId: jobId || undefined,
+        description: 'Tip for the crew',
+        clientEmail: customerEmail,
       });
-      const data = await res.json().catch(() => ({}));
-      if (data.checkoutUrl) window.location.assign(data.checkoutUrl);
-      else toast.error(data.error || 'Could not start that. Contact us and we will sort it out.');
     } catch (err: any) {
       toast.error(err?.message || 'Could not start that.');
     } finally {
@@ -131,6 +141,7 @@ export default function TipCrewCard({ workRequests = [], customerEmail }: Props)
           <span className="flex items-center justify-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Starting…</span>
         ) : tip > 0 ? `Send $${tip.toFixed(2)} to the crew` : 'Choose an amount'}
       </button>
+      {feeDialog}
     </div>
   );
 }

@@ -12,6 +12,7 @@
     "smoke": "node scripts/smoke.mjs",
     "security": "node scripts/security-probe.mjs",
     "authz:scan": "node scripts/authz-scan.mjs",
+    "authz:roles": "node scripts/role-set-scan.mjs",
     "security:quick": "node scripts/security-probe.mjs --quick",
     "e2e": "node scripts/e2e.mjs",
     "smoke:all": "node scripts/smoke.mjs --all",

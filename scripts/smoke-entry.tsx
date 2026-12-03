@@ -36,6 +36,8 @@ import { Component, Suspense, useEffect, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { pageMap } from '../src/app/routes';
 import { modalMap } from './smokeModals';
+import { installFixtureFetch, installFixtureSession } from './smokeFixtures';
+import { supabase as smokeSupabase } from '../src/app/lib/supabase';
 import { AuthProvider } from '../src/app/contexts/AuthContext';
 import { CompanyContextProvider } from '../src/app/contexts/CompanyContext';
 import { ActiveCompanyProvider } from '../src/app/contexts/ActiveCompanyContext';
@@ -99,6 +101,57 @@ interface MobileFindings {
   covered: number;
   /** The control, and what is sitting on it. */
   coveredWorst?: string;
+  /**
+   * Pairs of controls close enough that a thumb cannot choose between them.
+   *
+   * THE CHECK THAT WAS MISSING, AGAIN. Eric, 2026-11-29: "when i am on mobile
+   * devices the buttoms in the pipeline are not easy to use ... make sure
+   * everything in the mobile version are not crowded and or to close
+   * together."
+   *
+   * The sweep said the pipeline was clean, and it was — of everything it
+   * knew how to ask. Nothing bled, nothing was covered, no field zoomed, no
+   * box was under 40px. Two perfectly sized buttons two pixels apart pass
+   * every one of those and are still miserable to tap, because the finger
+   * lands on a ~45px contact patch and the gap decides which control it
+   * hits.
+   *
+   * 8px is the floor, which is Material's 8dp and the loosest of the common
+   * recommendations — chosen so a hit means "nobody could reasonably call
+   * this spaced out" rather than "this is tighter than I would have drawn
+   * it". A 0px gap is reported separately below.
+   */
+  crowded: number;
+  /** Pairs side by side. The 390px width is real, so these are a worklist. */
+  crowdedAcross: number;
+  /** Pairs stacked. Height collapses in this harness, so these are candidates. */
+  crowdedDown: number;
+  /** The tightest pair, named with the gap, so it is actionable without a rerun. */
+  crowdedWorst?: string;
+  /**
+   * How many controls this page actually put on screen.
+   *
+   * WITHOUT THIS, A PAGE THAT RENDERED NOTHING LOOKS LIKE A PAGE WITH NOTHING
+   * WRONG. Every count in this report is a count of defects, so zero reads as
+   * good news — and `unified-project-pipeline` and `master-schedule` both
+   * reported a clean sweep while rendering no controls at all, one because
+   * its toolbar needs data and one because it had not finished mounting.
+   *
+   * A screen with twenty buttons reporting zero of everything is not a pass,
+   * it is a page the harness never saw, and the two have to be told apart
+   * before anybody works a list.
+   */
+  controls: number;
+  /**
+   * Controls sharing an edge exactly.
+   *
+   * Counted apart from `crowded` because flush is often deliberate — a
+   * segmented control, a number stepper, cells in a table — and a rule that
+   * cannot tell those from two buttons jammed together would cry wolf on
+   * every well-built toolbar in the app. Reported as a number to look at,
+   * not as a defect.
+   */
+  flush: number;
 }
 
 /**
@@ -119,6 +172,29 @@ interface MobileFindings {
  * So this answers "does this page FIT and do its controls WORK at 390px",
  * which is the half that can be answered honestly for all 376 pages at once.
  */
+/**
+ * Does anything above this element refuse to show what spills out of it?
+ *
+ * `hidden` and `clip` contain as firmly as `auto` and `scroll`: an element
+ * cannot drag the page sideways if an ancestor will not reveal the overflow.
+ *
+ * STOPS BELOW `body`, and that is the difference between a useful report and
+ * a blank one. `globals.css` sets `html, body { overflow-x: clip }` under
+ * 640px as a safety net, so a walk that reaches that far finds EVERY element
+ * on EVERY page contained. That net is not containment, it is damage control:
+ * it stops the sideways scroll by cutting the content off instead of making
+ * it reachable. Something only `body` contains is still a defect.
+ */
+function clippedByAnAncestor(el: HTMLElement): boolean {
+  let p: HTMLElement | null = el.parentElement;
+  while (p && p !== document.body && p !== document.documentElement) {
+    const ox = getComputedStyle(p).overflowX;
+    if (ox === 'auto' || ox === 'scroll' || ox === 'hidden' || ox === 'clip') return true;
+    p = p.parentElement;
+  }
+  return false;
+}
+
 function measure(root: HTMLElement): MobileFindings {
   const vw = 390;
   let widest = 0;
@@ -186,7 +262,21 @@ function measure(root: HTMLElement): MobileFindings {
      */
     const transformed = getComputedStyle(el).transform !== 'none';
     if (transformed) {
-      if (el.offsetWidth > vw + 1) {
+      /*
+       * CONTAINED COUNTS HERE TOO, AND NOT CHECKING IT COST 25 OF 39.
+       *
+       * This branch used to report and `continue`, so a transformed element
+       * never reached the containment walk below — the walk written for
+       * exactly this element. The advertising marquee is a list duplicated
+       * so it can scroll forever: it is transformed BECAUSE it scrolls, and
+       * it sits inside `overflow: hidden` BECAUSE it is a marquee. Both
+       * halves of what makes it fine were what made it report.
+       *
+       * It came out as "div is 5622px wide (transformed)" on 25 portal and
+       * landing pages — two thirds of every bleed finding, all one element,
+       * none of them a defect.
+       */
+      if (el.offsetWidth > vw + 1 && !clippedByAnAncestor(el)) {
         bleed++;
         if (el.offsetWidth > worstRight) {
           worstRight = el.offsetWidth;
@@ -227,14 +317,7 @@ function measure(root: HTMLElement): MobileFindings {
      * instead of reachable. Something only `body` contains is still a defect,
      * and this is the check that has to find it.
      */
-    let p: HTMLElement | null = el.parentElement;
-    let contained = false;
-    while (p && p !== document.body && p !== document.documentElement) {
-      const ox = getComputedStyle(p).overflowX;
-      if (ox === 'auto' || ox === 'scroll' || ox === 'hidden' || ox === 'clip') { contained = true; break; }
-      p = p.parentElement;
-    }
-    if (contained) continue;
+    if (clippedByAnAncestor(el)) continue;
 
     bleed++;
     if (right > worstRight) {
@@ -298,6 +381,19 @@ function measure(root: HTMLElement): MobileFindings {
    * caught the defect described above. It catches overlaps WITHIN a page.
    * Catching a global overlay needs one page per document, which this
    * harness is deliberately not built for.
+   *
+   * AND IT MEASURES MID-ANIMATION, SO TREAT A HIT AS A CANDIDATE.
+   *
+   * The measurement runs two animation frames after mount, which is after
+   * layout and well before a framer-motion entrance has settled. A page
+   * whose sections animate in with a y offset will report controls sliding
+   * under each other that are nowhere near each other a moment later —
+   * `contractor-network-landing-page` does exactly this, and its "covered"
+   * button measures 30px tall where its own `py-4` would make it about
+   * 62px, which is the giveaway that nothing had finished moving.
+   *
+   * So confirm a hit before acting on it: re-run the page on its own with
+   * --only and --batch 1, and check the geometry is stable.
    */
   let covered = 0;
   let coveredWorst: string | undefined;
@@ -324,13 +420,128 @@ function measure(root: HTMLElement): MobileFindings {
       const by = (hit as HTMLElement).getAttribute?.('aria-label')
         || (hit.textContent || '').trim().slice(0, 24)
         || hit.tagName.toLowerCase();
-      coveredWorst = `${el.tagName.toLowerCase()}${name ? ` "${name}"` : ''} is under ${by}`;
+      /* Coordinates, so the finding can be acted on without a rerun — the
+         same reason `bleedWorst` names its element and its width. */
+      const hr = (hit as HTMLElement).getBoundingClientRect();
+      coveredWorst = `${el.tagName.toLowerCase()}${name ? ` "${name}"` : ''}`
+        + ` at ${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`
+        + ` is under ${by} at ${Math.round(hr.left)},${Math.round(hr.top)} ${Math.round(hr.width)}x${Math.round(hr.height)}`;
+    }
+  }
+
+  /**
+   * HOW CLOSE TWO CONTROLS ARE TO EACH OTHER.
+   *
+   * Only pairs that actually sit side by side are compared: boxes that
+   * overlap on one axis, measured on the other. Two buttons in different
+   * columns of the page are not neighbours however near their corners come,
+   * and a diagonal gap is not what a thumb runs into.
+   *
+   * Nesting is skipped — a button inside a link is one control with two
+   * elements, and its "gap" is an artifact of the markup. So are hidden
+   * controls, which have no box to miss.
+   *
+   * The loop is bounded by sorting on `top` and stopping once the second
+   * element starts below the first one's bottom plus the floor: beyond that
+   * nothing can be within 8px vertically, and nothing further down the page
+   * can be either. That turns a quadratic scan over a few hundred controls
+   * into a short one, which matters because this runs for 376 pages.
+   */
+  let crowded = 0;
+  let crowdedAcross = 0;
+  let crowdedDown = 0;
+  let flush = 0;
+  let crowdedWorst: string | undefined;
+  let tightest = Infinity;
+  const FLOOR = 8;
+
+  const targets = Array.from(root.querySelectorAll<HTMLElement>(CONTROLS))
+    .map((el) => ({ el, r: el.getBoundingClientRect() }))
+    .filter(({ r }) => r.width >= 4 && r.height >= 4)
+    .sort((a, b) => a.r.top - b.r.top);
+
+  const describe = (el: HTMLElement) => {
+    const name = (el as HTMLInputElement).placeholder
+      || el.getAttribute('aria-label')
+      || (el.textContent || '').trim().slice(0, 20)
+      || el.getAttribute('name') || '';
+    return `${el.tagName.toLowerCase()}${name ? ` "${name}"` : ''}`;
+  };
+
+  for (let i = 0; i < targets.length; i++) {
+    const a = targets[i];
+    for (let j = i + 1; j < targets.length; j++) {
+      const b = targets[j];
+      if (b.r.top > a.r.bottom + FLOOR) break;
+      if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+
+      const overlapsVertically = a.r.top < b.r.bottom && b.r.top < a.r.bottom;
+      const overlapsHorizontally = a.r.left < b.r.right && b.r.left < a.r.right;
+
+      let gap: number | null = null;
+      if (overlapsVertically && !overlapsHorizontally) {
+        gap = b.r.left >= a.r.right ? b.r.left - a.r.right : a.r.left - b.r.right;
+      } else if (overlapsHorizontally && !overlapsVertically) {
+        gap = b.r.top >= a.r.bottom ? b.r.top - a.r.bottom : a.r.top - b.r.bottom;
+      }
+      if (gap === null || gap < 0) continue;
+
+      if (gap < 0.5) { flush++; continue; }
+      if (gap >= FLOOR) continue;
+
+      /*
+       * SIDE BY SIDE IS EVIDENCE; STACKED IS A LEAD.
+       *
+       * The width here is real — the page is laid out in a 390px column, and
+       * two buttons 4px apart across are 4px apart on a phone.
+       *
+       * The height is not. This harness gives a page a scroll container, not
+       * a viewport, so anything laid out with `h-full`, `h-screen` or a
+       * `flex-1` column collapses: `master-schedule` draws a button that its
+       * own `py-3` makes about 44px tall as 26px, and the row below it lands
+       * flush underneath. That is the 1px pair reported on six pages, and it
+       * is the harness, not the page.
+       *
+       * So they are counted apart. The horizontal number is a worklist; the
+       * vertical one is a list of candidates for a real device.
+       */
+      if (overlapsVertically) crowdedAcross++; else crowdedDown++;
+
+      crowded++;
+      /*
+       * THE NAMED EXAMPLE COMES FROM THE LIST IT IS PRINTED UNDER.
+       *
+       * The first version tracked the tightest pair of either kind, while the
+       * report counts and ranks side-by-side pairs only — so
+       * `digital-products-admin` was listed under "side by side" and
+       * illustrated with two buttons stacked 1px apart. A count that says one
+       * thing and an example that shows another is worse than no example.
+       */
+      if (overlapsVertically && gap < tightest) {
+        tightest = gap;
+        /*
+         * BOTH BOXES, not just the first one's corner.
+         *
+         * The first run of this check reported "Publish & Notify" 1px from a
+         * search field that is plainly 33px below it in the markup — two
+         * `p-4` blocks either side of a border. Without the second rect there
+         * was no way to tell a real 1px gap from a measurement that had
+         * picked the wrong neighbour, and a list of 623 findings is worth
+         * nothing if its examples cannot be checked.
+         */
+        crowdedWorst = `${describe(a.el)} ${Math.round(a.r.left)},${Math.round(a.r.top)}`
+          + ` ${Math.round(a.r.width)}x${Math.round(a.r.height)}`
+          + ` and ${describe(b.el)} ${Math.round(b.r.left)},${Math.round(b.r.top)}`
+          + ` ${Math.round(b.r.width)}x${Math.round(b.r.height)}`
+          + ` are ${gap.toFixed(1)}px apart side by side`;
+      }
     }
   }
 
   return {
     widest: Math.round(widest), bleed, bleedWorst,
     tinyFields, tinyFieldWorst, smallTargets, covered, coveredWorst,
+    crowded, crowdedAcross, crowdedDown, crowdedWorst, flush, controls: targets.length,
   };
 }
 
@@ -382,6 +593,24 @@ const verdicts = new Map<string, Result>();
 const REPORT_TO = params.get('report') || '';
 /** Set by `npm run smoke -- --mobile`; turns on the phone-width measurements. */
 const MOBILE = params.get('mobile') === '1';
+
+/**
+ * FIXTURES, so a list screen gets past its empty state and draws its toolbar.
+ *
+ * The first audit in one-page-per-document mode found 119 of 383 pages
+ * rendering fewer than four controls — close to a third of the app measured
+ * as an empty shell and scored as a pass. `unified-project-pipeline`, the
+ * page Eric was actually complaining about, rendered none at all.
+ *
+ * Only under `--mobile`, and that restriction is the point. The commit-time
+ * smoke test asks "does this page throw", and a page that throws while
+ * handling a real fetch failure SHOULD throw there — feeding it invented rows
+ * would hide the class of bug that test exists to catch. The layout audit
+ * asks a different question and needs the screen populated to ask it.
+ */
+const restoreFetch = MOBILE ? installFixtureFetch(REPORT_TO) : null;
+if (MOBILE) installFixtureSession(smokeSupabase);
+void restoreFetch;
 
 function publish() {
   const results: Result[] = slice.map(

@@ -21,10 +21,11 @@
  * Seeing what you owe set against what you received is how somebody decides to
  * pay. A blank wall is how they decide to leave.
  */
-import { Hono } from 'npm:hono@4';
+import { Hono } from 'npm:hono@4.13.19';
 import * as kv from './kv_store.tsx';
 import { trustedRole } from './trustedRole.ts';
 import { accountStanding, mayDeactivate, type Standing } from './accountStanding.ts';
+import { readSubscriptionSettings } from './subscriptionSettings.ts';
 
 const PREFIX = '/make-server-3eae23a6';
 const accountAccessRouter = new Hono();
@@ -45,14 +46,22 @@ export async function standingFor(user: any): Promise<Standing> {
     // Unidentified callers are the auth gate's problem, not this one.
     return accountStanding({ role: '' });
   }
-  const [grant, deactivation] = await Promise.all([
+  const [grant, deactivation, settings] = await Promise.all([
     kv.get(`feature_grant:${email}`).catch(() => null),
     kv.get(DEACTIVATION_KEY(email)).catch(() => null),
+    /*
+     * The dunning window, as the owner set it. Cached for a minute inside
+     * `readSubscriptionSettings` — this runs on every authenticated request
+     * and the number changes about once a year. A failure returns the
+     * defaults, which are the behaviour already in the code.
+     */
+    readSubscriptionSettings((key) => kv.get(key)).catch(() => null),
   ]);
   return accountStanding({
     grant: grant as any,
     deactivation: deactivation as any,
     role: trustedRole(user),
+    graceDays: (settings as any)?.billing?.grace_period_days,
   });
 }
 

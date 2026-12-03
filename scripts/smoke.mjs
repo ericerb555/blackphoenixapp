@@ -48,6 +48,7 @@ import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { identityTag, serverVerdict } from './smokeServerIdentity.mjs';
+import { anonKeyFrom, authLine, checkAuth, projectRefFrom } from './platformHealth.mjs';
 
 /**
  * Both ports are overridable, because this harness is a SHARED resource.
@@ -75,7 +76,33 @@ const REPORT_PORT = Number(process.env.SMOKE_REPORT_PORT) || 9911;
 // afford one browser each and get an honest answer. The full sweep still
 // batches, because three hundred and thirty browsers is not a trade worth
 // making.
-const BATCH = Number(argFor('--batch') || (process.argv.includes('--all') ? 15 : 1));
+/**
+ * ONE PAGE PER DOCUMENT IN MOBILE MODE, whatever `--batch` says.
+ *
+ * Eric, 2026-11-29, after the crowding check landed: "so whats the plan to fix
+ * this". This is the first part of it, because every number the mobile sweep
+ * produced was suspect until it was true.
+ *
+ * Stacking fifteen pages into one document breaks the measurement these
+ * checks depend on. A page laid out with `h-full` or `h-screen` has nothing
+ * to be full OF when it is the fourth of fifteen in a tall scroll container,
+ * so its rows collapse onto each other — which is how `master-schedule` came
+ * to report a button 1px from a search field that its own markup puts two
+ * `p-4` blocks and a border apart. It also reported 29 crowded pairs stacked
+ * and zero on its own, and a measurement that disagrees with itself is not
+ * evidence of anything.
+ *
+ * The existing `covered` check already says fixed-position overlap "needs one
+ * page per document, which is what the browser sweep is for". It needed it
+ * here too, for the same reason and one layer down.
+ *
+ * It costs time — 372 documents instead of 25 — so it applies only to
+ * `--mobile`, which is an audit somebody asks for, not the check that runs
+ * before every commit.
+ */
+const BATCH = process.argv.includes('--mobile')
+  ? 1
+  : Number(argFor('--batch') || (process.argv.includes('--all') ? 15 : 1));
 // A targeted run has only a handful of batches, so it can afford to wait.
 // Sixty seconds because the design centre and the deck designer now carry
 // WebGL viewers, and software-rendered 3D in a headless browser is slow —
@@ -155,6 +182,8 @@ writeFileSync(htmlPath, `<!doctype html>
 /* ── the listener the page reports to ─────────────────────────────────── */
 
 let latest = null;
+/** The page count, from whichever batch reported one. See `runBatch`. */
+let learnedTotal = 0;
 const listener = createServer((req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, { 'Access-Control-Allow-Origin': '*' }).end();
@@ -415,12 +444,41 @@ async function runBatch(from, to, only, waitS = WAIT_S) {
   const deadline = Date.now() + waitS * 1000;
   while (Date.now() < deadline) {
     await sleep(400);
-    if (latest && latest.results.every((r) => r.status !== 'hung')) break;
+    /*
+     * A verdict is not the whole report when --mobile is on.
+     *
+     * The page publishes its verdict on mount and its phone measurements two
+     * animation frames later, after layout. Breaking on the verdict alone
+     * kills the browser in between, and the run then prints "no control has
+     * anything painted on top of it" — which reads as a pass and means
+     * nothing was measured at all.
+     *
+     * Found at --batch 1, where one fast page reports and the loop exits
+     * before the frames run. Larger batches hid it: fifteen pages keep the
+     * browser busy long enough for the first one's measurement to land. An
+     * absence that looks like a pass is the failure this whole sweep exists
+     * to stop, so it must not be in the sweep itself.
+     */
+    const done = latest && latest.results.every(
+      (r) => r.status !== 'hung' && (!MOBILE || r.status !== 'ok' || r.mobile),
+    );
+    if (done) break;
   }
 
   try { browser.kill(); } catch {}
   try { spawnSync('taskkill', ['/F', '/T', '/PID', String(browser.pid)], { stdio: 'ignore' }); } catch {}
   browser = null;
+
+  /*
+   * How many pages there are, remembered from whichever batch says so first.
+   *
+   * The count only exists in the browser's route map, so Node learns it from a
+   * batch report. It used to be read off the FIRST batch alone, which is why a
+   * starved first batch ended the whole sweep: no count, nothing to iterate.
+   * Any reporting batch carries the same number, so keeping it here lets the
+   * first range be split like every other one.
+   */
+  if (latest?.total) learnedTotal = latest.total;
 
   return latest;
 }
@@ -448,10 +506,26 @@ if (!(await waitForServer())) {
 const wantAll = process.argv.includes('--all');
 let targets = null;
 
+/*
+ * --only a,b,c — run exactly these, and nothing else.
+ *
+ * For checking one finding rather than re-sweeping 382 pages to see it again.
+ * Pair it with --batch 1 when the finding is about overlap: a batch stacks
+ * pages into one document, and the first version of the covered-control check
+ * reported eleven collisions between pages that never share a screen. One
+ * page per document is what makes a positional finding mean anything.
+ */
+const onlyArg = argFor('--only');
+if (onlyArg) {
+  targets = onlyArg.split(',').map((s) => s.trim()).filter(Boolean);
+  console.log(`Running ${targets.length} named target(s).`);
+  console.log('');
+}
+
 // By default only the pages a change could have reached. The full sweep takes
 // six minutes, which is too slow to run before every commit — and a check that
 // gets skipped is worse than none, because it gives false comfort.
-if (!wantAll) {
+if (!wantAll && !targets) {
   const changed = changedFiles();
   const routes = affectedRoutes(changed);
   if (routes === null) {
@@ -607,20 +681,44 @@ if (targets) {
     else all.push(...chunk.map((name) => ({ name, status: 'hung', error: 'never reported, twice' })));
   }
 } else {
-  const first = await runBatch(0, BATCH);
-  if (!first) {
-    // Not split, because the total page count comes from the first batch and
-    // there is nothing to iterate without it. The message names both causes
-    // rather than asserting the likelier one: it reads as a diagnosis, and
-    // "the route map failed" sent somebody a long way in the wrong direction
-    // when the real cause was a shared browser profile.
-    console.error('Nothing reported at all from the first batch.');
-    console.error('Either the route map failed to load, or the batch was starved — try');
-    console.error(`  npm run smoke -- --all --batch 5 --wait 45`);
+  /**
+   * THE FIRST BATCH GETS WHAT EVERY OTHER BATCH GETS.
+   *
+   * It did not. Every later range goes through `runRangeSplitting` — two
+   * attempts, then halved, then a lone page with the generous deadline — and
+   * the first was a bare `runBatch`: one attempt, fifteen pages, twenty
+   * seconds. Silent meant `exit 2` and no sweep at all, with a message telling
+   * the reader to run the whole thing again by hand with `--batch 5 --wait 45`.
+   *
+   * That is the same starvation every comment in this file is about, and it
+   * was the one place the harness had no answer for it. It failed `npm run
+   * precommit` on 2026-11-21 with 4,298 tests green: the suggested command is
+   * a workaround for a recovery the script can perform itself.
+   *
+   * The reason given for not splitting was real but not binding — the page
+   * count comes from a batch report, and there is nothing to iterate without
+   * it. Any batch that reports carries it, so halving 0..BATCH finds it as
+   * soon as one half speaks, which is exactly the condition that was being
+   * given up on. `learnedTotal` holds it.
+   */
+  const firstResults = await runRangeSplitting(0, BATCH);
+  const total = learnedTotal;
+  if (!total) {
+    /*
+     * Nothing at all, even one page with a browser to itself. That is no
+     * longer "probably starved" — it is the route map or the server, and the
+     * message names both causes rather than asserting the likelier one:
+     * "the route map failed" sent somebody a long way in the wrong direction
+     * when the real cause was a shared browser profile.
+     */
+    console.error('Nothing reported from any page, including pages tried one at a time.');
+    console.error('This is not starvation — the harness has already split and retried.');
+    console.error('Either the route map failed to load, or the dev server is serving');
+    console.error('something other than this worktree. Check the browser console with:');
+    console.error(`  npm run smoke -- --only unified-dashboard`);
     process.exit(2);
   }
-  const total = first.total;
-  all.push(...first.results);
+  all.push(...firstResults);
   console.log(`${total} pages, ${BATCH} at a time`);
   process.stdout.write(`  1..${Math.min(BATCH, total)}`);
   for (let from = BATCH; from < total; from += BATCH) {
@@ -683,6 +781,22 @@ if (hung.length) {
 }
 
 console.log(`${ok.length} rendered, ${hung.length} did not report, ${threw.length} threw`);
+
+/*
+ * And whether the platform the app signs in against is up.
+ *
+ * Printed AFTER the result line, which `precommit.mjs` parses, and never
+ * allowed to change the exit code — see scripts/platformHealth.mjs for why
+ * an outage must not block a commit. The point is only that a day when
+ * nobody can sign in says so here instead of looking like a regression.
+ */
+try {
+  const info = readFileSync(join(process.cwd(), 'src/app/utils/supabase/info.tsx'), 'utf8');
+  const health = await checkAuth({ ref: projectRefFrom(info), key: anonKeyFrom(info) });
+  console.log(authLine(health.verdict, health));
+} catch {
+  /* A missing info file is not worth a word; the sweep is the subject here. */
+}
 
 /*
  * The phone-width report.
@@ -757,6 +871,84 @@ if (MOBILE) {
   console.log(`\n  ${targets} control(s) under 40px — NOT a finding: the 44px floor is`);
   console.log('  behind @media (pointer: coarse), which a desktop browser never matches.');
   console.log('  Confirming that rule needs a real device.');
+
+  /*
+   * CROWDING, which is a finding — unlike the count above it.
+   *
+   * Eric, 2026-11-29: "the buttoms in the pipeline are not easy to use ...
+   * make sure everything in the mobile version are not crowded and or to
+   * close together." The sweep had called those pages clean, because every
+   * check it had asked about one control at a time. Two well-sized buttons
+   * two pixels apart are a pair problem and passed all of them.
+   *
+   * This one IS trustworthy in a desktop browser: it measures the distance
+   * between two boxes, and that distance does not depend on `pointer:
+   * coarse` the way the 44px floor does.
+   */
+  /*
+   * PAGES THE HARNESS NEVER REALLY SAW, named before anything else is
+   * believed about them.
+   *
+   * Every count above is a count of defects, so zero reads as a pass — and a
+   * page that rendered no controls scores zero on all of them. That is how
+   * `unified-project-pipeline` came back clean while being the page Eric was
+   * complaining about: its toolbar appears when there are items, and the
+   * harness has none.
+   *
+   * Four is the line because a real screen has more than that and a shell has
+   * fewer; it is a smell test, not a measurement, and it is reported as one.
+   */
+  console.log('');
+  const empty = seen.filter((r) => (r.mobile?.controls ?? 0) < 4);
+  if (empty.length) {
+    console.log(`  ${empty.length} page(s) rendered almost no controls — a clean score here means`);
+    console.log('  the harness never saw the screen, not that the screen is fine:');
+    for (const r of empty.slice(0, 15)) {
+      console.log(`    ${r.name.padEnd(34)} ${String(r.mobile?.controls ?? 0).padStart(3)} control(s)`);
+    }
+    if (empty.length > 15) console.log(`    …and ${empty.length - 15} more, all in last-run.json`);
+  } else {
+    console.log('  every page rendered controls — nothing scored clean by being empty.');
+  }
+
+  console.log('');
+  const tight = seen.filter((r) => r.mobile?.crowdedAcross > 0)
+    .sort((a, b) => b.mobile.crowdedAcross - a.mobile.crowdedAcross);
+  if (!tight.length) {
+    console.log('  no two controls sit closer than 8px side by side — nothing crowded.');
+  } else {
+    const pairs = tight.reduce((n, r) => n + r.mobile.crowdedAcross, 0);
+    console.log(`  ${pairs} pair(s) of controls under 8px apart, on ${tight.length} page(s) —`);
+    console.log('  a thumb lands on about 45px and the gap decides which one it hits:');
+    for (const r of tight.slice(0, 20)) {
+      console.log(`    ${r.name.padEnd(34)} ${String(r.mobile.crowdedAcross).padStart(3)}  ${r.mobile.crowdedWorst || ''}`);
+    }
+    if (tight.length > 20) console.log(`    …and ${tight.length - 20} more, all in last-run.json`);
+  }
+  /*
+   * Stacked pairs, counted and held back.
+   *
+   * The harness gives a page a scroll container rather than a viewport, so
+   * every `h-full` or `h-screen` layout collapses and its rows land on top of
+   * each other. `master-schedule` draws a button its own `py-3` makes about
+   * 44px tall as 26px, with the next row flush beneath it — that is the 1px
+   * pair reported on six pages, and it is the harness rather than the page.
+   *
+   * Width does not have this problem: the column really is 390px. So the
+   * side-by-side list above is a worklist and this is a list for a device.
+   */
+  const down = seen.reduce((n, r) => n + (r.mobile?.crowdedDown || 0), 0);
+  if (down) {
+    console.log(`\n  ${down} more pair(s) are stacked under 8px apart — NOT a finding here:`);
+    console.log('  page height collapses in this harness, so a vertical gap is a candidate');
+    console.log('  for a real device rather than a measurement.');
+  }
+
+  const flush = seen.reduce((n, r) => n + (r.mobile?.flush || 0), 0);
+  if (flush) {
+    console.log(`\n  ${flush} pair(s) share an edge exactly — usually deliberate (a segmented`);
+    console.log('  control, a stepper, table cells), so counted and not ranked.');
+  }
 }
 
 writeFileSync(join(tmp, 'last-run.json'), JSON.stringify(all, null, 2));

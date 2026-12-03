@@ -935,3 +935,977 @@ them render. A bulk edit that is right thirty times looks exactly like one
 that is wrong twice. It wants doing in batches against a phone, or with the
 smoke harness extended to assert the row scrolls — which would be the durable
 answer and does not exist yet.
+
+---
+
+## `npm run precommit` smoke starves on its default batch — 2026-11-19
+
+**What happens.** The smoke step inside `npm run precommit` reports:
+
+```
+Nothing reported at all from the first batch.
+Either the route map failed to load, or the batch was starved — try
+  npm run smoke -- --all --batch 5 --wait 45
+```
+
+Running exactly that always succeeds: **382 rendered, 0 did not report, 0
+threw.** Seen five times on 2026-11-19 across unrelated commits — server-only
+changes, a comment-only change, and a two-line page edit — so it tracks the
+machine and not the diff. The message already names the right diagnosis; the
+default batch size or wait is simply too tight here.
+
+**Why it matters more than an annoyance.** It fails the whole precommit run,
+and the obvious response is to assume your change broke 382 pages. It also
+trains you to re-run with flags until it passes, which is the habit that gets
+a real smoke failure waved through.
+
+**Why it is not fixed here.** Changing the default batch/wait in
+`scripts/precommit.mjs` would make every other machine's run slower, and I
+have one machine's evidence. The durable fix is probably for the harness to
+retry a starved batch itself before declaring nothing came back — it already
+retries individual quiet pages, which is why `--wait 45` works, so the
+mechanism exists and is just not applied to the first-batch case.
+
+**Also worth knowing, from the same day.** A check chain ending in a pipe —
+`npm run smoke | tail -3` — exits 0 whatever smoke did, because a pipeline's
+status is the last element's. It is the same trap `CLAUDE.md` warns about for
+`push | tail`, and it caught me here: I nearly recorded smoke as passing on an
+exit code that only proved `tail` ran.
+
+---
+
+## The `quote:` record and the `pipeline_` record disagree (2026-11-19)
+
+Found while tracing Q-2026-0006's PDF total. The same quote is stored twice
+and the two copies are not the same quote:
+
+    quote:qt-1794354942724        pipeline_wr-1794354679347 -> .quote
+    ----------------------        ---------------------------------
+    additionalCosts   absent      2 rows, $550
+    additionalCostsSubtotal       550
+      absent
+    directCost        absent      12831.83
+    laborBurdenAmount absent      2421.13
+    overheadAmount    absent      0
+    profitAmount      absent      320.80
+    contingencyAmount absent      192.48
+    totalCost         13345.11    13345.11   (agree)
+
+So the `quote:` record carries the total but not the figures that justify it,
+and $550 of permit and disposal cost exists on one copy only. The editor
+reads the pipeline copy (`QuoteToContractEditor` takes `workRequest.quote`),
+which is the fuller one — so the screen is right and the canonical record is
+the thin one. Anything reading `quote:` directly gets a quote whose total
+cannot be reconciled from its own contents.
+
+**Why it is not fixed here:** the fix is a decision, not an edit — either the
+pipeline copy stops being authoritative, or the `quote:` write stops dropping
+fields. Picking one needs to know which writer is losing them, and that is a
+separate trace through the save path. Eric's reported bug (the PDF printing
+$10,827.13 instead of $13,345.11) is fixed and is not caused by this.
+
+## `dead-ui-scan.mjs` — four things its buckets cannot see — 2026-11-19, a fourth added 2026-11-21
+
+All four found by working through its output rather than by reading the
+script, and all of them mean a count from it is a starting point and not a
+score.
+
+**1. Bucket A counts a deliberately disabled control as a missing handler.**
+A `<button disabled title="...">` has no `onClick`, which is exactly right and
+exactly what bucket A looks for. After disabling four placeholder controls in
+`SubscriptionHub` and `RevenueMonetizationHub` on purpose, both files are
+still listed in A — now for the honest version of the thing they were listed
+for. The scan cannot distinguish "forgotten" from "switched off on purpose",
+so A's count is an upper bound containing some number of correct answers — and
+it goes UP as C1 is worked through: 188 → 194 across 2026-11-21's eleven, every
+one of the six new entries a control that was switched off deliberately.
+
+**2. `authz:scan` bucket A only inspects WRITES.** `GET /chat/leads` returned
+every captured visitor name, email and phone to any signed-in account, and
+`GET /crm/leads` returned the whole CRM. Neither appeared in bucket A, because
+neither is a write. They were the two worst findings of that triage and both
+came out of reading the files the scanner pointed at.
+
+**3. `authz:scan` cannot see a check inside a named helper.** Two of its 25
+leads were false positives: `/schedule/confirm` calls `staffActor` and
+`/landlord/conditions-reports/:id` resolves through `reportFor`, which serves
+own-or-403 with staff by exception. Both are correctly guarded.
+
+**4. Bucket C2 counts a correct local action as a false success.** Added
+2026-11-21. The three portal Export buttons now build a CSV from data the page
+already holds and hand it to the browser — `downloadCsv`, no request, which is
+the right implementation: the numbers were fetched when the chart was drawn and
+re-fetching them to export them would be slower and could disagree with what
+is on screen. C2 is "claims success without reaching the server", so all three
+moved from C1 into C2 and the count rose 83 → 86 by fixing them. A file
+download, a clipboard copy and a print view are all legitimate successes that
+never touch the network.
+
+**What would fix them.** (1) is a one-line exclusion — skip `<button>`
+elements carrying `disabled`. (2) is a real extension: inspect reads whose
+handler returns a collection, which is a different and noisier heuristic, and
+worth it given what it missed. (3) wants a list of known guard helpers, which
+is the same maintenance problem as the gate lists and probably better solved
+by the live probe than by the static scan.
+
+**Why not fixed here.** Each changes what the tool reports, and the numbers in
+`docs/audit-2026-11/` are quoted against the current behaviour. Changing the
+scanner and the documents in one pass would leave nothing to check the change
+against.
+
+---
+
+## QR codes: the whole list is re-posted on every save — 2026-11-20
+
+Found while fixing "make sure when i create a Qr code it stays in there and
+saves". The disappearing-codes bug itself is fixed (the save now checks the
+response, and the load merges instead of replacing). This is the thing left
+underneath it.
+
+**The shape.** `persistCodes(codes)` POSTs the *entire* array every time a code
+is added or deleted. Each entry carries a 1024px PNG as a data URI — about
+80 KB, confirmed against the live store, which held one code at 81 KB. So:
+
+| Codes | Payload per save |
+|---:|---:|
+| 1 | ~80 KB |
+| 10 | ~800 KB |
+| 60 (`MAX_SAVED_CODES`) | **~4.8 MB** |
+
+And it is one KV row, rewritten whole, each time.
+
+**Why it is not urgent.** There is one code saved today, the per-code cap
+(`MAX_DATA_URL_BYTES`, 256 KB) has comfortable headroom over 80 KB, and the
+failure is now *loud* — a refused save says so instead of pretending.
+
+**Why it should not be left forever.** At a few dozen codes this is a
+multi-megabyte request on every add and delete, from a browser, on a route
+that rewrites a single row. The first symptom will be saves that start being
+refused, which the new error message will surface but not prevent.
+
+**The durable fix** is to stop storing images in the record: keep the PNG in
+Storage (there is already a private bucket and a nightly backup covering it)
+and hold a path on the entry, or regenerate the image from `url` + colours on
+demand, which is cheap and what the generator already does. Either makes an
+entry a few hundred bytes. Also worth a per-code route — `PUT /qr-codes/:id`
+and `DELETE /qr-codes/:id` — so one new code is not a full-list rewrite.
+
+**Not done here** because it changes the stored shape and needs a migration for
+the existing entry, which is a larger, deliberate change than the bug that was
+reported.
+
+---
+
+## A `condo_manager` access row satisfies nothing on the server
+
+Found 2026-11-21 while closing the portal gate (`portalGrants.ts`).
+
+`propertyManagerActor` in `rental-portals.tsx` serves both the property-manager
+and condo-manager routes, and it reads one key:
+
+    portal_access:<email>:property_manager
+
+A `condo_manager` row is never read. The metadata roles it accepts
+(`MANAGER_ROLES`) include `condo_manager`, so an account whose
+`app_metadata.role` says condo manager passes — but an account holding a
+granted `condo_manager` **portal-access row** and nothing else does not. The
+page would open and every data route behind it would answer 403.
+
+**Who this affects today: nobody.** One account holds such a row
+(`ericerb555@proton.me`), and it is the platform owner, who short-circuits
+every one of these checks on the `admin` branch.
+
+**Why it was not fixed here.** Making the actor read the `condo_manager` key
+widens authorisation — the condo-manager routes read other people's buildings,
+which is the reason `rentalAccess.ts` warns against making the
+landlord/manager pair symmetrical. That is a deliberate authorisation change
+with its own tests, not a side effect of a gate fix.
+
+**What to do when a real condo manager is granted one.** Either grant the
+`property_manager` row as well (what the live data does today), or extend
+`isPropertyManager` to accept an active `condo_manager` row for the condo
+routes only — not the property-manager ones — and pin both directions in
+`tests/rentalAccess.test.ts`.
+
+---
+
+## Four copies of `splitDataUri` (2026-11-21)
+
+It is a six-line function that turns a `data:` URI into a media type and its
+base64, and every route that reads images has its own:
+
+    supabase/functions/server/bid-intake.tsx:73
+    supabase/functions/server/house-capture.tsx:90
+    supabase/functions/server/trash-estimator.tsx:184
+    supabase/functions/server/dataUri.ts            <- the shared one
+
+The fourth caller (`deck-survey.tsx`) imports the shared module rather than
+adding a fifth copy, so the duplication stopped growing. The three originals
+still stand.
+
+**Why it is not fixed here:** they are three live route modules that other
+sessions edit, and swapping six lines for an import in each is a merge
+conflict for no behavioural gain. Worth doing in one pass when nobody else is
+in those files. Check first whether the copies actually agree — if one of them
+accepts something the others reject, that difference is the real finding and
+the deduplication would silently change what a route accepts.
+
+
+---
+
+## Two screens whose data is hardcoded in the component (2026-11-21)
+
+Found while closing the last of C1. Both are reachable and both now say so on
+the screen, which is a caveat and not a fix.
+
+**1. `MobileHubControlPanel` — the portal builder.** `portals` is an array in
+the component: "Customer Portal / Main Company / active / 1,245 users", dated
+January and March 2026. Nothing on the screen reads or writes the server.
+Reached through the `mobile-hub` page, and the panel carries 20 of bucket A's
+missing handlers — the most of any file.
+
+`handleSavePortal` said "Portal configuration saved successfully!" and closed
+the editor. It now says the change is not stored. Preview is disabled (there
+is nothing to preview an unsaved configuration against) and so is "Notify Me
+When Ready", which promised a notification with no waitlist to record it.
+
+**What it needs:** a `portal_config:` record per portal — sections, order,
+visibility, theme — plus the routes to read and write it, and the customer
+portal actually reading it. Until then the builder is a layout demonstration,
+and the banner says that.
+
+**2. `CalendarScheduleView` — FIXED, but worth recording what it was.** It
+held five invented events ("Team Stand-up", a site visit at 456 Elm Drive, all
+dated January 2026) and is routed as `unified-calendar` AND embedded inside
+Master Scheduling beside the real diary. Clicking an empty slot offered to
+create an event; clicking an event offered to edit it; the delete button
+filtered the local array and said "Event deleted".
+
+Now: Master Scheduling passes its own jobs, the standalone route reads
+`GET /schedule/appointments` itself, and a failed load is shown rather than
+rendering as an empty week. The three write controls say where appointments
+are actually changed. **Still to do:** editing an appointment from the
+calendar — the server takes a status and a crew member on
+`PATCH /schedule/appointments/:id`, so a time change has no route yet, and
+that is the missing piece rather than the UI.
+
+**Why the two differ.** The calendar had a real ledger one prop away. The
+portal builder has no store at all, so there was nothing to point it at.
+
+---
+
+## The crowding check disagrees with itself between run modes (2026-11-29)
+
+Eric: "when i am on mobile devices the buttoms in the pipeline are not easy to
+use ... can we please make sure everything in the mobile version are not
+crowded and or to close together. what the baest why for you to caught these
+problems?"
+
+`measure()` in `scripts/smoke-entry.tsx` now reports pairs of controls less
+than 8px apart, which is the question none of the existing checks asked: bleed,
+tiny fields, small targets and overlap each look at ONE control, and two
+well-sized buttons two pixels apart pass all four.
+
+It works. The full sweep reports **623 pairs across 132 of 372 pages**, and the
+pattern is exactly what you would expect — `gap-1` (4px) and `gap-1.5` (6px)
+button rows.
+
+**WHAT IS NOT YET TRUSTWORTHY, AND MUST BE SETTLED BEFORE ANYBODY WORKS THE
+LIST.**
+
+1. **The 1.0px pairs look wrong.** `master-schedule` reports "Publish &
+   Notify" 1px from "Search employees…". In the markup those sit in two
+   separate `p-4` blocks either side of a `border-b` — about 33px apart. Same
+   shape of finding on `siding-takeoff`, `unified-calendar` and the four
+   dashboards.
+
+2. **The same page measures differently alone.** Run in the stacked batch of
+   fifteen, `master-schedule` reports 29 crowded pairs and 29 small targets.
+   Run with `--only master-schedule --batch 1`, it reports ZERO of both — and
+   zero controls under 40px, which a page with that many buttons cannot
+   honestly have. So one of the two runs is not rendering the page it claims
+   to be.
+
+3. **The pipeline — the page that prompted all this — measures clean in both
+   modes.** It reports no crowding, no small targets, nothing. Its toolbar is
+   data-driven, so in a harness with no pipeline items the controls Eric is
+   complaining about never exist. The crowding there was found by reading the
+   source (`gap-1` on the source filter and the sort switch) and fixed there.
+
+**Why that matters more than the count.** A sweep that renders pages empty can
+only check the chrome. Every screen in this app whose controls appear once
+there is data — the pipeline, the schedule, the invoice list — is invisible to
+it, and those are the screens with the dense rows.
+
+**What would settle it:** mount one page per document for the mobile sweep
+(the covered-check comment already says fixed-position overlap needs this, so
+it is the same fix twice), and seed the harness with a handful of fixture rows
+so data-driven screens render their real toolbars. Until then the crowding
+numbers are a lead, not an inventory, and the 44px floor still needs a real
+device because it sits behind `@media (pointer: coarse)`.
+
+---
+
+## The fixture layer gets some screens to render and not others (2026-11-29)
+
+Step two of the mobile plan: the audit found 119 of 383 pages rendering fewer
+than four controls, so a third of the app was being measured as an empty shell
+and scored as a pass.
+
+`scripts/smokeFixtures.ts` now answers every GET with one envelope carrying
+every collection key the app reads, and patches `supabase.auth.getSession` on
+the shared client so a loader does not return at its first line. Under
+`--mobile` only: the commit-time smoke test asks "does this page throw", and a
+page that throws while handling a real fetch failure SHOULD throw there.
+
+**It works where the screen cooperates.** `master-schedule` went from 0
+controls to 42, and the crowding check immediately found 8 real pairs on it
+that nothing could have seen before.
+
+**Three screens still render nothing**, and they are the ones Eric asked
+about: `unified-project-pipeline`, `invoices`, `work-request-hub`. All three
+report `status: ok` and zero controls, so they are mounting and then drawing
+either a spinner or an empty state. The pipeline's spinner had a real cause
+and that is fixed (see below); the other two have not been traced.
+
+**What it would take.** Per-screen work rather than a cleverer generic
+envelope: each of these reads a specific shape, and the fixture has to match
+it or the screen treats the answer as nothing. The honest version is a small
+fixture per data-driven page, declared beside the page's own loader so the two
+cannot drift.
+
+**Until then, read the control count before the defect counts.** A page
+reporting zero of everything is a page the harness never saw. That line is now
+printed first in the report for exactly this reason.
+
+### The real bug it turned up
+
+`UnifiedProjectPipeline`'s loader ended with `setIsLoading(false)` on the happy
+path and had no `finally`. Anything that threw between the fetch and the last
+line — a mapper meeting an unexpected record, a parse, a merge — left the
+spinner up permanently, with no error shown and no retry. "The pipeline never
+loads" is one exception away at any time. Now in a `finally`, with the error
+logged: an empty board with its filters and its refresh button is more use than
+a spinner over data that had already arrived.
+---
+
+## `prune_security_audit_log` ships without a pinned `search_path` (2026-11-19)
+
+`tests/migrationSearchPath.test.ts` fails on `main`:
+
+    20261119220000_log_retention_policy_and_nightly_prune.sql:
+      public.prune_security_audit_log
+
+The suite is otherwise green — 4138 of 4139. The test states the remedy:
+add `set search_path = ''` to the declaration if every object reference in
+the body is schema-qualified, `= public` if not.
+
+**Why it is not fixed here:** the migration landed today and is not mine; the
+session that wrote it may still have it open, and editing another session's
+in-flight migration is how two people write the same file. It is a security
+pin on a function that runs nightly, so it should not sit long.
+
+---
+
+## The portals we OWE money to have no payment view (2026-11-30)
+
+Eric asked to "update all poratls to track payments and upcomming payments as
+well". Four of them now do: property manager, landlord, condo manager and
+condo association share `MyPaymentsPanel` with the customer portal, reading
+`GET /me/payments` — the same tested `paymentProgress` module the pipeline
+uses, so no two screens can disagree about whether a job is paid up.
+
+**Three portals were deliberately left out, and this is the record of why.**
+
+A vendor, a subcontractor and an employee are the other direction: we owe
+THEM. That panel asks "what have you paid us", so dropping it onto their
+screens would render an empty box to somebody waiting to be paid — which is
+worse than nothing, because an empty answer reads as an answer.
+
+What each would actually need, and the source it would come from:
+
+| Portal | "Payments" means | Source |
+|---|---|---|
+| Vendor | what we owe on purchase orders, and what has been settled | `purchase_order:*` |
+| Subcontractor | awarded bids, work completed, payouts made | bids + work requests |
+| Employee | hours worked, pay rate vs bill rate, tips owed | timesheets, `tip:*` |
+| Investor | distributions paid and scheduled | investment records |
+| Advertiser | what they pay US for placements | advertising records |
+| Territory | territory fees | territory records |
+
+None of those payout ledgers exists as a settled record today, which is the
+honest reason this is not a UI job. Building any of them means deciding what
+an outstanding payout IS — a purchase order received but unpaid is not the
+same as one approved for payment — and that is a decision for Eric, not a
+default for me to pick.
+
+The advertiser and territory halves are the easier two, because money flows
+the same direction as a customer's and the existing panel's shape would fit
+once there are records to read.
+## THE JUNK ESTIMATOR, AUDITED FROM OUTSIDE 2026-11-29
+
+Eric asked whether somebody using the junk removal estimator can reach app,
+customer or financial data. Probed live with the publishable key the estimator
+page hands every visitor, through api.theblackphoenixcompany.com and the
+Supabase origin both. Nothing in the data store opened: the kv tables answer
+42501 permission denied, every RLS table answers an empty list, the job-media
+buckets are private with no anon SELECT policy, and 11 of the 13 estimator
+routes answer "Sign in required." The two that do not are /read and
+/confirm-anonymous, matched by exact path rather than prefix. /quotes and
+/customers refuse the key too.
+
+Two things it did turn up, neither of them a way in.
+
+### The rate card is disclosed by the estimate itself, and GET /rates says it is not
+
+`GET /trash-estimator/rates` is staff only, and the comment on it is explicit:
+"These are costs, margins and the minimum this company will turn a truck out
+for: competitors' homework, not something a signed-in customer gets to read
+off an endpoint."
+
+But `estimate.lines`, which the panel renders to anyone who prices one job
+with no account, carries `unitCost` per line straight off the same card:
+labour at $40/hr (`kind: "labour"`, `"demolition"`), disposal per ton by
+material (`kind: "disposal"`), $85 a trip (`kind: "trip"`) and the $125
+minimum (`kind: "minimum"`). `estimateBasis` adds the per-cubic-yard figure
+worked from labour and tip fees, and `evidence.rates` carries the whole card
+in the /read response - that last one for no reason at all, since no screen
+reads it.
+
+So the itemised estimate is the leak, not the endpoint, and it is deliberate:
+an itemised junk price is what makes a re-price on the day fair rather than a
+surprise. **This is Eric's call, which is why it is listed and not fixed.**
+Three options, cheapest first: drop `evidence` from the /read response and
+leave the rest (one line, removes the card from the wire but not the figures);
+collapse the lines to labels without unit costs for callers with no account;
+or accept it and strike the "competitors' homework" claim from /rates, because
+while the lines ship those numbers the staff-only gate is protecting nothing.
+
+### /confirm-anonymous hands a stranger a record on the already-asked branch
+
+`trash-estimator.tsx`, the `record.confirmationRequestedAt` early return. It
+answers `{ estimate: record }` for any anonymous estimate whose id the caller
+knows, and `anonContact` on that record is somebody's name, phone and email.
+It also returns before the per-IP day limit is counted, so probing ids there
+is not metered.
+
+Not reachable in practice: ids are `est_<ms>_<6 base36>`, two billion per
+millisecond, and a wrong guess answers 404 with the same words as a foreign
+one. **Why it is not fixed:** the honest fix is to stop returning the record,
+and the panel does `setEstimate(data.estimate)` on that response, so it needs
+the client changed in the same pass to keep a double-click working. Worth
+doing when somebody is next in that file; metering the branch is a one-liner
+and could go first.
+
+### The estimator decides staff by hand, and admits `management`
+
+Three routes on `trash-estimator.tsx` carry their own role list inline:
+`["owner", "admin", "master_admin", "management"].includes(trustedRole(...))`
+in GET /estimates and /estimates/:id/schedule, and `isStaffActor` for the
+rates and the links. A junk estimate is customer data - a name, a phone
+number, a price and photographs of somebody's house - so under Eric's rule of
+2026-11-29 ("no customer data should ever be searchable or have access by
+anyone other than owners and admins") `management` is one role too many, and a
+hand-written list is the copy that drifts when the tiers change.
+
+**Why it is not fixed here:** another session is building `ADMIN_ROLE_SET` /
+`isTrustedAdmin` in `trustedRole.ts` as this was written, and that work has not
+landed on main yet. Changing these four call sites from a different tree would
+be two sessions editing one decision. It wants doing in the same pass that adds
+the tier, and `npm run authz:roles` should catch it if it is missed.
+
+---
+
+## ONE TEST CANNOT PASS ON A WINDOWS CHECKOUT (found 2026-11-29)
+
+`tests/cardFeeAgrees.test.ts`, *"the deposit acceptance records the job total,
+never the charged total"*. It locates a function body by searching the source
+for a literal `\n  return out;\n}`. This repo is checked out with
+`core.autocrlf=true`, so every line in the working tree ends `\r\n` and that
+search returns -1; the slice becomes the whole rest of the file and the
+`length < 6000` guard fails. Nothing to do with what the test is about: the
+contract total is correct, and the same assertion passes against the blob git
+stores, which is LF (checked both ways on 2026-11-29).
+
+So `npm test` reports 4647/4648 on this machine and green on anything with LF
+checkouts. One failure that is always there is one nobody reads, which is the
+failure mode this list exists for.
+
+**The fix:** match with a regex instead of a literal, `/\r?\n  return out;\r?\n}/`
+and `.search()` in place of `.indexOf()`. There are sibling assertions in that
+file and in others that locate code by literal newlines and will have the same
+problem the moment they are reached.
+
+**Why it is not fixed here:** that file was committed 77 minutes before this
+was written, by the session still working in it. Editing another session’s
+live test file to fix a failure that only shows on Windows is how two sessions
+end up with the same assertion written two ways. It wants doing by whoever is
+next in `cardFeeAgrees.test.ts`, or in a sweep of all the literal-newline
+source searches at once.
+
+---
+
+## Regenerate replaces the total but keeps the margin percentages (2026-11-30)
+
+Found while fixing the margin panel's self-arming save, after Eric: "once i set
+a quotes profit and discounts it should save and stay unless i edit it."
+
+`handleRegenerateFromBrief` persists:
+
+    materials, labor, processSteps, totalCost, aiSummary, aiAssumptions,
+    aiRegionalNote
+
+It does NOT touch `overheadPercent`, `profitPercent` or `contingencyPercent`,
+which is right as far as it goes — the rates Eric set survive. But `totalCost`
+is replaced with whatever the regeneration priced, and that figure was not
+necessarily built from those rates. So the quote can end up stating 15% profit
+while carrying a total that does not contain it, which is the same class of
+mismatch as the stale `total` field: two numbers on one record disagreeing
+about the price.
+
+**Why not fixed here.** Two reasonable answers and they are Eric's to pick:
+either the regeneration prices with the quote's stored rates (so the total and
+the percentages keep agreeing), or it reports that the rates no longer match
+and offers to re-apply them. The first is quieter; the second is honest about a
+quote that was deliberately priced by hand.
+
+It needs a deliberate click on a labelled button inside a collapsed panel
+("Replaces the priced lines"), so it is nothing like the accidental-click
+hazard that was fixed — nobody reaches it by brushing past.
+
+---
+
+## The privacy policy and terms name mailboxes nobody has verified (2026-11-30)
+
+Found while building the data-deletion page for the Facebook app review.
+
+    PrivacyPolicy.tsx    privacy@blackphoenixbuilds.com
+    TermsOfService.tsx   legal@blackphoenixbuilds.com
+    DataDeletion.tsx     blackphoenixbuilds@proton.me   ← Eric confirmed this one
+
+This app sends as `team@send.theblackphoenixcompany.com` and replies to
+`blackphoenixbuilds@proton.me`. The other domain — `blackphoenixbuilds.com` —
+appears nowhere in the mail configuration, so whether those two mailboxes exist
+is unknown.
+
+It matters because both pages invite people to use them: the privacy policy
+says "to exercise any right, contact us using the details below", which is the
+GDPR/CCPA route, and the terms are the address for a legal notice. An address
+that bounces turns a stated right into silence.
+
+**Why not fixed here.** Eric asked for the deletion email specifically, and
+changing the address a privacy policy declares itself reachable at is his
+decision — it may be a real mailbox, a forwarder he intends to set up, or one
+he wants kept separate from his personal inbox. Three honest options: point
+both at the proton address, set up forwarding for the two
+`blackphoenixbuilds.com` names, or leave them and accept they are decorative.
+
+Takes one line each in the two files once he says which.
+
+---
+
+## THE STRIPE WEBHOOK HAS NOT DELIVERED SINCE 2026-11-30 00:56Z
+
+Found 2026-11-30 22:05Z, because Eric said *"i just recieved a deposit and i
+dont see any alert in unified dash or do i see it in the quote editor"* and then
+*"also the customer cant see it in his portal why?"*.
+
+A **$17,000 deposit** ($17,493.30 with the card fee) on
+`qt-wr_1795195448482_1wag8`, paid by link on a `cs_live_` session, sat at
+`pending_confirmation` with no `paidAt`. All three symptoms were one cause: the
+alert, the editor’s paid state and the customer’s view are all written at
+settlement, and settlement never ran.
+
+**Recovered** by calling `/payments/complete-quote` with the payment id and the
+stored session id. That route asks Stripe itself, so it only records what Stripe
+confirms. It came back `status: paid, amount: 17000, cardFee: 493.3`, wrote the
+draw as paid on BOTH copies of the quote (`quote:` and `pipeline_`), and raised
+the alert. Nothing was invented.
+
+### What the evidence says, and what it does not
+
+The `stripe_event:` store holds **two rows, ever**: a test on 2026-11-15 and one
+live `checkout.session.completed` on 2026-11-30T00:56:15Z. Nothing has been
+claimed since — including Denise’s $5 payment at 15:06Z the same day, which
+settled only because her browser came back to the confirm page.
+
+Checked on our side, all healthy:
+
+- the function boots — an unsigned POST to the bare URL answers `404 Not found`,
+  which is the path-secret gate doing its job, not a crash
+- `STRIPE_WEBHOOK_PATH_SECRET` and `STRIPE_WEBHOOK_IP_ALLOWLIST` both landed
+  2026-11-15, two weeks before the last successful delivery, so neither is new
+- the cached Stripe IP list was fetched 2026-11-30T00:56:14Z, 15 addresses, still
+  inside its 24h window
+- `STRIPE_WEBHOOK_SECRET_SERVICES` and `_STORE` are both configured
+
+So the break is at the Stripe end or in the endpoint registration — a disabled
+endpoint, a changed URL, or Stripe having auto-disabled it after failures.
+**Only the Stripe dashboard can say which**, and nobody has looked yet:
+Developers → Webhooks → the services endpoint → recent deliveries. A 404 there
+means the registered path no longer matches the secret; a 400 means signature; a
+disabled endpoint means Stripe gave up.
+
+### The gap underneath it, which is the part worth fixing
+
+Three things can record a payment and **none of them runs on a clock**:
+
+| | Why it missed |
+|---|---|
+| the webhook | not delivering since 00:56Z |
+| the browser return leg | needs the customer to come back and stay |
+| `/payments/reconcile-pending` and the unconfirmed banner | admin-only, and only when somebody opens the dashboard |
+
+The banner (`c07ce7a45`) was committed earlier on 2026-11-30 and only reached
+production in the 22:00Z deploy, so it was not there to catch this one. It will
+catch the next — but only when Eric happens to look.
+
+**The fix:** a cron tick that reconciles. `/payments/reconcile-pending` cannot be
+the target as it stands — it is `financialActor` + admin, and pg_cron posts with
+the anon key, so it would get 401. It wants a secret-gated sibling on the shape
+`/storage-backup/run` already uses (listed in the public allowlist, gated on a
+shared secret, refusing when the secret is unset), and a `cron.schedule` entry
+beside the ten already live. `PAYMENT_CONFIRMATION_SECRET` exists for exactly
+this kind of server-to-server call.
+
+**Why it is not fixed here:** it is a new production cron job and a new public
+route on the money path, and Eric was mid-incident. It should be done deliberately
+rather than at the end of a diagnosis — and the webhook should be fixed first, so
+the sweep is a safety net rather than the primary mechanism.
+
+### DONE — verified running, 2026-12-02
+
+Built by another session on Eric's "build the tick", and measured here rather
+than taken on trust:
+
+- `cron.job` holds `payments-reconcile-tick`, `*/5 * * * *`, active.
+- `cron.job_run_details` for it: **36 runs in the last three hours, all
+  succeeded** — which is exactly every five minutes with none missed.
+- But pg_cron reports success merely for QUEUEING an async `net.http_post`,
+  which is the trap recorded against the storage backup above. So the
+  responses were checked too: `net._http_response` holds **249 replies in
+  three hours and every one is 200**, no failures at all.
+- One body reads `{"success":true,"verdict":"alive","minutesSince":6.96}` —
+  so the webhook that had been dead for 21 hours is delivering again.
+
+The route is `/payments/cron-reconcile`, gated on `X-Payments-Cron-Secret`
+against `private_cron_config` and on the public allowlist, which is the shape
+this entry asked for.
+
+LEFT AS-IS deliberately: `/payments/reconcile-pending` is still
+admin-only and still the right thing for a person pressing a button. The tick
+is the safety net, not its replacement.
+
+**Do not build this again.** The entry above is kept because the reasoning is
+worth reading, not because the work is outstanding.
+
+
+---
+
+## The acceptance stamp does not reach the copy the editor reads
+
+Found 2026-11-30 while fixing the discount base (`9b6c0d85a`). Measured on
+Michael Saverse's Q-2026-0007, both copies read out of `kv_store_57095a78`:
+
+| | `quote:qt-wr_1795195448482_1wag8` | `pipeline_wr_1795195448482_1wag8.quote` |
+|---|---|---|
+| `totalCost` | 53,545.47 | 53,545.47 |
+| `agreedTotal` | **51,269.18** | **0** |
+| `agreedDiscount` | the 10% Family grant, `labourShown` 22,762.91 | **null** |
+| draws sum to | **53,545.47** | **52,031.47** |
+
+Three separate problems in one row of data.
+
+**1. The stamp is on one copy only.** Signing writes `agreedTotal` and
+`agreedDiscount` to `quote:<id>`, and the editor reads
+`pipeline_<wr>.quote`, where both are absent. So the editor cannot see what
+the customer agreed to and re-resolves the discount from the live grant
+instead — which is the thing the comment on `contractTotalOf` says must not
+happen: "a grant that expires next month must not change the price of a job
+somebody already agreed to."
+
+It does not currently misprice, because `contractTotalOf` tests `> 0` and
+falls through a zero `agreedTotal` to `totalCost`, and the grant is still
+live at the same 10%. Both of those are luck. Let the grant lapse, or change
+its percentage, and his signed price moves.
+
+**2. Neither stored schedule foots to the agreed total.** 53,545.47 on one copy
+bills the discount straight back; 52,031.47 on the other bills back the markup
+on it, 762.29. The agreed figure is 51,269.18. The arithmetic that builds a
+schedule is now right — rebuilding it in the editor produces 51,269.18 to the
+penny — but **his live record still holds the old draws**, and $17,000 of them
+is already PAID, so this is money and not a display bug.
+
+**3. `agreedTotal: 0` rather than absent.** "Absent is not zero" in the other
+direction: a real stamped zero and an unstamped field are indistinguishable
+here, and only the `> 0` test keeps it harmless.
+
+**What it needs**
+
+- The sign route to write the acceptance stamp to BOTH copies, the way the
+  editor's own saves do. One write, in the one place a quote is accepted.
+- Michael's record squared up — rebuild the schedule so the three unpaid draws
+  carry 34,269.18 against the 17,000 already paid.
+
+**Why it is not fixed here:** the first is a change to the acceptance path,
+which is the most consequential route in the app and wants its own tests; the
+second is a write to a customer's live payment schedule on a job with money
+already on it, which is Eric's call to make and not mine.
+
+**ERIC'S CALL, 2026-12-01: leave his quote alone.** "leave the quote it doesnt
+need help we have an approved quote with deposit." So DO NOT rebuild Michael's
+schedule and DO NOT write to his record. The job is approved, the deposit is
+paid, and the arrangement he has with his customer is not a defect to be
+corrected by whoever reads this file next.
+
+What stays worth doing is the general fix only — the acceptance path writing
+its stamp to both copies, so the NEXT quote does not land in this shape. That
+is a change to code, with tests, on a quote nobody has signed yet. It is not
+licence to touch this one.
+
+
+---
+
+## No text this platform sends is recorded anywhere
+
+Found 2026-12-01, looking at the SMS layer after Eric sent Bird's templated
+OTP snippet. He parked the template itself — "wait for the 10dlc i guess" —
+and that is the right call: the sender registration is the blocker, and a
+template does not move it. But the parking exposed something else.
+
+**There is no `sms_log`.** Email has one — `email_log:`, and the standing
+rule is to read it before trusting a "sent". SMS has nothing. A send either
+returns `{ ok: true, id }` to whatever called it, or writes one
+`console.log` line that ages out of the edge logs. So:
+
+- Nothing can answer "did Michael get the text about his draw?"
+- When A2P 10DLC is approved, nothing will show that sends STARTED working.
+  The only way to find out is to make one happen and watch a phone.
+- `/sms/status` is gated on `SMS_TEST_SECRET`, so the config cannot be
+  checked by anybody who does not hold that secret — which during a cutover
+  is the point, and afterwards is a blind spot.
+
+**What it needs:** `sendTextMessage` is already the single door every text
+leaves through (`sendSms.ts` exists for exactly that reason), so one write
+there covers every caller — the recipient, the category, Bird's message id,
+and the error when there is one. Same shape as `email_log:`. The consent
+refusals want recording too: "we did not text them because they asked us not
+to" is the line that answers a complaint.
+
+**The Bird template, when 10DLC clears:** `sendBirdSms` posts
+`{ to, from, text, category }`. A template send is the same fetch with
+`template: { slug, parameters }` in place of `text` — no SDK. `bird.ts`
+is dependency-free on purpose; that is why it is unit-testable and why it
+survives the flat server build. The one caller with a code to put in a
+template is `exchangeClaimRoutes.tsx:147`, the six-digit code proving
+somebody controls the phone number on a business listing, already routed as
+`category: 'authentication'`.
+
+**Why it is not fixed here:** Eric parked the SMS work, and a log is a new
+write on every send path. It should go in when somebody is actually watching
+texts — which is the day the registration is approved.
+
+## Production's `service_role` grants are not in the migrations
+
+Found 2026-12-02, doing what §12 of CLAUDE.md asks for — testing a backend
+change somewhere other than production first.
+
+**What happens:** create a Supabase branch, deploy `make-server-3eae23a6` to
+it, and every route that touches the store answers as though the store were
+empty. `/public/service-area` returns `origin: null` with a company row
+sitting in the table. `POST /trash-estimator/confirm-anonymous` answers
+`{"success":false,"error":"No such estimate."}` with the estimate right there.
+Nothing is logged, because `kv.get(...).catch(() => null)` turns a refused
+read into "no such record" — a 404 that reads like missing data rather than a
+broken client.
+
+**The actual cause**, measured rather than guessed at. On the branch:
+
+    service_role  REFERENCES,TRIGGER,TRUNCATE          <- no DML
+
+On production, the same query:
+
+    service_role  DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE
+
+And the default privileges for tables created by `postgres` in `public`:
+
+    production  {postgres=arwdDxtm/postgres, service_role=arwdDxtm/postgres}
+    branch      {postgres=arwdDxtm/postgres, anon=Dxtm/postgres,
+                 authenticated=Dxtm/postgres, service_role=Dxtm/postgres}
+
+Production is the correct one. `20261110236000_revoke_anon_grants_on_service_only_tables.sql`
+says in its own comments that *"`service_role` is untouched"*, and on
+production that is true — but only because something granted `service_role`
+its DML and set that default ACL **outside** `supabase/migrations`. Replay the
+migrations onto an empty database and the revoke lands on a different
+baseline: `service_role` comes out with no DML at all, and so does every table
+a future migration creates.
+
+Granting it back on the branch — `grant all on table public.kv_store_57095a78
+to service_role` — was the only thing needed. `/public/service-area` then
+returned the Salem origin and the confirm route returned 200. Nothing else was
+wrong; the supabase-js version is a red herring (checked: the role arrives as
+`service_role` on both 2.39.7 and 2.120.0, so the key format is fine).
+
+**What it needs:** a migration that states the intent the database already
+holds —
+
+    alter default privileges in schema public grant all on tables to service_role;
+    grant all on all tables in schema public to service_role;
+
+That is a no-op on production, which already has exactly this (verified above,
+so it can be applied without changing a single effective privilege there), and
+it repairs any branch built from the migrations. Worth doing before the next
+backend change needs a tested path, and worth doing anyway: right now the
+schema in `supabase/migrations` is not the schema that is running.
+
+**Needs Eric's go-ahead even so.** It is a permissions migration against the
+live database. It writes no customer data and changes no effective privilege
+on production, but it is not the kind of thing to apply unasked — and the way
+to prove the claim first is a branch, which is where it was measured.
+
+**And a second limitation, found 2026-12-02 trying to use a branch again.**
+Even with the grants fixed, a preview branch cannot AUTHENTICATE anybody
+through this server, so every admin route is unreachable. A freshly minted
+access token for a branch user with `app_metadata.role = owner` was refused:
+
+    [authgate] BLOCK POST /make-server-3eae23a6/owner-provisioning/invites tier=user signedIn=false
+
+The token was valid — it was issued by that branch seconds earlier, and the
+legacy service-role key created the user fine. What the server resolves it
+with is the INJECTED `sb_secret_...` key, and `intakeActor` came back empty.
+So a branch can exercise public routes and the store, and stops at anything
+behind the auth gate. Worth establishing properly rather than assumed: the
+last guess about this key format was wrong.
+
+## `ad-studio` hangs the smoke run, intermittently
+
+Noticed 2026-12-02 while running `npm run precommit` three times over the same
+afternoon. Two runs out of three ended:
+
+    [FAIL] smoke    389 rendered, 1 did not report, 0 threw
+
+and `node_modules/.smoke/last-run.json` named it:
+
+    { "name": "ad-studio", "status": "hung", "error": "never reported, even alone" }
+
+The third run was a clean 390. So it is not a page that cannot render — it is
+one that sometimes never finishes, and the harness's own retry-alone does not
+settle it. `ad-studio` maps to `EnterpriseContentCenter` (`routes.tsx:788`).
+
+**Why it matters more than a flake normally would:** it fails the one gate
+everybody is told to run before committing, so the next person either waits
+out a re-run or learns to commit through a red check. The second habit is the
+expensive one.
+
+**Not investigated here.** It is unrelated to the change that found it (a
+comment move and a markdown file), and chasing a hang in a page nobody asked
+about was not the task. Starting point for whoever picks it up: whatever the
+page does on mount that can wait forever — a fetch with no timeout, or an
+effect that never settles — since "never reported" means the harness got no
+result rather than an error.
+
+
+---
+
+## The HR roster is a whole-array write, and it overwrote a change mid-flight
+
+Found 2026-12-02, while setting Codey Parsons's rates on Eric's instruction
+("add him to the roster 1099" / "put him at 30 an hour" / "bill out 65").
+
+`HREmployeeHub` holds the roster in React state and saves it like this:
+
+    useEffect(() => { saveDual('hr_employees', employees); }, [employees]);
+
+Every change writes **the entire array**, last-wins, to
+`hr_employees_<signed-in user id>`. Two consequences, and the second is not
+hypothetical.
+
+**1. The key is per OWNER, not per employee.** `saveDual` builds
+`<key>_<uuid>` from the session's user id, so
+`hr_employees_1a9f3ae4-…` is Eric's whole roster — that uuid is his account,
+which happens also to be the id of his own employee row because it was seeded
+from his account. Writing a new `hr_employees_<codey id>` key would have
+created Codey's own private roster, invisible to Eric. Anything adding a person
+has to append to the owner's array.
+
+**2. It overwrote a write that had already landed.** A row for Codey was
+appended with `workerType: 'w9'`, `payRate: 30`, `billRate: 65`,
+`startDate: '2026-11-30'`. Read back a minute later, the roster held a
+different Codey: `w2`, `payRate: 0`, `billRate: 0`,
+`startDate: '2026-12-02'` — the shape the page's own mapping produces
+(`HREmployeeHub.tsx:245` defaults `workerType` to `'w2'` for anything that
+is not exactly `'w9'`). The page had rebuilt the array from its own source and
+saved the lot over the top. Re-applied, and it is correct now.
+
+So a pay rate set anywhere other than that page can be silently reverted by
+somebody simply having the page open. The same is true of two people editing
+the roster at once: the second save wins entirely, and the first person's edit
+is gone with no conflict and no message.
+
+**Related and already avoided:** `POST /job-financials/kv` has exactly this
+shape for job costs, which is why receipts got an append-only route of their
+own (`jobReceipts.tsx`) rather than reusing it.
+
+**What it needs:** the roster saved per-person rather than per-array — an
+append/patch route keyed on the employee, the way receipts now work — or at
+minimum a version check so a stale array is refused instead of applied.
+
+**Also worth knowing:** `workerType` is spelled `'w2' | 'w9'`, NOT
+`'1099'`. Line 245 coerces anything that is not `'w9'` back to `'w2'`, so
+writing the literal "1099" silently files a contractor as a W-2 employee.
+
+**Why it is not fixed here:** it is a rewrite of how an existing screen
+persists, on live employee records, and Eric had asked for one person's rates
+rather than a refactor.
+## Invite emails are sent through a path that records nothing
+
+Found 2026-12-02, chasing why Joshua Parson could not sign in. He was invited
+three times — 30 Nov, and twice on 2 Dec — and `invite_token:` shows all three
+tokens still unused. Nothing anywhere said whether a single one of those
+emails arrived.
+
+**Why there is no log.** `email_log:` is written by exactly one thing:
+`email-center.tsx`, for sends made through the Email Center's own endpoint.
+The owner-invite route in `index.tsx` does not use it. It calls
+`fetch('https://api.resend.com/emails', …)` directly and, on success, records
+only this:
+
+    invitationSent = true; emailProvider = 'resend';
+
+**And it throws away the one thing that could close the loop.** The success
+path never reads `res.json()`, so Resend's message id is discarded. The
+delivery webhook matches events to sends BY message id, so an invite can never
+be matched to a `delivered` or a `bounced` — not now, and not after the
+webhook is wired up. The failure path reads the body; the success path does
+not.
+
+So `owner_provision:…` for Josh says `inviteStatus: "sent"`, `provider:
+"resend"`, `inviteNotice: ""` — and all that means is that Resend's API
+answered 2xx. The comment on the webhook handler already says what that is
+worth: *"there, accepted, with a message id, and looks identical to one that
+bounced."*
+
+**The delivery webhook has never recorded anything, for any path.** 73
+`staff_notification_log:` rows, ZERO with a `delivery` block. The plumbing is
+built and works — `resend-webhooks` is deployed with `verify_jwt = false`,
+verifies the Svix signature and forwards inward (probed live: it answers its
+own `{"received":false}` 401 rather than the gateway's
+`UNAUTHORIZED_NO_AUTH_HEADER`, so the hard part is done). What is missing is
+the endpoint being registered in Resend:
+
+    https://plzsvzwwcdopnawtiwzm.supabase.co/functions/v1/resend-webhooks
+
+**What it needs, in the order that pays:**
+
+1. Register that URL in Resend (Eric's action, dashboard). Staff notifications
+   immediately start carrying real delivery outcomes.
+2. Make the invite path record its send the way `staff-notifications` does —
+   read the message id off the Resend response and write a row the webhook
+   scans. Without this, step 1 still leaves invites invisible, which is the
+   case that actually cost somebody a week.
+3. Worth considering: the inner route only scans `staff_notification_log:`. A
+   second prefix, or one shared log, would cover the Email Center's rows too.
+
+**Not a live-data task.** Step 2 is a backend change on a live sending path, so
+it wants a branch first per §12. Step 1 writes no customer data.

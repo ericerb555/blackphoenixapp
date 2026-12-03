@@ -5,10 +5,10 @@
  * Updated: 2026-06-16
  */
 
-import { Hono } from "npm:hono@4";
-import { cors } from "npm:hono@4/cors";
-import { logger } from "npm:hono@4/logger";
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { Hono } from "npm:hono@4.13.19";
+import { cors } from "npm:hono@4.13.19/cors";
+import { logger } from "npm:hono@4.13.19/logger";
+import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import {
   clientIp, decide, record as recordReputation, freshReputation, presentedCredential,
@@ -45,17 +45,16 @@ import { exchangeLogoRoutes } from "./exchangeLogoRoutes.tsx";
 import { queryPerfRoutes } from "./queryPerfRoutes.tsx";
 import { pricingOverviewRoutes } from "./pricingOverviewRoutes.tsx";
 import { companyLogoRoutes } from "./companyLogoRoutes.tsx";
-import { isStaffRequest, verifiedActor } from "./requireStaff.ts";
+import { isStaffRequest, isAdminRequest, verifiedActor } from "./requireStaff.ts";
 import { runStorageBackup, expectedBackupSecret } from "./storageBackupRoutes.ts";
 import { LATEST_MANIFEST_KEY } from "./storageBackup.ts";
-import {
-  QR_CODES_KEY, sanitizeCodes, isSendableUrl, smsTextFor, emailSubjectFor,
-  emailHtmlFor, attachmentNameFor,
-} from "./qrCodes.ts";
+import { QR_CODES_KEY, sanitizeCodes, isSendableUrl, smsTextFor, emailSubjectFor,
+  emailHtmlFor, attachmentNameFor, QR_DELETED_KEY, sanitizeDeletedIds } from "./qrCodes.ts";
 import { sendCompanyEmail } from "./email-center.tsx";
 import { withholdProviderContact } from "./bidRouterContact.ts";
 import { loadQuotePricingContext, repricerDeps } from "./quotePricingContext.ts";
 import { composeEstimatorContext } from "./quoteBrief.ts";
+import { estimatorInputFor, briefInputFor } from "./workRequestToBrief.ts";
 import { referenceCatalogue, saveQuotedItem } from "./planPricing.ts";
 import {
   SCREENING_CONSENT_TEXT,
@@ -101,11 +100,42 @@ import shippingLabelsRouter from "./shipping-labels.tsx";
 import townPermitsRouter from "./town-permits.tsx";
 import houseCaptureRouter from "./house-capture.tsx";
 import { trashEstimatorRouter } from "./trash-estimator.tsx";
+/*
+ * The service radius, shared rather than private.
+ *
+ * Both of these were local helpers here until the junk pricer needed the same
+ * two facts to charge for a drive. One definition — see `serviceArea.ts` on
+ * why a radius that reads 50 on one screen and 25 on another is worse than
+ * either number.
+ */
+import {
+  SERVICE_AREA_RADIUS_FALLBACK_MILES as SHARED_RADIUS_FALLBACK,
+  configuredRadiusMiles as sharedConfiguredRadiusMiles,
+} from "./serviceArea.ts";
 import { crewFromJob, readTipAmount, tipRecord } from "./tips.ts";
 import { normalisePhone } from "./staffSms.ts";
 import { signMediaValues } from "./mediaSigning.ts";
 import { invoiceAfterRefund, planRefund, refundableOf } from "./refundMath.ts";
 import { quoteDepositPrice } from "./quoteDepositPrice.ts";
+import { buildQuoteLinkEmail, buildQuoteLinkSms, buildPaymentRequestEmail, buildPaymentRequestSms } from "./quoteLinkEmail.ts";
+import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentReceiptEmail.ts";
+import { acceptanceFromDeposit } from "./depositAcceptance.ts";
+import { acceptanceStampOf, withAcceptanceStamp, stampAlreadyApplied } from "./acceptanceMirror.ts";
+import { requirementsFor, requirementsComplete, portalIsGated, capabilitiesFor } from "./portalRequirements.ts";
+import { activationNotice } from "./inviteAccepted.ts";
+import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
+import { quoteDrawPrice, withDrawPaid } from "./quoteDrawPrice.ts";
+import {
+  recallVerdict, voidedInvoice, withDrawRecalled, drawById,
+  withDrawsFreedForInvoice, invoiceHasMoney,
+} from "./drawRecall.ts";
+import {
+  revocationPatch, messageFor, CUTOFF_FIELD, type RevocationReason,
+} from "./tokenRevocation.ts";
+import { priceLockOf, pricePatchConflicts } from "./quotePriceLock.ts";
+import { attentionItems, hasUrgent } from "./attentionItems.ts";
+import { DOMAIN_STATUS_KEY } from "./email-center.tsx";
+import { paymentProgress, paymentHasLanded } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
 import {
   expectationFrom,
@@ -126,6 +156,7 @@ import hourTransfersRouter from "./hour-transfers.tsx";
  */
 import { CRM_CONTACTS_KEY, upsertCrmContact, putIntoCrmSafely } from './crmContacts.ts';
 import timeTrackingRouter from "./time-tracking.tsx";
+import { decideAppointmentPatch } from "./appointmentPatch.ts";
 import { registerAccountAccessRoutes, standingFor, frozenMayReach } from "./accountAccess.tsx";
 import { registerTeamRoutes } from "./teamDirectory.ts";
 import { BUILD_INFO } from "./buildInfo.generated.ts";
@@ -382,6 +413,7 @@ import {
   intakeActor, intakeIsAdmin, financialActor,
   INTAKE_ADMIN_ROLES, PLATFORM_OWNER_EMAILS, STAFF_VIEW_ROLES,
 } from "./identity.ts";
+import { effectivePortalGrants } from "./portalGrants.ts";
 import { isUrl, stripBase64 } from "./payloadLimits.ts";
 import { fence, UNTRUSTED_PREAMBLE } from "./untrustedContent.ts";
 import {
@@ -406,6 +438,11 @@ import { cohortsRouter } from "./cohorts.tsx";
 import { ensureProviderOrg, isProviderType, makeUserFinder, providerName, providerEmail } from "./provider-orgs.tsx";
 import { vendorRecordFrom, vendorIdForApplication, conflictingVendor } from "./vendorRecord.ts";
 import { mintShareToken, hashToken, shareTokenRecord, shareTokenUsable, alreadyDecided, QUOTE_LINK_DAYS } from "./shareToken.ts";
+import { estimateTokenKey, estimatePortalUsable } from "./estimatePortal.ts";
+import {
+  JUNK_DEPOSIT_DOLLARS, JUNK_DEPOSIT_TERMS, JUNK_DEPOSIT_METADATA_KEY,
+  junkDepositPaid, junkDepositStamp, junkDepositView, junkBalanceDue,
+} from "./junkDeposit.ts";
 import { safeFetch } from "./outboundGuard.ts";
 import { summarise as summariseComplianceRecords, COMPLIANCE_LABELS, validExpiry, remindersDue } from "./compliance.ts";
 import { deliverablePurchaseOrder, alreadyDelivered, deliveryFromResponse, purchaseOrderEmailText } from "./purchaseOrderDelivery.ts";
@@ -418,8 +455,32 @@ import {
 } from './conditionsReport.ts';
 import { areasFromQuote, pricingRefusal } from './reportPricing.ts';
 import { workRequestActor, ownsWorkRequest, readWorkRequests, persistWorkRequest } from "./workRequests.ts";
+/* The one availability rule. MasterScheduling displays it, the junk booking
+   enforces it, and the crew booking below uses the same copy — a fourth
+   reading of "can this person work on Thursday" would be the one that drifts. */
+import { availabilityOn } from "./availability.ts";
+import { subscriptionRows, subscriptionTotals } from "./subscriptionsView.ts";
 import {
-  type StripeAccount, STRIPE_KEY_ENVS, stripeAccountLabel, STRIPE_TEST_KEY_ENV,
+  DEFAULT_SUBSCRIPTION_SETTINGS,
+  SUBSCRIPTION_SETTINGS_KEY,
+  forgetCachedSubscriptionSettings,
+  sanitiseSubscriptionSettings,
+  settingPaths,
+  settingStatus,
+} from "./subscriptionSettings.ts";
+import {
+  appointmentsForJob,
+  boardJobView,
+  boardOrder,
+  dayBookings,
+  jobNeedsCrew,
+} from "./scheduleBoard.ts";
+import { pipelineItemFrom } from "./pipelineHandoff.ts";
+import { afterResponse } from "./afterResponse.ts";
+import { deckSurveyRouter } from "./deck-survey.tsx";
+import { jobReceiptsRouter } from "./jobReceipts.tsx";
+import {
+  type StripeAccount, STRIPE_KEY_ENVS, stripeAccountLabel, stripeAccountBrand, STRIPE_TEST_KEY_ENV,
   stripeTestKey, stripeKeyMode, stripeTestAccountEmail, isStripeTestAccount,
   activeStripeMode, readStripeKey, stripeKeyFor,
 } from "./stripeAccounts.ts";
@@ -457,9 +518,10 @@ import stripeConnectRouter from "./stripe-connect.tsx";
 import {
   STAFF_NOTIFICATION_EVENTS, STAFF_NOTIFICATION_EVENT_LABELS, STAFF_NOTIFICATION_EVENT_DESCRIPTIONS,
   loadStaffRecipients, saveStaffRecipients, ownerEmailsFromEnv, isValidEmail,
-  notifyStaff, notifyStaffInBackground, loadStaffNotificationLog,
+  notifyStaff, notifyStaffInBackground, loadStaffNotificationLog, recordProviderSend,
   type StaffRecipient, type StaffNotificationEvent,
 } from "./staff-notifications.tsx";
+import { verifyResendSignature, applyResendEvent, emailIdOf, recordMatches } from "./resendDelivery.ts";
 
 const app = new Hono();
 
@@ -655,6 +717,26 @@ const ORIGIN_LOCK_EXEMPT = [
    * this list. This was the only gap.
    */
   '/storage-backup/run',
+  /**
+   * The payments reconcile tick.
+   *
+   * Eric, 2026-11-30: *"build the tick"*. A $17,000 deposit was taken by Stripe
+   * and recorded nowhere, because the webhook had been dead for 21 hours and the
+   * customer closed the tab before the return leg could settle it.
+   *
+   * Same shape and same reasoning as the ticks above: pg_cron posts with the
+   * anon key, `intakeActor` resolves no user from it, so the wall would answer
+   * 401 before the route's own check ran. It presents
+   * `X-Payments-Cron-Secret` against a row in `private_cron_config` and refuses
+   * everything while that is unset — so a secret nobody set leaves the endpoint
+   * closed rather than open.
+   *
+   * Knowing the path buys nothing. It takes no figures, settles only what Stripe
+   * confirms as paid against the session id already stored on the payment, and
+   * goes through the same idempotent `/payments/confirm` the webhook and the
+   * browser both use.
+   */
+  '/payments/cron-reconcile',
   /**
    * GitHub Actions posts the probe result from its own runners, which do not
    * go through Cloudflare, so the origin lock would refuse every report the
@@ -971,6 +1053,14 @@ const PUBLIC_PREFIXES = [
   '/ecommerce/order/',  // order tracking by opaque order code
   '/webhook',           // provider callbacks, which authenticate by signature
   '/stripe/webhook',
+  /*
+   * Resend telling us what became of an email after it was accepted.
+   *
+   * Public because a provider carries no session, and safe because the
+   * handler refuses anything it cannot verify against RESEND_WEBHOOK_SECRET
+   * — including, deliberately, every request when that secret is unset.
+   */
+  '/resend/webhook',
 
   /**
    * Finishing a guest checkout.
@@ -1065,6 +1155,68 @@ const PUBLIC_PREFIXES = [
   '/change-orders/by-token/',
 
   /**
+   * The junk estimate portal: reading it, and the two answers it takes.
+   *
+   * Eric, 2026-11-29: *"i would like to choose a few dates and times and send
+   * it to the customer to confirm or request back a date and time"*.
+   *
+   * Listed here rather than in PUBLIC_GET_PREFIXES, where it started, because
+   * confirming a date and asking for a different one are POSTs — and a
+   * GET-only exemption answered 401 to both of them. The read was found the
+   * same way it was fixed before: by asking for a made-up token and reading the
+   * STATUS CODE, since 401 and 404 both look like "no" from a distance.
+   *
+   * A PREFIX because the token is in the path and the exact-match POST list
+   * cannot state a parameterised one. Everything under it is addressed BY that
+   * token, which is 32 random bytes stored only as a hash and expiring, and
+   * each handler resolves the estimate from the STORED token rather than from
+   * the request. There are three routes and no others:
+   *
+   *   GET  portal/:token               their own estimate, projected.
+   *   POST portal/:token/accept-slot   books one of the slots WE offered; the
+   *                                    body may name a slot id and nothing
+   *                                    else, so no date, person or price in it
+   *                                    can become a booking.
+   *   POST portal/:token/request-slot  records "none of those suit, how about
+   *                                    Thursday". It cannot book anything.
+   */
+  '/trash-estimator/portal/',
+
+  /**
+   * The $20 junk booking deposit — all three of its routes.
+   *
+   * Eric, 2026-11-29: *"we will require a deposit to schedule 20bucks"*.
+   *
+   * The payer has NO ACCOUNT, which is the whole premise of the junk estimator:
+   * somebody photographs a garage, gets a price, asks us to confirm it, and the
+   * portal link is the only thing they hold. A 401 anywhere on this prefix
+   * either stops the deposit being taken or loses the record of one that was.
+   *
+   * A PREFIX RATHER THAN THREE EXACT PATHS, because the pay route carries the
+   * token in its path and the POST list above is matched exactly — the same
+   * wall that forced `confirm-anonymous` to be a flat path. Every route under
+   * this prefix proves itself at the door and there are only three:
+   *
+   *   by-token/:token/pay   the portal token, hashed, expiring, good for one
+   *                         estimate read from the stored record and never
+   *                         from the request. It creates a session; it cannot
+   *                         mark anything paid.
+   *   complete              needs the payment id AND the exact session id
+   *                         stored on it, then asks Stripe whether it was
+   *                         paid. Settles nothing else: a payment without
+   *                         `depositBasis: 'junk-booking'` is refused.
+   *   webhook               forwarded from `stripe-webhooks` after signature
+   *                         verification, carrying the service-role key that
+   *                         `intakeActor` resolves no user from. Re-verifies
+   *                         with Stripe and is idempotent.
+   *
+   * None of them grants an account, reads anything but the caller's own
+   * estimate, or believes a figure from the body — the amount is
+   * `JUNK_DEPOSIT_DOLLARS` and nothing else.
+   */
+  '/junk-deposit/',
+
+  /**
    * A prospect filling in a rental application, and reading the screening order
    * that came out of it.
    *
@@ -1099,6 +1251,12 @@ const PUBLIC_GET_PREFIXES = [
   // is unset), so passing it the session check here leaks nothing — it reveals
   // the sender number and region only to a caller holding SMS_TEST_SECRET.
   '/sms/status',
+  /*
+   * The junk estimate portal has MOVED to PUBLIC_PREFIXES above, because it is
+   * no longer read-only: the customer picks one of the dates we offered, or
+   * asks for a different one, and both of those are POSTs. A GET-only
+   * exemption answered 401 to the two things the page exists to do.
+   */
   // Ads are shown to every visitor including signed-out ones, and a marquee that
   // renders nothing on the public site is an advertiser paying for a blank. The
   // shadow log caught both of these as would-block, which is exactly what shadow
@@ -1140,6 +1298,35 @@ const PUBLIC_GET_PREFIXES = [
   '/reviews',           // already filters to approved for anyone but an admin
   '/gallery',           // called on load; no such route exists, so it 404s
   '/blog',              // published articles — the point of them is being read
+  /*
+   * OAUTH RETURNS, AND THIS IS WHY NO FACEBOOK CONNECTION HAS EVER COMPLETED.
+   *
+   * Measured 2026-11-30: seven `social_oauth_state:` records in production and
+   * ZERO connected accounts. Every attempt started, the user approved, and
+   * nothing came back.
+   *
+   * The `social-oauth` function was written to solve half of this — the main
+   * function runs with `verify_jwt: true`, and a browser redirected back from
+   * Facebook carries no Supabase token, so the platform refused the callback
+   * before the handler started. That function is deployed with
+   * `verify_jwt: false` and forwards the return with the publishable key
+   * attached.
+   *
+   * But the key it attaches is the ANON key, and `authTier` above has no entry
+   * for this path — so it fell through to `user`, and the middleware answered
+   * "Sign in required." to a request that by definition has nobody signed in.
+   * The outer gate was opened and the inner one was still shut.
+   *
+   * SAFE TO BE PUBLIC, for the reason the forwarder already documents: the
+   * `code` and `state` are worth nothing by themselves. The handler verifies
+   * `state` against a value this server issued and stored, and deletes it on
+   * use — so the state IS the credential, it is single-use, and we minted it.
+   * The app secret and the token exchange stay server-side either way.
+   *
+   * GET only, which is what a redirect is.
+   */
+  '/social/callback/',      // Facebook, Instagram and TikTok returns
+  '/search-console/callback', // arrives the same way, for the same reason
 ];
 
 // Money and back-office. A session is not enough — these need an administrator.
@@ -1414,6 +1601,36 @@ const PUBLIC_POST_PATHS = [
   '/screening/webhook',
 
   /**
+   * The return leg for a quote paid from a share link.
+   *
+   * Eric, 2026-11-29: "yes do the link for the final payment too then i can
+   * test it".
+   *
+   * The payer has NO ACCOUNT — that is the premise of a quote link, and the
+   * read and the signature on the same quote are already public by token. The
+   * money has already moved by the time Stripe sends them here, so a 401 on
+   * this path does not protect anything: it only loses the record of a
+   * payment that happened. Probed on production before this was added, and
+   * that is exactly what it answered — "Sign in required." to a customer who
+   * had just paid.
+   *
+   * Public at the wall, PROVED at the door — the shape `/sms/test` and
+   * `/screening/webhook` above already use. The handler refuses unless the
+   * caller presents both the payment id we minted and the exact Stripe
+   * session id stored on that payment, then asks Stripe itself whether it was
+   * paid. Nothing the body says about the amount, the status or the quote is
+   * believed.
+   *
+   * It meets the bar this list sets. It can only ever settle a payment that
+   * carries `quoteId` AND `depositBasis` — an invoice, a subscription, a store
+   * order or a gift card is refused outright — it grants the caller no
+   * account and no access, and it answers with their own payment's figures
+   * and nothing else to read. "No such payment" and "not a quote payment"
+   * give the same reply, so it cannot be used to discover which ids exist.
+   */
+  '/payments/complete-quote',
+
+  /**
    * The STORE payment webhook, forwarded from `stripe-webhooks` after it has
    * verified Stripe's signature — and the sibling of the entry above, which
    * is how this was found.
@@ -1584,6 +1801,22 @@ const PUBLIC_POST_PATHS = [
    * route's own check ran.
    */
   '/storage-backup/run',
+  /**
+   * The payments reconcile tick, and it needs TWO entries, not one.
+   *
+   * This list is the auth wall. The other is ORIGIN_LOCK_EXEMPT, because
+   * pg_cron posts straight at the Supabase origin and never passes through
+   * the Cloudflare worker that stamps the origin-lock header — so a tick
+   * listed only here is refused by the lock, and one listed only there is
+   * refused by the wall. The first version of this had only the second, and
+   * the deployed route answered "Sign in required." to its own secret.
+   *
+   * Same shape as the ticks around it: X-Payments-Cron-Secret against a
+   * private_cron_config row, refusing while that is unset. It takes no
+   * figures and settles only what Stripe confirms as paid against the session
+   * id already stored on the payment.
+   */
+  '/payments/cron-reconcile',
   /**
    * The AI emergency attendant's three Twilio webhooks.
    *
@@ -2138,6 +2371,16 @@ app.route("/", refundPolicyRoutes);
 app.route("/make-server-3eae23a6", productsRouter);
 app.route("/", marketplaceRouter);
 app.route("/make-server-3eae23a6/email-center", emailCenterRouter);
+/*
+ * The deck surveyor carries its own full paths, so it mounts at the root.
+ *
+ * DELIBERATELY NOT ADDED TO `AI_METERED_PREFIXES`. It meters itself in the
+ * `deck` bucket — assertAiAllowed, then beginAiCall, then reserve per frame
+ * — and the note on that list says why counting it twice is wrong: "Counting
+ * them here as well would charge twice for one call."
+ */
+app.route("/", deckSurveyRouter);
+app.route("/", jobReceiptsRouter);
 app.route("/make-server-3eae23a6/store-content", storeContentRouter);
 app.route("/", flashSalesRouter);
 app.route("/", storeBoostersRouter);
@@ -2810,6 +3053,138 @@ app.get('/make-server-3eae23a6/public/branding', async (c) => {
 });
 
 // Refresh the KV cache from the best available source
+/**
+ * How far this company will travel, and from where.
+ *
+ * WHY THIS EXISTS AT ALL
+ *
+ * `ClientWorkRequestForm` — the customer-facing work-request form — measures
+ * the distance from the business to the job site and tells the customer when
+ * they are outside the service area. It read `business_address`, `city`,
+ * `state`, `zip` and `service_area_radius` from a table called
+ * `company_settings`.
+ *
+ * `company_settings` has never existed. `supabase-js` resolved with an error
+ * object, the `if (settings)` branch was skipped, the distance was never
+ * computed and the warning was never shown. **A customer four hundred miles
+ * away was told nothing**, for as long as that form has been live.
+ *
+ * WHY A SEPARATE ROUTE RATHER THAN A FIELD ON /public/branding
+ *
+ * That route answers from a cache keyed on whether the logo is a usable URL,
+ * and only falls through to the `companies` table when it is not. Address
+ * fields added to the fall-through path would have been present or absent
+ * depending on the state of the logo cache — a field that is there most of the
+ * time is worse than one that is never there, because the gap is the thing
+ * nobody tests.
+ *
+ * WHY THE `companies` TABLE
+ *
+ * It is the record `/public/branding` already serves and `PUT /company/contact`
+ * already writes, ordered the same way — most recent first. There is more than
+ * one company row and they disagree, so reading the same row the rest of the
+ * platform reads matters more than reading the prettiest one.
+ *
+ * PUBLIC, DELIBERATELY. The form is open to anyone, so this has to be. It
+ * returns a business address that is on the public website and a radius; no
+ * private field, no customer data.
+ */
+/**
+ * Only the floor, for when nothing has been configured at all.
+ *
+ * The radius is NOT a constant in this file — see `configuredRadiusMiles`.
+ * Hardcoding it here was the first version and it was wrong: the owner has a
+ * Service Area Settings screen, it saves a radius, and a number in the source
+ * would have silently outranked whatever he typed there.
+ */
+const SERVICE_AREA_RADIUS_FALLBACK_MILES = SHARED_RADIUS_FALLBACK;
+
+/**
+ * The radius the owner actually set, from the screen that sets it.
+ *
+ * WHY THIS IS NOT A SIMPLE KEY LOOKUP
+ *
+ * `ServiceAreaSettings` saves through `database.ts`, which suffixes every key
+ * with the signed-in user's id — or with the literal string `anonymous` when
+ * there is no session. So a per-COMPANY setting is stored under per-USER keys,
+ * and this project has two of them:
+ *
+ *   service_area_settings_anonymous                 2026-05-10   50 miles
+ *   service_area_settings_<owner uuid>              2026-09-27   55 miles
+ *
+ * The first is a save made while signed out, which is also why the settings
+ * screen appears blank to a signed-in owner: it reads the key for his id and
+ * his older work is stranded under `anonymous`. That split is finding `A-1`.
+ *
+ * Most recently updated wins. It is the only rule that does not require this
+ * public route to guess which account speaks for the company, and it matches
+ * what an operator would expect: the last thing you saved is the thing that
+ * applies.
+ */
+/*
+ * Moved to `serviceArea.ts`, which the junk pricer reads too. The rule and the
+ * reasoning are unchanged and now live next to the implementation; this stays
+ * as the name the route below calls.
+ */
+const configuredRadiusMiles = sharedConfiguredRadiusMiles;
+
+app.get('/make-server-3eae23a6/public/service-area', async (c) => {
+  try {
+    const radiusMiles = await configuredRadiusMiles();
+    const { data } = await supabase
+      .from('companies')
+      .select('company_name, address_line1, city, state, zip_code')
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    const co = (data && data[0]) || null;
+    if (!co) {
+      /*
+       * No company row is a real answer and it is NOT an error.
+       *
+       * `origin: null` is what the form checks, and it is the signal to skip
+       * the distance check rather than to show a scary message or to claim
+       * everywhere is in range. Answering 500 here would have the form's
+       * catch swallow it and behave exactly as it did before this route
+       * existed.
+       */
+      return c.json({ success: true, origin: null, radiusMiles });
+    }
+
+    /*
+     * `address_line2` IS DELIBERATELY LEFT OUT, and this was measured.
+     *
+     * The consumer geocodes this string through Nominatim. The real value of
+     * line 2 on this company's record is "Ste 3 PMB 9039", and with it the
+     * query returns an empty array:
+     *
+     *   "50A Northwestern Drive, Ste 3 PMB 9039, Salem, NH, 03079"  -> []
+     *   "50A Northwestern Drive, Salem, NH, 03079"  -> 42.7791658, -71.2631078
+     *
+     * A suite or mailbox number never helps a geocoder find a building and
+     * reliably stops it. Including it would have left the service-area check
+     * exactly as broken as it was before this route existed — origin present,
+     * geocode empty, distance never computed, warning never shown — and the
+     * failure would have looked like a fix.
+     */
+    const parts = [co.address_line1, co.city, co.state, co.zip_code]
+      .map((v: unknown) => String(v ?? '').trim())
+      .filter(Boolean);
+
+    return c.json({
+      success: true,
+      origin: parts.length ? parts.join(', ') : null,
+      city: String(co.city ?? '').trim() || null,
+      state: String(co.state ?? '').trim() || null,
+      radiusMiles,
+    });
+  } catch (error: any) {
+    console.error('[service-area] lookup failed:', error?.message || error);
+    // Same shape, origin null: the form skips the check rather than guessing.
+    return c.json({ success: true, origin: null, radiusMiles: SERVICE_AREA_RADIUS_FALLBACK_MILES });
+  }
+});
+
 app.post('/make-server-3eae23a6/public/branding/refresh', async (c) => {
   try {
     const { data: kvRow } = await supabase
@@ -3383,21 +3758,23 @@ app.get('/make-server-3eae23a6/portal-access', async (c) => {
   }
 });
 
-function intakeTasks(portalType: string, application?: any) {
-  const base = [{ id: 'identity', label: 'Government-issued photo ID', required: true, status: 'pending' }];
-  const contractorRequest = application?.taxClassification?.requestedPath === 'independent_contractor_1099';
-  if (['employee', 'subcontractor', 'vendor'].includes(portalType)) base.push({ id: 'w9_or_tax', label: contractorRequest ? 'W-9 / 1099 contractor documentation (pending classification approval)' : portalType === 'employee' ? 'Employment tax forms (W-4 path)' : 'W-9 / tax documentation', required: true, status: 'pending' });
-  if (['subcontractor', 'vendor', 'property_manager'].includes(portalType)) base.push({ id: 'insurance', label: 'Certificate of insurance', required: true, status: 'pending' });
-  if (portalType === 'employee') base.push({ id: 'background', label: 'Background-check authorization', required: true, status: 'pending' });
-  return base;
-}
+/*
+ * `intakeTasks` lived here and is now `portalRequirements.ts`, with tests.
+ *
+ * It knew four portal types of twelve and only ever produced document
+ * uploads, and the owner-invite path did not call it at all — every one of
+ * the ten people Eric had invited got an empty checklist. The replacement
+ * keeps its task ids exactly (`identity`, `w9_or_tax`, `insurance`,
+ * `background`) so existing intakes map one to one and nothing anybody
+ * already uploaded is reset.
+ */
 
 async function ensureIntake(application: any) {
   const key = `intake:onboarding:${application.id}`;
   const existing = await kv.get(key) as any;
   if (existing) return existing;
   const now = new Date().toISOString();
-  const intake = { id: application.id, applicationId: application.id, applicantEmail: String(application.email || '').toLowerCase(), applicantName: application.name || 'Applicant', portalType: intakePortalType(application), taxClassification: application.taxClassification || null, status: 'pending_documents', requiredTasks: intakeTasks(intakePortalType(application), application), documents: [], createdAt: now, updatedAt: now };
+  const intake = { id: application.id, applicationId: application.id, applicantEmail: String(application.email || '').toLowerCase(), applicantName: application.name || 'Applicant', portalType: intakePortalType(application), taxClassification: application.taxClassification || null, status: 'pending_documents', requiredTasks: requirementsFor(intakePortalType(application), application), documents: [], createdAt: now, updatedAt: now };
   await kv.set(key, intake);
   await kv.set(`intake:email:${intake.applicantEmail}`, intake.applicationId);
   return intake;
@@ -4845,7 +5222,13 @@ async function estimateForWorkRequest(
    * of it, keeps the prior-analysis block in the shape this already emitted,
    * and passes any written brief through verbatim.
    */
-  const extra = composeEstimatorContext(workRequest);
+  /*
+   * Also translated. composeEstimatorContext wants squareFootage, storeys and
+   * roomCount; the form sends total_square_feet and total_floors. Passing the
+   * raw record meant THE SIZE and THE PLACE sections of the brief were empty
+   * on every request a customer ever filed.
+   */
+  const extra = composeEstimatorContext(briefInputFor(workRequest));
 
   /**
    * The catalogue, the rates, the margins and the measured hours.
@@ -4858,12 +5241,17 @@ async function estimateForWorkRequest(
    */
   const ctx = await loadQuotePricingContext();
 
+  /*
+   * Translated, not read straight off the record. `estimatorInputFor` accepts
+   * the names the customer form actually sends — `project_name`,
+   * `service_type`, `site_address` + city/state/zip — as well as the ones that
+   * were asked for here. Before it, `title`, `location` and `estimatedValue`
+   * were always undefined for a real work request, so the estimator priced off
+   * the service type and the free-text description alone. See
+   * `workRequestToBrief.ts`.
+   */
   return await runEstimator({
-    title: workRequest?.title,
-    serviceType: workRequest?.serviceType,
-    description: workRequest?.description,
-    location: workRequest?.location || workRequest?.address,
-    estimatedValue: workRequest?.estimatedValue,
+    ...estimatorInputFor(workRequest),
     extra,
   },
   (raw) => repriceEstimate(raw, repricerDeps(ctx)),
@@ -4893,6 +5281,190 @@ async function estimateForWorkRequest(
  *
  * Staff only. It answers with the company's cost basis, and it spends money.
  */
+/**
+ * The draft for a work request: the cached one, or a fresh takeoff.
+ *
+ * Extracted because a second caller now needs exactly this and the file
+ * already says why that must not be a copy — "Two copies would mean two
+ * places loading the catalogue and two ideas about which rates apply, and
+ * the one that drifted would be the one nobody was watching."
+ */
+async function quoteDraftFor(
+  workRequest: any,
+  ledger: any,
+  generatedBy: string,
+  force: boolean,
+): Promise<{ draft: any; spent: boolean }> {
+  const wrId = String(workRequest?.id || '');
+  const cacheKey = `quote_draft:${wrId}`;
+  if (!force) {
+    const cached = (await kv.get(cacheKey).catch(() => null)) as any;
+    if (cached?.quote) return { draft: cached, spent: false };
+  }
+
+  const { estimate, usedAI } = await estimateForWorkRequest(workRequest, ledger);
+  const now = new Date().toISOString();
+  const draft = {
+    workRequestId: wrId,
+    generatedAt: now,
+    generatedBy,
+    usedAI,
+    quote: {
+      laborItems: estimate.labor,
+      materialItems: estimate.materials,
+      processSteps: estimate.processSteps,
+      subtotals: {
+        materials: estimate.materialsSubtotal,
+        labor: estimate.laborSubtotal,
+        tax: estimate.taxAmount,
+      },
+      /*
+       * Carried only when the estimator actually has one. An absent rate
+       * must stay absent: `customerPricingOf` treats a recorded rate as a
+       * decision, so a defaulted one silently reprices the job.
+       */
+      ...((estimate as any).taxRate === undefined || (estimate as any).taxRate === null
+        ? {}
+        : { taxRate: (estimate as any).taxRate }),
+      total: estimate.totalCost,
+      status: 'draft',
+    },
+    priceSummary: (estimate as any).priceSummary || null,
+    confidence: estimate.confidence,
+    assumptions: estimate.assumptions,
+  };
+  await kv.set(cacheKey, draft);
+  return { draft, spent: true };
+}
+
+/**
+ * DRAFT A QUOTE AND PUT THE JOB ON THE PIPELINE, IN ONE CALL.
+ *
+ * Eric, 2026-11-20, about a real customer: "the work request did not
+ * automativally generate a quote and when i go into the project details i
+ * donthave an option to generate it myself this needs to be fixed".
+ *
+ * Both halves of that were the same missing thing. The handoff lived in
+ * `AdminAlertsPanel.openInPipeline`: the browser fetched the request, called
+ * the draft route, assembled the pipeline item and wrote `pipeline_{id}`
+ * itself. So it happened only if somebody clicked an alert, only on that
+ * device, and the record the business works from was built by a page.
+ * `index.tsx` already carries the note that a server-side `pipeline_`
+ * handoff used to exist and was removed.
+ *
+ * One route instead, so a button can call it, the alert panel can call it,
+ * and intake can call it automatically — with one idea of what an item is.
+ *
+ * WHY IT IS FILED UNDER `/quote-draft/`. That prefix is in
+ * `AI_METERED_PREFIXES`, and this spends the same takeoff. A
+ * `/work-requests/:id/generate` path could not be metered by prefix without
+ * metering every work-request read and write with it, and adding a second
+ * prefix for the same spend is how a call gets charged twice.
+ */
+/**
+ * DRAFT THE QUOTE FOR A REQUEST THAT HAS JUST ARRIVED.
+ *
+ * Eric, 2026-11-20: "it should auto matically generate a quote".
+ *
+ * Nothing did. The only thing that produced a quote was a person opening an
+ * admin alert, so a request that arrived overnight sat untouched — and the
+ * dashboard badge that was supposed to say so was the constant 8.
+ *
+ * WHY IT IS NOT AWAITED BY THE SUBMIT. A takeoff runs for tens of seconds;
+ * `AdminAlertsPanel` records that a fifteen-second timeout on this exact
+ * call "was abandoned most times it ran: the model was paid for, the answer
+ * was thrown away". Making a customer's submit wait on it would be worse
+ * still — the request itself is the thing that must never fail.
+ *
+ * So the reply goes out first and this runs behind it through
+ * `afterResponse`, which keeps the isolate alive rather than hoping a bare
+ * promise survives the handler returning.
+ *
+ * WHAT IT COSTS, AND WHAT BOUNDS IT. This spends a real takeoff on every
+ * new request. `runEstimator` meters itself — `assertAiAllowed`
+ * ('quote-generator') then `beginAiCall` — so the kill switch stops it and
+ * the spend ceiling bounds it, and a refusal lands here as a logged failure
+ * rather than a half-written record.
+ *
+ * IT NEVER OVERWRITES A QUOTE SOMEBODY HAS. A cached draft or an existing
+ * pipeline quote means the work is done, and redoing it would both spend
+ * again and risk standing on an edit. The Generate button is the way to ask
+ * for a fresh one deliberately.
+ */
+async function autoDraftQuote(record: any, ledger: any): Promise<void> {
+  const wrId = String(record?.id || '').trim();
+  if (!wrId) return;
+
+  const existing = (await kv.get(`pipeline_${wrId}`).catch(() => null)) as any;
+  if (existing?.quote) {
+    console.log(`[auto-draft] ${wrId} already has a quote — leaving it alone`);
+    return;
+  }
+
+  const stamp = async (status: string, extra: Record<string, unknown> = {}) => {
+    /*
+     * Recorded ON THE REQUEST so a failure is visible in the UI rather than
+     * only in a log nobody opens. "It silently did not happen" is the state
+     * this whole feature exists to end.
+     */
+    try {
+      const current = (await kv.get(`wr:${wrId}`)) as any;
+      if (!current) return;
+      await kv.set(`wr:${wrId}`, {
+        ...current,
+        autoQuote: { status, at: new Date().toISOString(), ...extra },
+      });
+    } catch { /* the draft matters more than the breadcrumb */ }
+  };
+
+  try {
+    const { draft } = await quoteDraftFor(record, ledger, 'auto', false);
+    const now = new Date().toISOString();
+    const item = pipelineItemFrom(record, draft, existing, now);
+    await kv.set(`pipeline_${wrId}`, item);
+    await stamp('drafted', { total: Number(item?.quote?.totalCost) || 0 });
+    console.log(`[auto-draft] ${wrId} drafted at ${item?.quote?.totalCost}`);
+  } catch (error: any) {
+    const why = String(error?.message || error);
+    await stamp('failed', { error: why.slice(0, 300) });
+    console.log(`[auto-draft] ${wrId} failed: ${why}`);
+  }
+}
+
+app.post('/make-server-3eae23a6/quote-draft/:workRequestId/pipeline', async (c) => {
+  try {
+    const { user, admin } = await workRequestActor(c);
+    if (!user) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const wrId = String(c.req.param('workRequestId') || '').trim();
+    if (!wrId) return c.json({ success: false, error: 'Which work request?' }, 400);
+
+    const all = await readWorkRequests();
+    const workRequest = (all || []).find((r: any) => String(r?.id || '') === wrId);
+    if (!workRequest) return c.json({ success: false, error: 'No such work request.' }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    const { draft, spent } = await quoteDraftFor(
+      workRequest, ledgerContextFor(c), user.email || '', (body as any)?.force === true,
+    );
+
+    /*
+     * The item somebody may already have moved is read first and merged
+     * under the new figures, so regenerating a quote cannot drag a job back
+     * to `quote-draft` or lose an assignment.
+     */
+    const now = new Date().toISOString();
+    const existing = (await kv.get(`pipeline_${wrId}`).catch(() => null)) as any;
+    const item = pipelineItemFrom(workRequest, draft, existing, now);
+    await kv.set(`pipeline_${wrId}`, item);
+
+    return c.json({ success: true, spent, item, quote: item.quote ?? null });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Could not generate this quote.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/quote-draft/:workRequestId', async (c) => {
   try {
     const { user, admin } = await workRequestActor(c);
@@ -4905,45 +5477,14 @@ app.post('/make-server-3eae23a6/quote-draft/:workRequestId', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const force = (body as any)?.force === true;
 
-    const cacheKey = `quote_draft:${wrId}`;
-    if (!force) {
-      const cached = (await kv.get(cacheKey).catch(() => null)) as any;
-      if (cached?.quote) {
-        return c.json({ success: true, spent: false, cached: true, ...cached });
-      }
-    }
-
     const all = await readWorkRequests();
     const workRequest = (all || []).find((r: any) => String(r?.id || '') === wrId);
     if (!workRequest) return c.json({ success: false, error: 'No such work request.' }, 404);
 
-    const { estimate, usedAI } = await estimateForWorkRequest(workRequest, ledgerContextFor(c));
-    const now = new Date().toISOString();
-
-    const draft = {
-      workRequestId: wrId,
-      generatedAt: now,
-      generatedBy: user.email || '',
-      usedAI,
-      quote: {
-        laborItems: estimate.labor,
-        materialItems: estimate.materials,
-        processSteps: estimate.processSteps,
-        subtotals: {
-          materials: estimate.materialsSubtotal,
-          labor: estimate.laborSubtotal,
-          tax: estimate.taxAmount,
-        },
-        total: estimate.totalCost,
-        status: 'draft',
-      },
-      priceSummary: (estimate as any).priceSummary || null,
-      confidence: estimate.confidence,
-      assumptions: estimate.assumptions,
-    };
-
-    await kv.set(cacheKey, draft);
-    return c.json({ success: true, spent: true, cached: false, ...draft });
+    const { draft, spent } = await quoteDraftFor(
+      workRequest, ledgerContextFor(c), user.email || '', force,
+    );
+    return c.json({ success: true, spent, cached: !spent, ...draft });
   } catch (error: any) {
     return c.json({ success: false, error: error?.message || 'Could not draft a quote.' }, 500);
   }
@@ -6632,6 +7173,173 @@ app.get('/make-server-3eae23a6/quotes/list', async (c) => {
  */
 
 // Generate a shareable signing link for a quote (public token → quote id).
+/**
+ * POST /quotes/:id/request-payment — ask for one scheduled draw.
+ *
+ * Eric, 2026-11-30: "how can i request the final payment there must be step
+ * to trigger the next payments and we need to know everywhere that a payment
+ * was made".
+ *
+ * THERE WAS NO SUCH STEP. The quote link was issued once, when the quote went
+ * out, and it carried the deposit. Every later draw sat on the schedule with
+ * nothing able to ask for it — so a progress payment halfway through a job,
+ * and the final payment on a finished one, had to be chased by phone or
+ * turned into an invoice, which is a different document with a different
+ * number for money the contract already describes.
+ *
+ * THE DRAW IS NAMED BY THE SERVER unless the caller names one, and either way
+ * it is checked against the stored schedule by `quoteDrawPrice`. An
+ * already-paid draw is refused rather than requested again — asking a
+ * customer for money they have paid is the single worst message this system
+ * can send.
+ *
+ * THE LINK IS NEW EACH TIME, and that is deliberate. A share token is stored
+ * only as a hash, so the one in their original email cannot be recovered to
+ * re-send; issuing a fresh one is the only honest option, and the old one
+ * keeps working until it expires or is revoked.
+ *
+ * BOTH CHANNELS, REPORTED SEPARATELY. Email carries the breakdown, the text
+ * carries the figure and the link. "Sent" when only one went is how somebody
+ * waits on a message that never arrived.
+ *
+ * IT RECORDS THAT THE ASK HAPPENED, on the draw itself — `requestedAt` and
+ * `requestedBy`. That is the other half of what Eric asked for: knowing
+ * everywhere that a payment was made means also knowing when it was asked
+ * for, so nobody asks twice and anybody can see why a customer is waiting.
+ */
+app.post('/make-server-3eae23a6/quotes/:id/request-payment', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email || !admin) {
+      return c.json({ success: false, error: 'Administrator access is required to request a payment.' }, 403);
+    }
+    const quoteId = c.req.param('id');
+    const quote = await kv.get(`quote:${quoteId}`) as any;
+    if (!quote) return c.json({ success: false, error: 'Quote not found.' }, 404);
+
+    const body = await c.req.json().catch(() => ({} as any));
+    const wanted = String(body?.drawId || '').trim();
+
+    /* Priced and validated from the stored schedule — the same module the
+       customer's own checkout uses, so the figure asked for is the figure
+       that will be charged. */
+    const draw = quoteDrawPrice(quote, wanted || null);
+    if (draw.error || draw.amount <= 0) {
+      return c.json({ success: false, error: draw.error || 'That payment has nothing to charge.' }, 400);
+    }
+
+    /* What is left afterwards, so the email can say "this settles it" only
+       when that is true. */
+    const schedule = Array.isArray(quote.paymentSchedule) ? quote.paymentSchedule : [];
+    const remainingAfter = Math.round(
+      schedule
+        .filter((d: any) => String(d?.id || '') !== draw.drawId && String(d?.status || 'pending') !== 'paid')
+        .reduce((sum: number, d: any) => sum + (Number(d?.amount) || 0), 0) * 100,
+    ) / 100;
+
+    const nowIso = new Date().toISOString();
+    const { token, hash } = await mintShareToken();
+    await kv.set(`quote_token:${hash}`, shareTokenRecord(quoteId, nowIso, String(user.email || '')));
+    const link = `${APP_URL}/customer-quote-approval?token=${token}`;
+
+    const company = stripeAccountBrand('services');
+    const cardFee = cardFeeOn(draw.amount);
+
+    const sendTo = String(body?.email || quote.clientEmail || quote.customerEmail || '').trim().toLowerCase();
+    let emailed: { sent: boolean; to?: string; error?: string } = { sent: false };
+    if (!sendTo.includes('@')) {
+      emailed = { sent: false, error: 'This quote has no customer email on it.' };
+    } else {
+      try {
+        const mail = buildPaymentRequestEmail({
+          companyName: company,
+          customerName: quote.clientName || quote.customerName || '',
+          quoteNumber: quote.quoteNumber || quote.number || '',
+          projectTitle: quote.projectTitle || quote.title || '',
+          drawLabel: draw.label,
+          drawAmount: draw.amount,
+          cardFee,
+          cardFeeLabel: CARD_FEE_LABEL_SHORT,
+          remainingAfter,
+          link,
+          expiresInDays: QUOTE_LINK_DAYS,
+          replyTo: Deno.env.get('REPLY_TO_EMAIL') || undefined,
+        });
+        const result = await sendCompanyEmail({
+          to: sendTo, subject: mail.subject, html: mail.html,
+          templateKey: 'payment-request', sentBy: String(user.email || ''),
+        });
+        emailed = result.ok
+          ? { sent: true, to: sendTo }
+          : { sent: false, to: sendTo, error: result.error || 'The mail provider refused it.' };
+      } catch (err: any) {
+        emailed = { sent: false, to: sendTo, error: String(err?.message || err).slice(0, 200) };
+      }
+    }
+
+    const smsTo = String(body?.phone || quote.clientPhone || quote.customerPhone || '').trim();
+    let texted: { sent: boolean; to?: string; error?: string } = { sent: false };
+    if (smsTo.replace(/\D/g, '').length < 10) {
+      texted = { sent: false, error: 'This quote has no mobile number on it.' };
+    } else {
+      try {
+        const sms = buildPaymentRequestSms({
+          companyName: company,
+          drawLabel: draw.label,
+          drawAmount: draw.amount,
+          quoteNumber: quote.quoteNumber || quote.number || '',
+          link,
+        });
+        const result = await sendTextMessage(toE164(smsTo), sms, 'transactional');
+        texted = result.ok
+          ? { sent: true, to: smsTo }
+          : { sent: false, to: smsTo, error: result.error || 'The carrier refused it.' };
+      } catch (err: any) {
+        texted = { sent: false, to: smsTo, error: String(err?.message || err).slice(0, 200) };
+      }
+    }
+
+    /* Recorded on the draw in BOTH copies of the quote — the editor reads the
+       pipeline's copy, and an ask that only one of them knows about is how
+       somebody asks twice. */
+    const markedSchedule = schedule.map((d: any) => (
+      String(d?.id || '') === draw.drawId
+        ? { ...d, requestedAt: nowIso, requestedBy: String(user.email || '') }
+        : d
+    ));
+    await kv.set(`quote:${quoteId}`, { ...quote, paymentSchedule: markedSchedule, updatedAt: nowIso });
+    try {
+      const rows = (await kv.getByPrefix('pipeline_')) as any[] || [];
+      for (const row of rows) {
+        if (!row?.id || String(row?.quote?.id || '') !== String(quoteId)) continue;
+        await kv.set(`pipeline_${row.id}`, {
+          ...row,
+          quote: { ...row.quote, paymentSchedule: markedSchedule },
+          lastModified: nowIso, updatedAt: nowIso,
+        });
+      }
+    } catch (err: any) {
+      console.error('[RequestPayment] pipeline copy not updated:', err?.message || err);
+    }
+
+    console.log(
+      `[RequestPayment] ${quoteId} ${draw.drawId} ($${draw.amount.toFixed(2)})`
+      + ` → ${emailed.sent ? `emailed ${emailed.to}` : `not emailed (${emailed.error})`}`
+      + ` · ${texted.sent ? `texted ${texted.to}` : `not texted (${texted.error})`}`,
+    );
+
+    return c.json({
+      success: true,
+      drawId: draw.drawId, drawLabel: draw.label, amount: draw.amount,
+      cardFee, chargedTotal: Math.round((draw.amount + cardFee) * 100) / 100,
+      remainingAfter, link, expiresInDays: QUOTE_LINK_DAYS,
+      emailed, texted, requestedAt: nowIso,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to request that payment.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/quotes/generate-link', async (c) => {
   try {
     /**
@@ -6698,7 +7406,129 @@ app.post('/make-server-3eae23a6/quotes/generate-link', async (c) => {
      * to send. Returned under all three names rather than renaming one, because
      * `link` and `url` may have other callers.
      */
-    return c.json({ success: true, token, link, url: link, approvalUrl: link, expiresInDays: QUOTE_LINK_DAYS });
+    /**
+     * AND IT IS ACTUALLY SENT, which until now it was not.
+     *
+     * Eric, 2026-11-29: "check if it emails and wire it if not". It did not.
+     * This route minted the token and returned the URL; the pipeline copied
+     * that URL to the clipboard, announced "Quote sent!", and scheduled
+     * follow-ups for a quote the customer had never been shown. The comment
+     * above — the token "exists for the length of this response and then only
+     * in the customer's email" — described an intention.
+     *
+     * WHAT IS REPORTED BACK. `emailed` says what happened, and the caller is
+     * told the address or the reason. A quote link is the one thing where
+     * "probably sent" is useless: the customer is waiting, and the only other
+     * copy of that token is a clipboard that has since been overwritten.
+     *
+     * A FAILURE DOES NOT UNDO THE LINK. The token is already minted and the
+     * URL is in the response, so a mail problem leaves the staff member able
+     * to send it by hand — which is exactly what they were doing before.
+     * Throwing here would take the link away as well as the email.
+     */
+    const sendTo = String(
+      body.email || quote.clientEmail || quote.customerEmail || '',
+    ).trim().toLowerCase();
+
+    let emailed: { sent: boolean; to?: string; error?: string } = { sent: false };
+    if (body.notify === false) {
+      emailed = { sent: false, error: 'Not sent: the caller asked for the link only.' };
+    } else if (!sendTo || !sendTo.includes('@')) {
+      /* The commonest cause by far, and worth naming precisely: a quote
+         drafted from a work request carried no customer email at all until
+         2026-11-21. */
+      emailed = { sent: false, error: 'This quote has no customer email on it.' };
+    } else {
+      try {
+        const mail = buildQuoteLinkEmail({
+          /* The services DBA, not COMPANY_NAME — that secret holds the
+             holding company, and a quote is Black Phoenix Builds' work
+             settling into Black Phoenix Builds' Stripe account. */
+          companyName: stripeAccountBrand('services'),
+          customerName: quote.clientName || quote.customerName || '',
+          quoteNumber: quote.quoteNumber || quote.number || '',
+          projectTitle: quote.projectTitle || quote.title || '',
+          total: quoteTotalOf(quote) || Number(quote.totalCost) || 0,
+          deposit: quoteDepositPrice(quote)?.amount || 0,
+          link,
+          expiresInDays: QUOTE_LINK_DAYS,
+          replyTo: Deno.env.get('NOTIFICATION_FROM_EMAIL') || undefined,
+        });
+        const result = await sendCompanyEmail({
+          to: sendTo,
+          subject: mail.subject,
+          html: mail.html,
+          templateKey: 'quote-link',
+          sentBy: String(actorEmail || ''),
+        });
+        emailed = result.ok
+          ? { sent: true, to: sendTo }
+          : { sent: false, to: sendTo, error: result.error || 'The mail provider refused it.' };
+      } catch (err: any) {
+        emailed = { sent: false, to: sendTo, error: String(err?.message || err).slice(0, 200) };
+      }
+    }
+    /**
+     * AND AS A TEXT.
+     *
+     * Eric, 2026-11-29: "yes add sms leg and verify". The link is where a
+     * customer approves the quote and pays the deposit, and it went out by
+     * email only — so the people who answer a text in two minutes and an
+     * email in two days got it the slow way, or not at all.
+     *
+     * THE SAME RULES AS THE EMAIL, for the same reasons. The phone comes from
+     * the stored quote unless the caller names one. A failure does not undo
+     * the link or fail the request — the token is minted and the URL is in the
+     * response, so a carrier problem leaves the staff member able to send it
+     * by hand. And `texted` reports what actually happened rather than
+     * "probably sent", because the customer is waiting.
+     *
+     * `sendTextMessage`, never `sendBirdSms` — that is the door with the
+     * consent check on it. There is one number on this account and it carries
+     * the on-call emergency pages; a complaint earned by a bypassed check
+     * suspends the emergency line. A customer who has replied STOP gets
+     * `blocked: true` here and the email still goes.
+     */
+    const smsTo = String(
+      body.phone || quote.clientPhone || quote.customerPhone || '',
+    ).trim();
+
+    let texted: { sent: boolean; to?: string; error?: string } = { sent: false };
+    if (body.notify === false || body.sms === false) {
+      texted = { sent: false, error: 'Not sent: the caller asked for the link only.' };
+    } else if (!smsTo || smsTo.replace(/\D/g, '').length < 10) {
+      texted = { sent: false, error: 'This quote has no mobile number on it.' };
+    } else {
+      try {
+        const sms = buildQuoteLinkSms({
+          companyName: stripeAccountBrand('services'),
+          quoteNumber: quote.quoteNumber || quote.number || '',
+          projectTitle: quote.projectTitle || quote.title || '',
+          total: quoteTotalOf(quote) || Number(quote.totalCost) || 0,
+          deposit: quoteDepositPrice(quote)?.amount || 0,
+          link,
+        });
+        /* 'transactional' — a quote they asked for, about work they are
+           buying. Not marketing, which the consent store refuses by default
+           to a number it has never heard of. */
+        const result = await sendTextMessage(toE164(smsTo), sms, 'transactional');
+        texted = result.ok
+          ? { sent: true, to: smsTo }
+          : { sent: false, to: smsTo, error: result.error || 'The carrier refused it.' };
+      } catch (err: any) {
+        texted = { sent: false, to: smsTo, error: String(err?.message || err).slice(0, 200) };
+      }
+    }
+
+    console.log(
+      `[QuoteLink] ${quoteId} → ${emailed.sent ? `emailed ${emailed.to}` : `not emailed (${emailed.error})`}`
+      + ` · ${texted.sent ? `texted ${texted.to}` : `not texted (${texted.error})`}`,
+    );
+
+    return c.json({
+      success: true, token, link, url: link, approvalUrl: link,
+      expiresInDays: QUOTE_LINK_DAYS, emailed, texted,
+    });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to generate link.' }, 500); }
 });
 
@@ -8676,10 +9506,31 @@ app.post('/make-server-3eae23a6/work-requests', async (c) => {
       created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
     };
     await persistWorkRequest(record);
+    const leadBrief = estimatorInputFor(record);
+    const leadSize = briefInputFor(record);
     const alerts = (await kv.get('admin_alerts') as any[]) || [];
     alerts.unshift({ id: `wr_alert_${record.id}`, type: 'urgent', category: 'Work Requests', title: `New Work Request: ${clientName || 'Customer'}`,
-      description: `${clientName || 'Customer'} submitted a ${record.serviceType || record.project_type || 'service'} request.`, priority: 'high', status: 'unread', source: 'work-request-form', actionRequired: true, timestamp: new Date().toISOString(), data: { workRequestId: record.id, clientEmail } });
+      description: `${clientName || 'Customer'} submitted a ${leadBrief.serviceType || 'service'} request.`, priority: 'high', status: 'unread', source: 'work-request-form', actionRequired: true, timestamp: new Date().toISOString(), data: { workRequestId: record.id, clientEmail } });
     await kv.set('admin_alerts', alerts.slice(0, 200));
+
+    /*
+     * THE LEAD NOTIFICATION, with the two things it needs to be acted on.
+     *
+     * It had no JOB ADDRESS. For a builder that is the field which decides
+     * whether a lead is worth the drive at all — the service-area check on the
+     * form exists for exactly that reason — and it was in the record the whole
+     * time under `site_address` plus city, state and postcode, which is why it
+     * is assembled by `locationOf` rather than read from one key.
+     *
+     * `Service` went through `record.serviceType` only, so a client posting
+     * `service_type` showed a dash. `estimatorInputFor` takes either, along
+     * with `service` and `project_type`. Same translation the estimator now
+     * uses, so the email and the quote cannot disagree about what the job is.
+     */
+    const sizeLine = [
+      leadSize.squareFootage ? `${leadSize.squareFootage} sq ft` : '',
+      leadSize.storeys ? `${leadSize.storeys} floor${Number(leadSize.storeys) === 1 ? '' : 's'}` : '',
+    ].filter(Boolean).join(' · ');
 
     notifyStaffInBackground('work_request', {
       subject: `New work request from ${clientName || clientEmail}`,
@@ -8688,15 +9539,34 @@ app.post('/make-server-3eae23a6/work-requests', async (c) => {
         ['Client', clientName || '—'],
         ['Email', clientEmail],
         ['Phone', record.client_phone || '—'],
-        ['Service', record.serviceType || record.project_type || record.title || '—'],
+        ['Service', leadBrief.serviceType || leadBrief.title || '—'],
+        ['Job address', leadBrief.location || '—'],
+        ['Size', sizeLine || '—'],
         ['Budget', record.budgetRange || record.budget || '—'],
         ['Description', String(record.description || record.details || '').slice(0, 400) || '—'],
         ['Request ID', record.id],
       ],
+      /*
+       * What a phone gets. Work requests only started texting on 2026-11-20 —
+       * they were not in the owner's `smsEvents` before that — and with no
+       * `keep` list a text is the subject line and nothing else.
+       *
+       * What and where, which is what triage needs: everything else is in the
+       * email, and `smsBody` drops any of these that is blank rather than
+       * sending "Job address: —".
+       */
+      smsRows: ['Service', 'Job address'],
       ctaLabel: 'Review the request',
       ctaPath: '/work-requests',
       dedupeKey: `work_request:${record.id}`,
     });
+
+    /*
+     * The quote drafts itself, behind the reply. See `autoDraftQuote`: the
+     * submit must not wait on a takeoff, and a takeoff must not be lost
+     * because the isolate was torn down.
+     */
+    afterResponse(autoDraftQuote(record, ledgerContextFor(c)), `auto-draft:${record.id}`);
 
     return c.json({ success: true, workRequest: stripBase64(record) }, 201);
   } catch (error: any) { console.error('[Work Requests] Create error:', error); return c.json({ error: error.message || 'Unable to create work request.' }, 500); }
@@ -10680,6 +11550,274 @@ async function stripeDelete(path: string, key: string): Promise<any> {
   if (!res.ok) throw new Error(payload?.error?.message || `Stripe refused: ${res.status}`);
   return payload;
 }
+/**
+ * Change something on Stripe's side.
+ *
+ * The third of these — `stripeGet` reads, `stripeDelete` removes a line, and
+ * this one updates. Form-encoded because that is the only body the Stripe API
+ * takes, and it throws with Stripe's own wording so the caller can decide
+ * whether a refusal is fatal.
+ */
+async function stripePost(path: string, key: string, params: URLSearchParams): Promise<any> {
+  const res = await fetch(`https://api.stripe.com/v1/${path}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${btoa(`${key}:`)}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: params.toString(),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(payload?.error?.message || `Stripe refused: ${res.status}`);
+  return payload;
+}
+
+/**
+ * The key a subscription actually lives under, and a note of which it was.
+ *
+ * WHY THIS GUESSES, AND WHY THAT IS THE RIGHT ANSWER HERE
+ *
+ * The grant records `stripeSubscriptionId` and does not record whether it was
+ * opened in live or test mode. The only subscription on this project was opened
+ * in September, before any of this was written, and nothing stored says which
+ * mode it belongs to — so a cancel route that assumed one would answer "no
+ * such subscription" to the one person who has ever subscribed.
+ *
+ * So it tries the mode the email implies, falls back to the other, and WRITES
+ * DOWN which one worked. The guessing happens once per subscription; after that
+ * `stripeMode` on the grant answers it.
+ */
+async function subscriptionWithKey(
+  subscriptionId: string,
+  email: string,
+  known?: string,
+): Promise<{ subscription: any; key: string; mode: 'live' | 'test' } | null> {
+  const preferred: Array<'live' | 'test'> = known === 'test'
+    ? ['test']
+    : known === 'live'
+      ? ['live']
+      : (isStripeTestAccount(email) && Boolean(stripeTestKey()))
+        ? ['test', 'live']
+        : [activeStripeMode() === 'test' ? 'test' : 'live', activeStripeMode() === 'test' ? 'live' : 'test'];
+
+  for (const mode of preferred) {
+    const key = mode === 'test' ? stripeTestKey() : stripeKeyFor('services');
+    if (!key) continue;
+    try {
+      const subscription = await stripeGet(`subscriptions/${encodeURIComponent(subscriptionId)}`, key);
+      if (subscription?.id) return { subscription, key, mode };
+    } catch (err: any) {
+      /* "No such subscription" means the other mode; anything else is real. */
+      if (!/no such subscription/i.test(String(err?.message || ''))) throw err;
+    }
+  }
+  return null;
+}
+
+/**
+ * POST /plan/cancel — and /plan/resume, which is the half people forget.
+ *
+ * Eric, 2026-11-30: *"fix the cancellation issue"*.
+ *
+ * WHAT THE ISSUE WAS
+ *
+ * Nothing in this codebase could cancel a subscription. There was no
+ * `cancel_at_period_end` anywhere on the server, no route, and the only control
+ * a subscriber had was `autoRenew` on a `subscription:` record — a field
+ * nothing acts on, on a record nothing bills. Cancelling meant Eric opening the
+ * Stripe dashboard, and a customer who cannot stop a charge is a customer who
+ * raises a chargeback instead, which on a subscription is the one Stripe is
+ * least forgiving about. Recorded as D3 in tasks/subscriptions-audit-2026-11-30.md.
+ *
+ * AT THE PERIOD END, NOT NOW
+ *
+ * They have paid for the month they are in. Ending it immediately would mean
+ * taking the money and withdrawing the service, which is the complaint this
+ * route exists to prevent — so Stripe is told `cancel_at_period_end`, the
+ * customer keeps what they bought until it runs out, and no refund arithmetic
+ * is invented here.
+ *
+ * STRIPE IS THE TRUTH, THIS ONLY ASKS
+ *
+ * The route records the request and what Stripe said the end date is, and the
+ * existing `customer.subscription.updated` and `.deleted` handlers in
+ * `stripe-webhooks` write the status when it actually lapses. Writing
+ * "cancelled" here would be this server's opinion of somebody else's billing
+ * system; a webhook that never arrives would leave the two disagreeing with
+ * nothing to reconcile them.
+ *
+ * WHOSE SUBSCRIPTION, FROM THE TOKEN
+ *
+ * The subscription id comes off the caller's OWN grant, never from the body —
+ * the rule `plan-add-on` beside this states: otherwise anybody could cancel
+ * somebody else's plan by naming it. Staff may cancel on behalf of a named
+ * email, because a customer ringing the office to cancel is the ordinary case
+ * and refusing it would send them to their bank instead.
+ */
+app.post('/make-server-3eae23a6/plan/cancel', async (c) => {
+  try {
+    const token = String(c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '');
+    if (!token) return c.json({ success: false, error: 'Sign in first.' }, 401);
+    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !user?.email) return c.json({ success: false, error: 'Sign in first.' }, 401);
+
+    const self = String(user.email).toLowerCase();
+    const body = await c.req.json().catch(() => ({}));
+    const asked = String(body?.email || '').trim().toLowerCase();
+
+    /*
+     * Their own by default. A different email is a staff action, and it is
+     * checked rather than taken on trust — `isAdminRequest` reads the role out
+     * of `app_metadata`, which a browser cannot write.
+     */
+    let email = self;
+    if (asked && asked !== self) {
+      if (!(await isAdminRequest(c))) {
+        return c.json({ success: false, error: 'You can only cancel your own plan.' }, 403);
+      }
+      email = asked;
+    }
+
+    const grant = await kv.get(`feature_grant:${email}`) as any;
+    const subscriptionId = String(grant?.stripeSubscriptionId || '').trim();
+    if (!subscriptionId) {
+      /*
+       * One answer for "no plan" and "a plan with no Stripe behind it", because
+       * the second is the trial and the hand-placed grant, and neither has
+       * anything to cancel. The message says what to do rather than what is
+       * missing.
+       */
+      return c.json({
+        success: false,
+        error: 'There is no billed plan on this account to cancel. If you are on a trial or a granted plan, there is nothing to stop.',
+      }, 409);
+    }
+
+    const found = await subscriptionWithKey(subscriptionId, email, grant?.stripeMode);
+    if (!found) {
+      return c.json({
+        success: false,
+        error: 'Stripe does not recognise that subscription any more. It may already have ended.',
+      }, 409);
+    }
+
+    /* Already asked for, and asking twice is not an error. */
+    if (found.subscription?.cancel_at_period_end === true) {
+      const endsAt = found.subscription?.current_period_end
+        ? new Date(found.subscription.current_period_end * 1000).toISOString()
+        : null;
+      return c.json({ success: true, alreadyScheduled: true, endsAt, mode: found.mode });
+    }
+
+    const updated = await stripePost(
+      `subscriptions/${encodeURIComponent(subscriptionId)}`,
+      found.key,
+      new URLSearchParams({ cancel_at_period_end: 'true' }),
+    );
+
+    const endsAt = updated?.current_period_end
+      ? new Date(updated.current_period_end * 1000).toISOString()
+      : null;
+    const now = new Date().toISOString();
+
+    await kv.set(`feature_grant:${email}`, {
+      ...(grant || {}),
+      cancelAtPeriodEnd: true,
+      cancelRequestedAt: now,
+      cancelRequestedBy: self,
+      accessEndsAt: endsAt,
+      /* Written down so nothing has to guess the mode again. */
+      stripeMode: found.mode,
+      updatedAt: now,
+    });
+
+    console.log(`[Subscriptions] ${email} cancels at period end (${found.mode}), access to ${endsAt || 'unknown'}`);
+    return c.json({ success: true, endsAt, mode: found.mode });
+  } catch (error: any) {
+    console.log('[Subscriptions] cancel failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not cancel that plan.' }, 500);
+  }
+});
+
+/**
+ * POST /plan/resume — they changed their mind before it ran out.
+ *
+ * The same shape and the same authority as the cancel above. Worth having for
+ * its own sake: somebody who cancels in October and wants to stay in November
+ * currently has to be re-sold, re-checked-out and re-granted, which loses the
+ * subscription Stripe was still holding open. Clearing the flag keeps it.
+ *
+ * It can only clear a pending cancellation. A subscription that has actually
+ * ended is gone, and this says so rather than pretending to revive it — that
+ * is a new checkout, at whatever the price is now.
+ */
+app.post('/make-server-3eae23a6/plan/resume', async (c) => {
+  try {
+    const token = String(c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '');
+    if (!token) return c.json({ success: false, error: 'Sign in first.' }, 401);
+    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !user?.email) return c.json({ success: false, error: 'Sign in first.' }, 401);
+
+    const self = String(user.email).toLowerCase();
+    const body = await c.req.json().catch(() => ({}));
+    const asked = String(body?.email || '').trim().toLowerCase();
+    let email = self;
+    if (asked && asked !== self) {
+      if (!(await isAdminRequest(c))) {
+        return c.json({ success: false, error: 'You can only change your own plan.' }, 403);
+      }
+      email = asked;
+    }
+
+    const grant = await kv.get(`feature_grant:${email}`) as any;
+    const subscriptionId = String(grant?.stripeSubscriptionId || '').trim();
+    if (!subscriptionId) {
+      return c.json({ success: false, error: 'There is no billed plan on this account.' }, 409);
+    }
+
+    const found = await subscriptionWithKey(subscriptionId, email, grant?.stripeMode);
+    if (!found) {
+      return c.json({
+        success: false,
+        error: 'That subscription has ended. Starting again is a new checkout.',
+      }, 409);
+    }
+    if (found.subscription?.cancel_at_period_end !== true) {
+      return c.json({ success: true, alreadyActive: true, mode: found.mode });
+    }
+
+    const updated = await stripePost(
+      `subscriptions/${encodeURIComponent(subscriptionId)}`,
+      found.key,
+      new URLSearchParams({ cancel_at_period_end: 'false' }),
+    );
+
+    const now = new Date().toISOString();
+    await kv.set(`feature_grant:${email}`, {
+      ...(grant || {}),
+      cancelAtPeriodEnd: false,
+      cancelRequestedAt: null,
+      accessEndsAt: null,
+      resumedAt: now,
+      resumedBy: self,
+      stripeMode: found.mode,
+      updatedAt: now,
+    });
+
+    console.log(`[Subscriptions] ${email} resumed before the period ended (${found.mode})`);
+    return c.json({
+      success: true,
+      renewsAt: updated?.current_period_end
+        ? new Date(updated.current_period_end * 1000).toISOString()
+        : null,
+      mode: found.mode,
+    });
+  } catch (error: any) {
+    console.log('[Subscriptions] resume failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not resume that plan.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/plan-add-on', async (c) => {
   try {
     const token = String(c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '');
@@ -11156,6 +12294,25 @@ app.get('/make-server-3eae23a6/my-plan', async (c) => {
         }
         : null,
       portalType: grant?.portalType || null,
+      /**
+       * Whether this plan is on its way out, and when the access stops.
+       *
+       * Eric, 2026-11-30: *"fix the cancellation issue"*. A cancel route is
+       * half of it — the other half is the screen being able to say "you
+       * cancelled, you have it until the 14th", because somebody who cancels
+       * and then sees no change assumes it failed and cancels again through
+       * their bank.
+       *
+       * `canCancel` is the server's answer rather than the page's guess: a
+       * trial or a hand-placed grant has no Stripe subscription behind it and
+       * nothing to stop, and a button offered there would fail on press.
+       */
+      cancellation: {
+        canCancel: Boolean(grant?.stripeSubscriptionId),
+        scheduled: grant?.cancelAtPeriodEnd === true,
+        requestedAt: grant?.cancelRequestedAt ?? null,
+        endsAt: grant?.accessEndsAt ?? null,
+      },
       rehearsal,
       stripeMode: rehearsal ? 'test' : activeStripeMode(),
       keys,
@@ -11782,6 +12939,139 @@ async function retrieveStripeCheckoutSession(sessionId: string, account: StripeA
 
 // Read-only proof of account separation. Reports WHICH env var each business
 // resolves to and whether the two are distinct — never any key material.
+/**
+ * GET /payments/progress — where every job's money has got to.
+ *
+ * Eric, 2026-11-30: "why dont i see the payment in the pipline once the
+ * payment was accepted it should post in there".
+ *
+ * Because nothing on the board asked. The pipeline card carried the
+ * customer's budget and the stage and no notion of whether a penny had
+ * arrived — so a deposit could be paid, recorded and receipted, and the
+ * screen Eric works from looked exactly as it had the day before.
+ *
+ * ONE CALL FOR THE WHOLE BOARD. A request per card would be thirty requests
+ * on a busy pipeline, and the first thing to be quietly dropped from a
+ * render loop.
+ *
+ * Keyed by QUOTE ID, because that is what a pipeline card holds and what a
+ * payment names. `paymentProgress` does the reading and is tested; this route
+ * loads the two prefixes and hands them over.
+ *
+ * STAFF ONLY. It is every job's money in one answer.
+ */
+app.get('/make-server-3eae23a6/payments/progress', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email || !admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const [quotes, payments] = await Promise.all([
+      kv.getByPrefix('quote:') as Promise<any[]>,
+      kv.getByPrefix('payment:') as Promise<any[]>,
+    ]);
+
+    const byQuote: Record<string, any> = {};
+    for (const quote of (quotes || [])) {
+      if (!quote?.id) continue;
+      const progress = paymentProgress(quote, payments || []);
+      /* Only jobs with money in the picture. A quote nobody has paid and
+         which has no schedule has nothing to report, and filling the response
+         with those would make the useful rows hard to find. */
+      if (progress.paidTotal <= 0 && progress.draws.length === 0 && progress.pendingCount === 0) continue;
+      byQuote[String(quote.id)] = progress;
+    }
+
+    return c.json({ success: true, progress: byQuote, count: Object.keys(byQuote).length });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to load payment progress.' }, 500);
+  }
+});
+
+/**
+ * GET /me/payments — a customer's own payments, and what is still to come.
+ *
+ * Eric, 2026-11-30: "can we also make the payemnt populate in the cistomer
+ * portal some how so they can track the payments and upcomming payments".
+ *
+ * The portal's payments tab was built around INVOICES, and a quote deposit
+ * raises no invoice. So Denise paid $5.15, got it recorded, and had nowhere
+ * to see it: the one screen that exists to answer "what have I paid and what
+ * do I owe" could not mention the only payment she had made.
+ *
+ * THEIR OWN RECORDS ONLY. Scoped with `ownsFinancialRecord`, the same
+ * predicate the rest of the financial routes use, rather than by anything the
+ * request says about who is asking. A customer-facing money route that
+ * trusted a body field would be every customer's schedule available to any
+ * signed-in account.
+ *
+ * AND NOT THE STAFF VIEW OF IT. `paymentProgress` reports a `discrepancy`
+ * when the schedule and the payments disagree — that is a bookkeeping
+ * question for the office, and telling a customer "we have recorded less than
+ * our own schedule claims" invites a conversation nobody can finish. It is
+ * stripped here deliberately. What they get is what they paid, when, for
+ * what, and what is next.
+ */
+app.get('/make-server-3eae23a6/me/payments', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in to see your payments.' }, 401);
+    const email = String(user.email).toLowerCase();
+
+    const [quotes, payments] = await Promise.all([
+      kv.getByPrefix('quote:') as Promise<any[]>,
+      kv.getByPrefix('payment:') as Promise<any[]>,
+    ]);
+
+    /* An administrator looking at their own portal sees their own records, not
+       the company's — this is the customer view, and a staff account that saw
+       everything here would make the screen untestable as a customer. */
+    const mineQuotes = (quotes || []).filter((q: any) => q?.id && ownsFinancialRecord(q, email));
+    const minePayments = (payments || []).filter((p: any) => ownsFinancialRecord(p, email));
+
+    const projects = mineQuotes
+      .map((quote: any) => {
+        const progress = paymentProgress(quote, minePayments);
+        if (progress.paidTotal <= 0 && progress.draws.length === 0) return null;
+        const { discrepancy: _internal, ...customerSafe } = progress;
+        return {
+          quoteId: String(quote.id),
+          quoteNumber: String(quote.quoteNumber || quote.number || ''),
+          title: String(quote.projectTitle || quote.title || ''),
+          status: String(quote.status || ''),
+          ...customerSafe,
+        };
+      })
+      .filter(Boolean);
+
+    /* The receipts, flat, newest first — what a customer scrolls for. Only
+       money that landed; an abandoned checkout is not a payment they made. */
+    const receipts = minePayments
+      .filter((p: any) => paymentHasLanded(p))
+      .map((p: any) => ({
+        id: String(p.id),
+        amount: Number(p.amount) || 0,
+        cardFee: Number(p.cardFee) || 0,
+        chargedTotal: Number(p.chargedTotal) || Number(p.amount) || 0,
+        tip: Number(p.tip) || 0,
+        label: String(p.drawLabel || (p.depositBasis ? 'Deposit' : 'Payment')),
+        paidAt: String(p.paidAt || p.createdAt || ''),
+        method: String(p.paymentMethod || 'card'),
+        quoteId: String(p.quoteId || ''),
+        invoiceId: String(p.invoiceId || ''),
+      }))
+      .sort((a, b) => Date.parse(b.paidAt || '0') - Date.parse(a.paidAt || '0'));
+
+    const paidTotal = Math.round(receipts.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+    const dueTotal = Math.round(
+      (projects as any[]).reduce((s, p) => s + (Number(p.remaining) || 0), 0) * 100,
+    ) / 100;
+
+    return c.json({ success: true, projects, receipts, summary: { paidTotal, dueTotal }, staff: admin });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to load your payments.' }, 500);
+  }
+});
+
 app.get('/make-server-3eae23a6/payments/stripe-separation', async (c) => {
   // Administrators only. It reports which Stripe accounts are configured and
   // under which environment variables — no key material, but a map of the
@@ -12619,7 +13909,7 @@ app.post('/make-server-3eae23a6/owner-provisioning/invites', async (c) => {
     const priorProv = isResend ? (await kv.get(`owner_provision:${applicationId}`)) as any : null;
     const intake = existingIntake
       ? { ...existingIntake, applicantEmail: email, applicantName: name, applicantPhone: phone, portalType, updatedAt: now }
-      : { id: applicationId, applicationId, applicantEmail: email, applicantName: name, applicantPhone: phone, portalType, status: 'profile_required', ownerProvisioned: true, provisionedBy: actor.user.email, provisionedAt: now, requiredTasks: [], documents: [], profile: { fullName: name, email, phone, completed: false }, planInterest: 'not_selected', createdAt: now, updatedAt: now };
+      : { id: applicationId, applicationId, applicantEmail: email, applicantName: name, applicantPhone: phone, portalType, status: 'profile_required', ownerProvisioned: true, provisionedBy: actor.user.email, provisionedAt: now, requiredTasks: requirementsFor(portalType), documents: [], profile: { fullName: name, email, phone, completed: false }, planInterest: 'not_selected', createdAt: now, updatedAt: now };
     const access = { id: `ACCESS-${crypto.randomUUID()}`, applicationId, email, portalType, applicantName: name, status: 'onboarding', onboardingStatus: intake.status, freeProvisioned: true, provisionedBy: actor.user.email, createdAt: now, updatedAt: now };
     await kv.set(`intake:onboarding:${applicationId}`, intake); await kv.set(`intake:email:${email}`, applicationId); await kv.set(`portal_access:${email}:${portalType}`, access); await kv.set(`owner_provision:${applicationId}`, { ...intake, inviteStatus: 'pending' });
     /*
@@ -12717,8 +14007,31 @@ app.post('/make-server-3eae23a6/owner-provisioning/invites', async (c) => {
             headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ from: `${COMPANY_NAME} <${FROM_EMAIL}>`, reply_to: REPLY_TO_EMAIL, to: [email], subject, html, text }),
           });
-          if (!res.ok) { const errBody = await res.text().catch(() => ''); throw new Error(`Resend send failed (${res.status}): ${errBody}`); }
+          /*
+           * READ THE BODY ON BOTH PATHS, NOT ONLY ON FAILURE.
+           *
+           * Resend's message id is in the success body, and the delivery
+           * webhook matches events to sends BY that id. Reading it only when
+           * the send failed — which is what this did — meant an invite could
+           * never be matched to a `delivered` or a `bounced`, so three
+           * invitations to Joshua Parson produced `inviteStatus: "sent"` and
+           * no way on earth to tell whether any of them arrived.
+           */
+          const providerBody = await res.text().catch(() => '');
+          if (!res.ok) throw new Error(`Resend send failed (${res.status}): ${providerBody}`);
           invitationSent = true; emailProvider = 'resend';
+          /*
+           * Into the one log the webhook scans. Awaited rather than fired off:
+           * it is a single write, and a row that lands after the delivery
+           * event it was meant to be matched against is a row the webhook has
+           * already walked past.
+           */
+          await recordProviderSend({
+            event: 'portal_invite',
+            subject,
+            recipients: [email],
+            providerResponse: providerBody,
+          });
         } else {
           throw new Error('RESEND_API_KEY not configured — using Supabase invite.');
         }
@@ -12730,6 +14043,18 @@ app.post('/make-server-3eae23a6/owner-provisioning/invites', async (c) => {
         emailFallbackReason = `from="${FROM_EMAIL}" — ${brandedError?.message || brandedError}`;
         inviteNotice = `Invite email could NOT be sent from ${FROM_EMAIL}. Resend error: ${brandedError?.message || brandedError}`;
         invitationSent = false; emailProvider = '';
+        /*
+         * A refusal is recorded too, and for the better reason. `inviteNotice`
+         * is returned to whoever is looking at the screen right now and then
+         * gone; this is the row somebody reads next week when an employee says
+         * they never got anything.
+         */
+        await recordProviderSend({
+          event: 'portal_invite',
+          subject: `Portal invitation to ${email}`,
+          recipients: [email],
+          error: String(brandedError?.message || brandedError),
+        });
         console.log(`❌ [PortalInvite] Branded Resend send failed (NO numbered fallback): ${emailFallbackReason}`);
       }
     }
@@ -12758,7 +14083,7 @@ app.post('/make-server-3eae23a6/owner-provisioning/invites', async (c) => {
     // they can print or show it for in-person onboarding.
     if (wantQr && inviteLink) {
       try {
-        const QRCode = (await import('npm:qrcode')).default;
+        const QRCode = (await import('npm:qrcode@1.5.4')).default;
         qrDataUrl = await QRCode.toDataURL(inviteLink, { width: 512, margin: 2 });
       } catch (e: any) { console.log(`ℹ️ [PortalInvite] QR generation failed: ${e?.message || e}`); }
     }
@@ -13173,21 +14498,43 @@ app.post('/make-server-3eae23a6/intake/set-password', async (c) => {
     step = 'burn-token';
     await kv.set(`invite_token:${token}`, { ...record, used: true, usedAt: new Date().toISOString() });
 
-    // An invited applicant just activated their portal login — same thing the
-    // team wants to hear about as a self-serve sign-up.
-    notifyStaffInBackground('signup', {
-      subject: `Portal activated: ${email}`,
-      heading: '\ud83d\udc64 Portal account activated',
-      rows: [
-        ['Email', email],
-        ['Portal', record.portalType || '\u2014'],
-        ['Application ID', record.applicationId || '\u2014'],
-        ['Activated', new Date().toLocaleString('en-US')],
-      ],
-      ctaLabel: 'View in User Management',
-      ctaPath: '/user-management',
-      dedupeKey: `signup_activation:${email}`,
-    });
+    /**
+     * AN INVITE COMING BACK ACCEPTED IS NOT A STRANGER SIGNING UP.
+     *
+     * This said "Portal activated", under a comment claiming it was "the same
+     * thing the team wants to hear about as a self-serve sign-up". It is not.
+     * Eric, 2026-12-01, having sent Codey Parsons an employee invite and
+     * watched him accept it: "it should say accepted and it should pop up on
+     * the unified dash."
+     *
+     * The wording lives in `inviteAccepted.ts`, which keeps the self-serve
+     * sentence byte for byte and rewords only the one an owner started. The
+     * EVENT NAME STAYS `signup` on purpose — see the note there: it is the
+     * closed set staff subscribe to individually, and a new member of it is a
+     * member nobody has opted into, so the first "invite accepted" would have
+     * gone to an empty recipient list and looked exactly like the silence
+     * being fixed.
+     *
+     * The invite record knows the portal and the application id but not who
+     * sent it or what they are called, so those come from the provisioning
+     * record — guarded, because a missing name is worth losing and a
+     * notification is not worth failing a password set over.
+     */
+    let invitedBy = '';
+    let invitedName = '';
+    try {
+      const provision = await kv.get(`owner_provision:${record.applicationId}`) as any;
+      invitedBy = String(provision?.provisionedBy || provision?.invitedBy || '').trim();
+      invitedName = String(provision?.name || '').trim();
+    } catch (_) { /* better sent without them than not sent */ }
+
+    notifyStaffInBackground('signup', activationNotice({
+      email,
+      portalType: record.portalType,
+      applicationId: record.applicationId,
+      invitedBy,
+      name: invitedName,
+    }));
 
     return c.json({ success: true, email });
   } catch (error: any) {
@@ -13213,7 +14560,20 @@ app.get('/make-server-3eae23a6/intake/my-onboarding', async (c) => {
     }
     if (!applicationId) return c.json({ success: true, intake: null, access: null });
     const intake = await kv.get(`intake:onboarding:${applicationId}`);
-    return c.json({ success: true, intake, access: intake ? { applicationId, portalType: intake.portalType, status: intake.status } : null });
+    /*
+     * WHAT THIS PORTAL IS FOR, sent alongside what they still owe us.
+     *
+     * Eric: "they should give the new person to get the portal full
+     * functioning and offer them what they can do". A checklist on its own
+     * says what somebody must hand over and never what they get for it, which
+     * is the wrong first impression of a tool they are being asked to use.
+     *
+     * Every line is taken from a tab that exists in that portal's own view —
+     * see portalRequirements.ts. A welcome list promising something that is
+     * not there is worse than none.
+     */
+    const can = capabilitiesFor(intake?.portalType);
+    return c.json({ success: true, intake, capabilities: can, gated: portalIsGated(intake?.portalType), access: intake ? { applicationId, portalType: intake.portalType, status: intake.status } : null });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to load onboarding.' }, 500); }
 });
 
@@ -13249,17 +14609,39 @@ app.post('/make-server-3eae23a6/intake/my-onboarding/profile', async (c) => {
       [intake.portalType, ...invitedAccess.map((a: any) => a?.portalType)].filter(Boolean),
     ));
     let access: any = null;
+    /* Per portal inside the loop; this is the one the PAGE is about, which is
+       what decides where it sends them next. */
+    let holdForDocuments = false;
     for (const portalType of portalTypes) {
       const accessKey = `portal_access:${emailLc}:${portalType}`;
       const prior = await kv.get(accessKey) as any;
-      const updated = { ...(prior || {}), applicationId, email: emailLc, portalType, applicantName: fullName, status: 'active', onboardingStatus: 'active', freeProvisioned: Boolean(intake.ownerProvisioned), updatedAt: now, createdAt: prior?.createdAt || now };
+      /**
+       * A FINISHED PROFILE IS NOT A FINISHED ONBOARDING, on a gated portal.
+       *
+       * Eric, asked whether to hold everybody at the checklist or nobody:
+       * "Gate only where it matters." It matters where the paperwork is what
+       * makes the work lawful or insured — an employee must not be taking
+       * shifts before a background authorisation, a subcontractor must not be
+       * on a site before a certificate of insurance. It does not matter for a
+       * customer invited to read a quote.
+       *
+       * Nothing here strands anybody: the document review route already flips
+       * the intake to 'active' once every required task is approved, and
+       * `syncPortalAccess` carries that to the access record. This only stops
+       * the profile step ALONE opening a gated portal.
+       */
+      const outstanding = portalIsGated(portalType) && !requirementsComplete(intake.requiredTasks);
+      const reached = outstanding ? 'onboarding' : 'active';
+      const updated = { ...(prior || {}), applicationId, email: emailLc, portalType, applicantName: fullName, status: reached, onboardingStatus: outstanding ? (intake.status || 'pending_documents') : 'active', freeProvisioned: Boolean(intake.ownerProvisioned), updatedAt: now, createdAt: prior?.createdAt || now };
       await kv.set(accessKey, updated);
       // The response keeps returning the intake's own portal so existing
       // callers (which redirect using `access.portalType`) are unchanged.
-      if (portalType === intake.portalType) access = updated;
+      if (portalType === intake.portalType) { access = updated; holdForDocuments = outstanding; }
     }
     if (['subscription', 'maintenance', 'both'].includes(planInterest)) await kv.set(`plan_interest:${String(user.email).toLowerCase()}`, { email: String(user.email).toLowerCase(), name: fullName, phone, company, address, portalType: intake.portalType, planInterest, source: 'owner-provisioned-onboarding', status: 'requested', applicationId, requestedAt: now });
-    return c.json({ success: true, intake: stripBase64(intake), access, next: 'portal' });
+    /* 'documents' rather than 'portal' when the checklist is still open, so
+       the page lands them on the thing they have left to do. */
+    return c.json({ success: true, intake: stripBase64(intake), access, next: holdForDocuments ? 'documents' : 'portal' });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to save your profile.' }, 500); }
 });
 
@@ -13278,8 +14660,8 @@ app.get('/make-server-3eae23a6/intake/my-access', async (c) => {
     // rejects anything else. Return the full set so callers can honour all of
     // them. `access` is unchanged for existing callers.
     const emailLc = String(user.email).toLowerCase();
-    const portals = ((await kv.getByPrefix(`portal_access:${emailLc}:`)) as any[] || [])
-      .filter(Boolean)
+    const accessRows = ((await kv.getByPrefix(`portal_access:${emailLc}:`)) as any[] || []).filter(Boolean);
+    const portals = accessRows
       .map((a: any) => ({
         portalType: a.portalType,
         status: a.status,
@@ -13296,7 +14678,28 @@ app.get('/make-server-3eae23a6/intake/my-access', async (c) => {
      * request would mean two round trips before anything renders.
      */
     const standing = await standingFor(user);
-    return c.json({ success: true, standing, canEnterPortal: access?.status === 'active' || portals.some((p: any) => p.active), access: access ? { applicationId: access.applicationId, portalType: access.portalType, status: access.status, onboardingStatus: access.onboardingStatus, active: access.status === 'active' } : null, portals });
+    /**
+     * WHICH portals, not just whether any.
+     *
+     * `canEnterPortal` is true when any row is active, and the render gate
+     * opened whichever portal page the browser asked for on the strength of
+     * it — so a vendor-only account that typed /landlord-portal walked in.
+     * `grants` is the set it may actually open, decided here because a check
+     * the browser computes is a check the browser can be told to skip.
+     *
+     * Staff open everything, as they do everywhere else, and that is returned
+     * as its own flag rather than folded into `grants` — there is no honest
+     * way to enumerate "all of them" into a list, and a sentinel value in
+     * there would be read as a portal type by the next person. `intakeIsAdmin`
+     * is an allowlist and a token-metadata check with no query behind it, so
+     * asking costs nothing on a route that runs on every portal page.
+     */
+    const portalAdmin = await intakeIsAdmin(user);
+    const grants = effectivePortalGrants({
+      access: accessRows,
+      metadataRole: (user as any)?.app_metadata?.role || (user as any)?.app_metadata?.accountType,
+    });
+    return c.json({ success: true, standing, canEnterPortal: access?.status === 'active' || portals.some((p: any) => p.active), grants, admin: portalAdmin, access: access ? { applicationId: access.applicationId, portalType: access.portalType, status: access.status, onboardingStatus: access.onboardingStatus, active: access.status === 'active' } : null, portals });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to load portal access.' }, 500); }
 });
 
@@ -13793,6 +15196,40 @@ app.post('/make-server-3eae23a6/invoices', async (c) => {
      * date-plus-id. All of that is now pinned by tests/invoiceDraft.test.ts.
      */
     if (!requestedDraft && !recipient.customerEmail) return c.json({ success: false, error: 'A recipient email is required before an invoice can be issued.' }, 400);
+
+    /*
+     * A DRAW THAT HAS BEEN PAID CANNOT BE BILLED AGAIN.
+     *
+     * Eric, 2026-11-30: "i should not be able to bill out something already
+     * paid."
+     *
+     * The editor only offers the Raise-invoice button on a `pending` draw, so
+     * this closes the rest of the door: a stale page, a second tab, a retry
+     * after a slow response, or anything calling the route directly. A guard
+     * that lives only in a disabled button is not a guard — and what it would
+     * produce here is a second invoice for money already in the bank, sent to
+     * the customer who paid it.
+     *
+     * Read from the quote this server holds, never from the request. The
+     * browser is the one party whose copy of the schedule may be minutes old.
+     */
+    const billedQuoteId = String(body.quoteId || body.quote_id || '').trim();
+    const billedDrawId = String(body.drawId || body.draw_id || '').trim();
+    if (billedQuoteId && billedDrawId) {
+      const quoteForDraw = await kv.get(`quote:${billedQuoteId}`).catch(() => null) as any;
+      const theDraw = drawById(quoteForDraw?.paymentSchedule, billedDrawId);
+      const drawStatus = String(theDraw?.status || '').trim().toLowerCase();
+      if (drawStatus === 'paid') {
+        return c.json({
+          success: false,
+          error: `${theDraw?.label || 'That payment'} has already been paid, so it cannot be invoiced again.`,
+          alreadyPaid: true,
+        }, 409);
+      }
+      /* Already invoiced is a softer case and stays allowed: re-raising after
+         deleting a draft is ordinary, and `recall` is the deliberate way back.
+         Only money that has arrived is refused. */
+    }
     const now = new Date().toISOString();
     const built = buildInvoiceRecord(body, { recipient, createdBy: user.email, now });
     if (built.postedTotalIgnored !== null) {
@@ -14056,9 +15493,96 @@ app.put('/make-server-3eae23a6/invoices/:id', async (c) => {
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to update invoice.' }, 500); }
 });
 
+/**
+ * DELETE /invoices/:id — and the schedule row it was raised from.
+ *
+ * THIS IS THE BUG THAT FROZE MICHAEL'S PAYMENT SCHEDULE.
+ *
+ * This handler used to be one line: check admin, check it exists, `kv.del`.
+ * What it did not do was tell the quote. A draw raised into an invoice carries
+ * `status: "invoiced"` and that invoice's id, and the editor renders amount and
+ * percent inputs ONLY for a `pending` draw — so deleting an invoice from the
+ * Invoice Manager left a schedule row frozen against a document that no longer
+ * existed, with no way back from any screen.
+ *
+ * That is exactly the state found in production on Michael Saverse's quote:
+ * draw 5 `invoiced` against `invoice:9013a561-…`, an id that appears nowhere in
+ * the store. The recall route added alongside this is the cure; freeing the row
+ * here is the prevention.
+ *
+ * AND IT NO LONGER DELETES MONEY. Anything paid is refused: an invoice with a
+ * payment against it is the document explaining why that money arrived, and
+ * `PUT /invoices/:id` already refuses to so much as mark one paid by hand. A
+ * route that would not let you WRITE "paid" but would let you delete a paid
+ * invoice outright is not a boundary, it is a gap.
+ *
+ * Both copies of the quote, for the reason the recall route gives: the editor
+ * reads `pipeline_<wr>.quote` and `PUT /quotes/:id` writes `quote:<id>`.
+ */
 app.delete('/make-server-3eae23a6/invoices/:id', async (c) => {
-  try { const { admin } = await financialActor(c); if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403); const existing = await kv.get(`invoice:${c.req.param('id')}`); if (!existing) return c.json({ success: false, error: 'Invoice not found.' }, 404); await kv.del(`invoice:${c.req.param('id')}`); return c.json({ success: true }); }
-  catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to delete invoice.' }, 500); }
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const id = String(c.req.param('id') || '');
+    const existing = await kv.get(`invoice:${id}`) as any;
+    if (!existing) return c.json({ success: false, error: 'Invoice not found.' }, 404);
+
+    if (invoiceHasMoney(existing)) {
+      return c.json({
+        success: false,
+        error: 'That invoice has money against it. Refund the payment first — deleting it would '
+          + 'leave the payment with nothing explaining what it was for.',
+      }, 409);
+    }
+
+    const stamp = { at: new Date().toISOString(), by: String(user?.email || '').toLowerCase() };
+
+    /*
+     * Freed BEFORE the invoice goes, so a failure here leaves a frozen row
+     * pointing at an invoice that still exists — recoverable, and visible.
+     * Freeing first and failing to delete would leave an editable row beside a
+     * live invoice, which is the state that bills a phase twice.
+     */
+    const freedFrom: string[] = [];
+    const quoteId = String(existing.quoteId || existing.quote_id || '').trim();
+    if (quoteId) {
+      const quote = await kv.get(`quote:${quoteId}`).catch(() => null) as any;
+      if (quote) {
+        const out = withDrawsFreedForInvoice(quote.paymentSchedule, id, stamp);
+        if (out) {
+          await kv.set(`quote:${quoteId}`, {
+            ...quote, paymentSchedule: out.schedule, updatedAt: stamp.at,
+          });
+          freedFrom.push(...out.freed);
+        }
+      }
+
+      const wrId = String(quote?.workRequestId || quote?.work_request_id || '').trim();
+      if (wrId) {
+        const item = await kv.get(`pipeline_${wrId}`).catch(() => null) as any;
+        if (item?.quote) {
+          const out = withDrawsFreedForInvoice(item.quote.paymentSchedule, id, stamp);
+          if (out) {
+            await kv.set(`pipeline_${wrId}`, {
+              ...item,
+              quote: { ...item.quote, paymentSchedule: out.schedule, updatedAt: stamp.at },
+              updatedAt: stamp.at,
+            });
+          }
+        }
+      }
+    }
+
+    await kv.del(`invoice:${id}`);
+    console.log(
+      `[invoices] ${stamp.by} deleted ${existing.invoice_number || id}`
+      + (freedFrom.length ? `; freed draw(s) ${freedFrom.join(', ')} on quote ${quoteId}` : ''),
+    );
+    return c.json({ success: true, freedDraws: freedFrom });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to delete invoice.' }, 500);
+  }
 });
 
 /**
@@ -14542,6 +16066,13 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
     /** A deposit, priced from the stored quote and never from the request. */
     let depositBasis: string | null = null;
     let quoteDeposit = 0;
+    /* Which scheduled payment this is, so the schedule can be marked when it
+       lands rather than leaving the quote saying it is still owed. */
+    let quoteDrawId: string | null = null;
+    let quoteDrawLabel = '';
+    /* The quote's own number, kept for the line the customer reads on the
+       Stripe page; the quote record itself is scoped to the block below. */
+    let quoteNumber = '';
     const quoteId = String(body.quoteId || '').trim();
     if (!invoice && quoteId) {
       const quote = await kv.get(`quote:${quoteId}`) as any;
@@ -14554,12 +16085,49 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
       if (!admin && !ownsFinancialRecord(quote, user.email)) {
         return c.json({ success: false, error: 'You may only pay your own quote.' }, 403);
       }
-      const deposit = quoteDepositPrice(quote);
-      if (deposit.error || deposit.amount <= 0) {
-        return c.json({ success: false, error: deposit.error || 'That quote has no deposit to pay.' }, 400);
+      quoteNumber = String(quote.quoteNumber || quote.number || '').trim();
+      /**
+       * ANY DRAW, NOT ONLY THE DEPOSIT.
+       *
+       * Eric, 2026-11-29: "yes do the link for the final payment too". The
+       * deposit was the only thing a customer could pay from a link; every
+       * other draw had to become an invoice, and an invoice is only visible
+       * to a signed-in account. So the customer who paid a deposit from their
+       * phone in thirty seconds was then chased for the balance by post.
+       *
+       * `drawId` names one. Without it the behaviour is exactly what it was —
+       * the deposit — so every existing caller is untouched.
+       *
+       * The server prices it either way. A browser that posts an amount is a
+       * browser that can post one dollar, which is the hole `quoteDepositPrice`
+       * was written to close; `quoteDrawPrice` closes the same one for the
+       * rest of the schedule.
+       */
+      const wantedDraw = String(body.drawId || '').trim();
+      if (wantedDraw) {
+        const draw = quoteDrawPrice(quote, wantedDraw);
+        if (draw.error || draw.amount <= 0) {
+          return c.json({ success: false, error: draw.error || 'That payment has nothing to charge.' }, 400);
+        }
+        quoteDeposit = draw.amount;
+        depositBasis = 'schedule';
+        quoteDrawId = draw.drawId;
+        quoteDrawLabel = draw.label;
+      } else {
+        const deposit = quoteDepositPrice(quote);
+        if (deposit.error || deposit.amount <= 0) {
+          return c.json({ success: false, error: deposit.error || 'That quote has no deposit to pay.' }, 400);
+        }
+        quoteDeposit = deposit.amount;
+        depositBasis = deposit.basis;
+        /* The deposit is a draw too, so the schedule can be marked when it is
+           paid rather than only the quote being stamped. */
+        const asDraw = quoteDrawPrice(quote, null);
+        if (asDraw.drawId && asDraw.amount === deposit.amount) {
+          quoteDrawId = asDraw.drawId;
+          quoteDrawLabel = asDraw.label;
+        }
       }
-      quoteDeposit = deposit.amount;
-      depositBasis = deposit.basis;
     }
 
     const amount = invoice
@@ -14598,7 +16166,29 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
     let line = 0;
     if (amount > 0) {
       lineItems[`line_items[${line}][price_data][currency]`] = 'usd';
-      lineItems[`line_items[${line}][price_data][product_data][name]`] = String(body.description || invoice?.number || 'Black Phoenix payment');
+      /**
+       * A QUOTE PAYMENT IS DESCRIBED BY THE SERVER, not by the browser.
+       *
+       * Eric, 2026-11-29: "please make sure it the corret business black
+       * phoenix builds". This is the line the customer reads on the Stripe
+       * page while their card is in their hand, and later on their statement.
+       * Taking it from `body.description` meant the one text that identifies
+       * the business and the payment came from the same request we refuse to
+       * take the AMOUNT from — and on the quote link it arrived saying
+       * nothing useful, or "The Black Phoenix Company", which is the holding
+       * company rather than the builder they hired.
+       *
+       * So for a quote it is composed here from the stored record: the trading
+       * name on the account the money settles into, the draw's own label off
+       * the schedule, and the quote number. Invoices keep the old behaviour.
+       */
+      lineItems[`line_items[${line}][price_data][product_data][name]`] = depositBasis
+        ? [
+            stripeAccountBrand(rail),
+            quoteDrawLabel || (depositBasis === 'schedule' ? 'Payment' : 'Deposit'),
+            quoteNumber,
+          ].filter(Boolean).join(' — ').slice(0, 120)
+        : String(body.description || invoice?.number || 'Black Phoenix payment');
       lineItems[`line_items[${line}][price_data][unit_amount]`] = String(Math.round(amount * 100));
       lineItems[`line_items[${line}][quantity]`] = '1';
       line += 1;
@@ -14609,6 +16199,92 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
       lineItems[`line_items[${line}][price_data][product_data][name]`] = 'Tip for the crew';
       lineItems[`line_items[${line}][price_data][unit_amount]`] = String(Math.round(tip * 100));
       lineItems[`line_items[${line}][quantity]`] = '1';
+      line += 1;
+    }
+    /**
+     * THE 3% CARD SURCHARGE, which this route never charged.
+     *
+     * Eric, 2026-11-29: "make sure the 3 percent card processing fee is added
+     * to each payment."
+     *
+     * The store cart and the standalone checkout page both applied it. This
+     * route — behind every deposit, every invoice payment and the quote link
+     * — did not, while the quote PDF, the invoice and the approval page all
+     * printed the notice saying 3% would be added when paying by card. The
+     * documents promised a surcharge the charge did not take.
+     *
+     * ITS OWN LINE, not folded into the amount. The customer sees it on the
+     * Stripe page before they pay and again on their statement, which is what
+     * makes it a disclosed surcharge rather than a surprise. It is charged on
+     * the whole transaction, tip included, because that is what the processor
+     * takes its percentage of.
+     *
+     * NOT PART OF WHAT THE JOB COSTS. `payment.amount` stays the deposit or
+     * the invoice figure, and the fee is recorded beside it — so the contract
+     * total, the schedule and any refund all go on meaning the same thing
+     * they meant before.
+     */
+    const cardFee = methodCarriesCardFee(paymentMethod) ? cardFeeOn(amount + tip) : 0;
+
+    /**
+     * THE FIGURES FIRST, AND THEN THE AGREEMENT — on this route too.
+     *
+     * Eric, 2026-11-30: "yes always consent/ approval before payment".
+     *
+     * The by-token link route got this first, and this one was left recording
+     * an agreement without requiring it, because five screens call it and
+     * refusing them all at once would have broken paid work to fix
+     * paperwork. "Always" settles that: the gate goes on, and the four
+     * screens that reach here were changed in the same commit to ask first.
+     *
+     * `preview: true` prices the payment and creates NOTHING — no payment
+     * record, no Stripe session — so a screen can show the exact fee and
+     * total before anyone commits. The page must never compute the surcharge
+     * itself: a browser working out its own 2.9% + 30c could display one
+     * figure while another was charged, and the agreement has to be to the
+     * one that will actually be taken.
+     */
+    const previewOnly = body?.preview === true;
+    const chargedTotalPreview = Math.round((amount + tip + cardFee) * 100) / 100;
+    if (previewOnly) {
+      return c.json({
+        success: true, preview: true,
+        amount, tip, cardFee, chargedTotal: chargedTotalPreview,
+        cardFeeRate: CARD_FEE_RATE, cardFeeFixed: CARD_FEE_FIXED,
+        cardFeeLabel: CARD_FEE_LABEL_SHORT,
+        feeApplies: cardFee > 0,
+        /* What they are paying for, named by the server from the record, so
+           the dialog does not have to be told. */
+        label: invoice
+          ? `Invoice ${invoice.invoice_number || invoice.number || invoice.id}`
+          : quoteDrawLabel || (depositBasis ? 'Deposit' : tip > 0 && amount <= 0 ? 'Tip for the crew' : 'Payment'),
+      });
+    }
+
+    /**
+     * NO TICK, NO CARD CHARGE.
+     *
+     * A surcharge the customer did not agree to is a chargeback they win, and
+     * the networks require it be accepted before the charge rather than
+     * explained after. A payment carrying NO fee needs no agreement — there
+     * is nothing to agree to, and asking for a tick on a zero surcharge
+     * teaches people to tick without reading.
+     */
+    const ccAgreement = body?.cardFeeConsent;
+    if (cardFee > 0 && !(ccAgreement === true || ccAgreement?.agreed === true)) {
+      return c.json({
+        success: false,
+        code: 'CARD_FEE_NOT_AGREED',
+        error: `A card processing fee (${CARD_FEE_LABEL_SHORT}) of $${cardFee.toFixed(2)} applies to this payment. Please confirm you agree to it before continuing.`,
+        amount, tip, cardFee, chargedTotal: chargedTotalPreview,
+      }, 400);
+    }
+    if (cardFee > 0) {
+      lineItems[`line_items[${line}][price_data][currency]`] = 'usd';
+      lineItems[`line_items[${line}][price_data][product_data][name]`] = CARD_FEE_LABEL;
+      lineItems[`line_items[${line}][price_data][unit_amount]`] = String(Math.round(cardFee * 100));
+      lineItems[`line_items[${line}][quantity]`] = '1';
+      line += 1;
     }
 
     const session = await stripeCheckoutSession(new URLSearchParams({
@@ -14617,10 +16293,34 @@ app.post('/make-server-3eae23a6/payments/create-checkout', async (c) => {
       cancel_url: `${appUrl}/${returnTo}?tab=payments`,
       ...lineItems,
       customer_email: user.email,
+      /*
+       * ASK FOR A MOBILE NUMBER, so the receipt can be texted.
+       *
+       * Eric: "after there payment is procced the customer should get a thank
+       * you for payment on there device along with a text and email."
+       *
+       * `sendPaymentReceipt` texts the number on the quote or the invoice, and
+       * on the demo quote both are empty — so the text had nowhere to go and
+       * only the email ever went. Stripe collects this on the page the customer
+       * is already filling in, and the number they type there is the one on the
+       * device they are paying from.
+       *
+       * Optional to the customer: Stripe shows the field and accepts a blank,
+       * so a payment is never blocked for want of a phone number. An absent
+       * number simply means the email is the whole receipt, which is what
+       * happens today.
+       */
+      'phone_number_collection[enabled]': 'true',
       'metadata[payment_id]': paymentId, 'metadata[invoice_id]': String(invoice?.id || ''),
       'metadata[tip]': String(tip || 0),
     }), rail);
-    const payment = { id: paymentId, invoiceId: invoice?.id || null, quoteId: quoteId || null, depositBasis, amount, tip, tipWorkRequestId: String(body.workRequestId || invoice?.workRequestId || invoice?.work_request_id || '') || null, tipMessage: String(body.tipMessage || '').slice(0, 500) || null, status: 'pending_confirmation', paymentMethod, customerEmail: user.email, recipientPortal: portal, paymentRail: rail, stripeCheckoutSessionId: session.id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    /* Required above, recorded here — the rate, the figure and the moment,
+       so the agreement can be produced if the charge is ever disputed. */
+    const ccConsent = ccAgreement;
+    const payment = { id: paymentId, invoiceId: invoice?.id || null, quoteId: quoteId || null, depositBasis, drawId: quoteDrawId, drawLabel: quoteDrawLabel || null, amount, tip, cardFee,
+      cardFeeConsent: cardFee > 0 && (ccConsent === true || ccConsent?.agreed === true)
+        ? { agreed: true, at: new Date().toISOString(), rate: CARD_FEE_RATE, amount: cardFee, via: 'portal' }
+        : null, chargedTotal: Math.round((amount + tip + cardFee) * 100) / 100, tipWorkRequestId: String(body.workRequestId || invoice?.workRequestId || invoice?.work_request_id || '') || null, tipMessage: String(body.tipMessage || '').slice(0, 500) || null, status: 'pending_confirmation', paymentMethod, customerEmail: user.email, recipientPortal: portal, paymentRail: rail, stripeCheckoutSessionId: session.id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     await kv.set(`payment:${paymentId}`, payment);
     if (invoice) await kv.set(`invoice:${invoice.id}`, { ...invoice, paymentId, checkoutSessionId: session.id, status: invoice.status === 'draft' ? 'sent' : invoice.status, updatedAt: new Date().toISOString() });
     return c.json({ success: true, paymentId, checkoutUrl: session.url });
@@ -15054,6 +16754,1421 @@ app.post('/make-server-3eae23a6/tips/:id/paid-out', async (c) => {
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to update that tip.' }, 500); }
 });
 
+/**
+ * A PAID DEPOSIT ACCEPTS THE QUOTE. One place, every caller.
+ *
+ * Eric, 2026-11-29: "once that is recieved it will be a signed quote", and
+ * "yes do the link for the final payment too".
+ *
+ * WHY IT IS A FUNCTION AND NOT THREE COPIES. Three routes can see a quote
+ * payment land — `payments/confirm` (server-to-server, holds the
+ * confirmation secret), `payments/complete` (a signed-in customer returning
+ * from Stripe) and `payments/complete-quote` (a link customer with no
+ * account, below). It was written into the first of those only, which is the
+ * one a BROWSER CANNOT CALL: it demands `PAYMENT_CONFIRMATION_SECRET`. So
+ * the feature existed on the one path a customer never takes, and a customer
+ * who paid a deposit from their link had their money taken and their quote
+ * left unsigned.
+ *
+ * `acceptanceFromDeposit` decides whether this counts, and returns null when
+ * it does not: a different quote, an invoice payment that merely names one, a
+ * quote already signed, or one that was rejected.
+ *
+ * `withDrawPaid` marks the schedule — whichever draw it was. Without it a
+ * paid deposit left the quote saying the deposit was still owed, so the
+ * approval page offered it again and `quoteDepositPrice` would have priced it
+ * a second time.
+ *
+ * THE CONTRACT TOTAL IS THE JOB FIGURE, never `chargedTotal`. A contract for
+ * "the price plus the cost of paying by card" is not the price anybody agreed.
+ *
+ * A FAILURE HERE MUST NOT FAIL THE PAYMENT. The money has moved; an unstamped
+ * quote is recoverable by asking them to approve it, where throwing would
+ * leave a customer who has paid being told their payment failed. So it
+ * catches, logs loudly, and reports what it managed.
+ */
+async function settleQuotePayment(payment: any): Promise<{ accepted: boolean; drawPaid: string | null }> {
+  const out: { accepted: boolean; drawPaid: string | null } = { accepted: false, drawPaid: null };
+  if (!payment?.quoteId) return out;
+  try {
+    const quote = await kv.get(`quote:${payment.quoteId}`) as any;
+    if (!quote) return out;
+    const paidAt = payment.paidAt || new Date().toISOString();
+    const stamp = acceptanceFromDeposit(
+      quote, payment, quoteTotalOf(quote) || Number(quote.totalCost) || 0, paidAt,
+    );
+    const paidSchedule = payment.drawId
+      ? withDrawPaid(quote, String(payment.drawId), paidAt, payment.id)
+      : null;
+    if (!stamp && !paidSchedule) return out;
+
+    await kv.set(`quote:${quote.id}`, {
+      ...quote,
+      ...(stamp || {}),
+      ...(paidSchedule ? { paymentSchedule: paidSchedule } : {}),
+      updatedAt: paidAt,
+    });
+    out.accepted = !!stamp;
+    out.drawPaid = paidSchedule ? String(payment.drawId) : null;
+
+    /**
+     * AND THE PIPELINE'S OWN COPY OF THE QUOTE.
+     *
+     * Eric, 2026-11-30: "i just opened the quote editor and the last payment
+     * is not shown in the payment schedule as paid".
+     *
+     * Because there are TWO copies of every quote and this wrote one. The
+     * editor and the PDF read `pipeline_<wr>.quote`; the payment routes read
+     * and wrote `quote:<id>`. So a paid deposit was recorded, receipted,
+     * marked on the schedule and shown on the pipeline card — and the quote
+     * editor, which is the desk Eric actually works from, still said the
+     * money was owed.
+     *
+     * This is not a demo-only fault. It applies to every quote: pay a
+     * deposit on any job and the editor goes on offering that draw as
+     * outstanding, because the copy it reads never heard about it.
+     *
+     * THE SCHEDULE AND THE ACCEPTANCE, NOT THE WHOLE QUOTE. The two copies
+     * differ deliberately in places — the editor's copy is what staff have
+     * been editing — so overwriting it wholesale would throw away work. Only
+     * the fields this function just decided are carried across.
+     *
+     * A failure here cannot fail the settlement. The money is recorded on
+     * `quote:<id>`, which is what every figure is computed from; a stale
+     * editor copy is visible and recoverable, and the log says which quote to
+     * look at.
+     */
+    try {
+      const pipelineRows = (await kv.getByPrefix('pipeline_')) as any[] || [];
+      for (const row of pipelineRows) {
+        if (!row?.id || String(row?.quote?.id || '') !== String(quote.id)) continue;
+        await kv.set(`pipeline_${row.id}`, {
+          ...row,
+          quote: {
+            ...row.quote,
+            /*
+             * THE WHOLE AGREEMENT, not just the status.
+             *
+             * This carried `approvalStatus` and the schedule and left
+             * `agreedTotal`, `agreedAt`, `agreedDiscount` and the signature
+             * behind — so a quote accepted by paying its deposit showed the
+             * office copy as approved with no figure attached to the
+             * approval. Same rules as the signing route, same tested module
+             * (`acceptanceMirror.ts`).
+             *
+             * The mirror comes BEFORE the schedule: it returns the whole
+             * quote plus the stamp, so spreading it afterwards would put
+             * back the old `paymentSchedule` and undo the draw just marked
+             * paid.
+             */
+            ...withAcceptanceStamp(row.quote, acceptanceStampOf({ ...quote, ...(stamp || {}) })),
+            ...(paidSchedule ? { paymentSchedule: paidSchedule } : {}),
+          },
+          lastModified: paidAt,
+          updatedAt: paidAt,
+        });
+        console.log(`[Deposit] pipeline ${row.id} quote copy updated for ${quote.id}`);
+      }
+    } catch (err: any) {
+      console.error(`[Deposit] could not update the pipeline copy for ${quote.id}:`, err?.message || err);
+    }
+
+    if (paidSchedule) {
+      console.log(`[Deposit] quote ${quote.id} draw ${payment.drawId} marked paid by ${payment.id}`);
+    }
+    if (stamp) {
+      console.log(`[Deposit] quote ${quote.id} accepted by deposit payment ${payment.id}`);
+      notifyStaffInBackground('payment', {
+        subject: `Quote ${quote.quoteNumber || quote.id} accepted — deposit paid`,
+        heading: '✅ A quote was accepted by paying the deposit',
+        rows: [
+          ['Customer', quote.clientName || quote.customerName || payment.customerEmail || '—'],
+          ['Quote', quote.quoteNumber || quote.id],
+          ['Deposit paid', `$${Number(payment.amount || 0).toFixed(2)}`],
+          ['Contract total', `$${Number(stamp.agreedTotal).toFixed(2)}`],
+        ],
+        dedupeKey: `deposit_accept:${payment.id}`,
+      });
+    } else if (paidSchedule) {
+      /* A later draw is not an acceptance — the quote was signed long ago —
+         but the office still wants to know the money arrived. */
+      notifyStaffInBackground('payment', {
+        subject: `${payment.drawLabel || 'Scheduled payment'} received — $${Number(payment.amount || 0).toFixed(2)}`,
+        heading: '💳 A scheduled payment was paid from the quote link',
+        rows: [
+          ['Customer', quote.clientName || quote.customerName || payment.customerEmail || '—'],
+          ['Quote', quote.quoteNumber || quote.id],
+          ['Payment', payment.drawLabel || String(payment.drawId)],
+          ['Amount', `$${Number(payment.amount || 0).toFixed(2)}`],
+        ],
+        dedupeKey: `draw_paid:${payment.id}`,
+      });
+    }
+  } catch (err: any) {
+    console.error('[Deposit] could not settle quote payment', payment?.quoteId, err?.message || err);
+  }
+  return out;
+}
+
+/**
+ * THE RECEIPT, once the money is confirmed and not before.
+ *
+ * Eric, 2026-11-30: "upon payment our app should send a email recipt".
+ *
+ * Stripe emails its own receipt when that is switched on, but it is Stripe's
+ * receipt: it knows the charge and nothing about the job. It cannot say which
+ * scheduled draw this settled, what remains on the contract, or what the next
+ * payment is — and those are the three things a customer writes back to ask.
+ *
+ * ONE PLACE, THREE CALLERS, for the same reason the acceptance stamp is: this
+ * is called from `payments/confirm`, `payments/complete` and
+ * `payments/complete-quote`, and a receipt that only went out on one of those
+ * paths would be missing for whichever kind of customer used the others.
+ *
+ * SENT ONCE. `receiptSentAt` on the payment is the guard, so a retried
+ * confirmation — a customer refreshing the return page, which is exactly what
+ * people do — does not send a second receipt for one charge. A duplicate
+ * receipt reads as a duplicate CHARGE, and that is a phone call at best.
+ *
+ * FIGURES FROM THE PAYMENT, NOT RECOMPUTED. The payment recorded `amount`,
+ * `cardFee` and `chargedTotal` at the time it was taken. A receipt that
+ * recalculated from the quote would quietly change if anybody edited the
+ * quote afterwards, which is the one thing a receipt must never do.
+ *
+ * IT CANNOT FAIL THE PAYMENT. The money has moved. A receipt that throws here
+ * would roll back nothing and tell a customer who has paid that their payment
+ * failed, so the error is recorded on the payment and logged loudly instead.
+ */
+async function sendPaymentReceipt(payment: any): Promise<{ sent: boolean; error?: string }> {
+  if (!payment?.id) return { sent: false, error: 'No payment.' };
+  if (payment.receiptSentAt) return { sent: false, error: 'Already sent.' };
+
+  const to = String(payment.customerEmail || '').trim().toLowerCase();
+  if (!to.includes('@')) {
+    console.log(`[Receipt] payment ${payment.id} has no customer email; nothing sent`);
+    return { sent: false, error: 'No customer email on the payment.' };
+  }
+
+  try {
+    const rail: StripeAccount = payment.paymentRail === 'tbpco_ecommerce' ? 'tbpco_ecommerce' : 'services';
+    const quote = payment.quoteId ? await kv.get(`quote:${payment.quoteId}`) as any : null;
+    const invoice = payment.invoiceId ? await kv.get(`invoice:${payment.invoiceId}`) as any : null;
+
+    /* What is still owed, read off the schedule AFTER this payment was marked
+       — so the figure agrees with what the customer will see on their link
+       rather than with what was owed a moment ago. */
+    const schedule = Array.isArray(quote?.paymentSchedule) ? quote.paymentSchedule : [];
+    const unpaid = schedule.filter((d: any) => String(d?.status || 'pending') !== 'paid');
+    const balanceRemaining = Math.round(
+      unpaid.reduce((sum: number, d: any) => sum + (Number(d?.amount) || 0), 0) * 100,
+    ) / 100;
+    const next = unpaid[0];
+
+    const mail = buildPaymentReceiptEmail({
+      companyName: stripeAccountBrand(rail),
+      customerName: quote?.clientName || quote?.customerName || invoice?.customerName || '',
+      paymentLabel: payment.drawLabel || (payment.depositBasis ? 'Deposit' : ''),
+      quoteNumber: quote?.quoteNumber || quote?.number || '',
+      invoiceNumber: invoice?.invoice_number || invoice?.number || '',
+      projectTitle: quote?.projectTitle || quote?.title || invoice?.projectTitle || '',
+      amount: Number(payment.amount) || 0,
+      cardFee: Number(payment.cardFee) || 0,
+      chargedTotal: Number(payment.chargedTotal) || 0,
+      tip: Number(payment.tip) || 0,
+      paidAt: payment.paidAt || new Date().toISOString(),
+      method: payment.paymentMethod,
+      last4: payment.cardLast4 || '',
+      contractTotal: quote ? (quoteTotalOf(quote) || Number(quote.totalCost) || 0) : 0,
+      balanceRemaining,
+      nextPaymentLabel: next?.label || '',
+      nextPaymentAmount: Number(next?.amount) || 0,
+      /* Deliberately no link. The share token is the credential and it is not
+         on the payment record; a receipt is also the email most likely to be
+         forwarded to a spouse, an accountant or a lender. */
+      replyTo: Deno.env.get('REPLY_TO_EMAIL') || undefined,
+      reference: String(payment.id || '').slice(0, 8),
+    });
+
+    const result = await sendCompanyEmail({
+      to,
+      subject: mail.subject,
+      html: mail.html,
+      templateKey: 'payment-receipt',
+    });
+
+    /**
+     * AND A TEXT.
+     *
+     * Eric, 2026-11-30: "the customer should recieve a txt and a emial when a
+     * payment is made as well".
+     *
+     * A payment confirmation is the one message where late is nearly as bad
+     * as never: the money has left their account, and until something says so
+     * the customer does not know whether it worked. A text lands in seconds.
+     *
+     * Through `sendTextMessage`, so a customer who replied STOP is not texted
+     * — and still gets the email, which is the record. Its failure never
+     * touches the email's outcome below: two channels, reported separately,
+     * because "sent" when only one went is how somebody ends up waiting on a
+     * confirmation that was never delivered.
+     */
+    /*
+     * THE PAYMENT'S OWN NUMBER FIRST, because often it is the only one.
+     *
+     * This read the quote and the invoice and nothing else, so a text could
+     * only go to a customer whose record already carried a phone. Measured on
+     * the demo quote 2026-11-30: `clientPhone` is the empty string and
+     * `customerPhone` is absent, so no receipt text has ever been possible on
+     * it — Eric asked for "a text and email" and the text had nowhere to go.
+     *
+     * `customerPhone` on the payment is what Stripe collected at checkout,
+     * which is the number the person who actually paid typed, on the device
+     * they paid from. It goes first for that reason, and the stored records
+     * stay as the fallback for a payment taken some other way.
+     */
+    const smsTo = String(
+      payment?.customerPhone
+      || quote?.clientPhone || quote?.customerPhone || invoice?.customerPhone || '',
+    ).trim();
+    let texted = false;
+    if (smsTo.replace(/\D/g, '').length >= 10) {
+      try {
+        const sms = buildPaymentReceiptSms({
+          companyName: stripeAccountBrand(rail),
+          paymentLabel: payment.drawLabel || (payment.depositBasis ? 'Deposit' : ''),
+          chargedTotal: Number(payment.chargedTotal) || Number(payment.amount) || 0,
+          quoteNumber: quote?.quoteNumber || quote?.number || '',
+          balanceRemaining,
+        });
+        const smsResult = await sendTextMessage(toE164(smsTo), sms, 'transactional');
+        texted = smsResult.ok === true;
+        if (!smsResult.ok) {
+          console.error(`[Receipt] payment ${payment.id} not texted: ${smsResult.error}`);
+        }
+      } catch (smsErr: any) {
+        console.error(`[Receipt] payment ${payment.id} text failed: ${String(smsErr?.message || smsErr).slice(0, 160)}`);
+      }
+    }
+
+    const now = new Date().toISOString();
+    if (result.ok || texted) {
+      await kv.set(`payment:${payment.id}`, {
+        ...payment,
+        receiptSentAt: now,
+        receiptTo: result.ok ? to : null,
+        receiptTextedTo: texted ? smsTo : null,
+        /* Which channels actually delivered. A stamp that said only "sent"
+           could not answer "did the text go?" a week later. */
+        receiptChannels: [result.ok ? 'email' : null, texted ? 'sms' : null].filter(Boolean),
+        ...(result.ok ? {} : { receiptError: result.error || 'The mail provider refused it.' }),
+        updatedAt: now,
+      });
+      console.log(`[Receipt] payment ${payment.id} confirmed to customer: ${result.ok ? `emailed ${to}` : `email failed`}${texted ? ', texted' : ''}`);
+      return { sent: true };
+    }
+
+    /* Recorded on the payment so it is findable later, and NOT stamped as
+       sent — so fixing the mail provider and re-confirming can still deliver
+       it rather than being told it already went. */
+    const error = result.error || 'The mail provider refused it.';
+    await kv.set(`payment:${payment.id}`, { ...payment, receiptError: error, updatedAt: now });
+    console.error(`[Receipt] payment ${payment.id} NOT receipted: ${error}`);
+    return { sent: false, error };
+  } catch (err: any) {
+    const error = String(err?.message || err).slice(0, 200);
+    console.error(`[Receipt] payment ${payment?.id} receipt failed: ${error}`);
+    return { sent: false, error };
+  }
+}
+
+/**
+ * GET /attention — what needs the owner, right now.
+ *
+ * Eric, 2026-11-30: "how dont we have some kind of blinking light or update on
+ * the unitfied dashboard to show admin and owner actions are needed?"
+ *
+ * There was a badge once, and it was a literal typed into a component —
+ * removed the same day as the demo alerts that rendered identically to real
+ * ones. So every item here is a filter over records this server already holds,
+ * the rules live in `attentionItems.ts` with tests on them, and a quiet day
+ * returns an empty list that the dashboard draws as nothing at all.
+ *
+ * EACH SOURCE FAILS ON ITS OWN. A prefix scan that hits the statement timeout
+ * degrades that one check to "nothing found" rather than failing the whole
+ * answer — the shape `command-center/summary` already uses, for the reason it
+ * gives: an owner who gets no light because the invoice scan was slow is worse
+ * off than one who gets four checks out of five.
+ *
+ * THE MAIL VERDICT IS READ FROM ITS CACHE, never re-derived. `/email-center/
+ * domain-status` owns that question and writes its answer with a TTL, and its
+ * own note explains why asking again here would be wrong: resolving the
+ * from-address a second time can report on a different domain than
+ * `sendCompanyEmail` actually sends from, which is a check that lies. No cache
+ * means we pass null, and `attentionItems` raises nothing — a question we
+ * could not ask is not bad news.
+ */
+app.get('/make-server-3eae23a6/attention', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const safe = async <T,>(load: () => Promise<T>, fallback: T): Promise<T> => {
+      try { return await load(); } catch { return fallback; }
+    };
+
+    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets, estimates] = await Promise.all([
+      safe(() => kv.getByPrefix('payment:') as Promise<any[]>, []),
+      safe(() => kv.getByPrefix('quote:') as Promise<any[]>, []),
+      safe(() => kv.getByPrefix('invoice:') as Promise<any[]>, []),
+      /* It builds its own client — see workRequests.ts. */
+      safe(() => readWorkRequests() as Promise<any[]>, []),
+      safe(() => kv.get(DOMAIN_STATUS_KEY) as Promise<any>, null),
+      safe(() => kv.getByPrefix('portal_access:') as Promise<any[]>, []),
+      /*
+       * NULL ON FAILURE, not []. The rule reads an empty roster as "nobody
+       * has been added" and says so; it reads absent as "we could not ask"
+       * and says nothing. One timed-out query must not report that everybody
+       * on the payroll is missing from the team.
+       */
+      safe(() => kv.getByPrefix('hr_employees_') as Promise<any[] | null>, null),
+      /* Where the pay rate payroll multiplies by actually lives. */
+      safe(() => kv.getByPrefix('time_employee:') as Promise<any[]>, []),
+      /* Junk prices somebody asked us to confirm. */
+      safe(() => kv.getByPrefix('estimate:') as Promise<any[]>, []),
+    ]);
+
+    /**
+     * The roster, flattened here rather than in the rule.
+     *
+     * `hr_employees_<id>` stores an ARRAY under each key, so a prefix read
+     * gives arrays of arrays. The shape is this layer's problem; a rule that
+     * knew about it would break the day the storage changed.
+     */
+    const employees = rosters === null
+      ? undefined
+      : (rosters as any[]).flatMap((r: any) => (Array.isArray(r) ? r : [r])).filter(Boolean);
+
+    const items = attentionItems({
+      payments: payments || [],
+      quotes: quotes || [],
+      invoices: invoices || [],
+      workRequests: workRequests || [],
+      mail: (mailCache as any)?.verdict ?? null,
+      portalAccess: access || [],
+      employees,
+      timesheets: timesheets || [],
+      estimates: estimates || [],
+      now: new Date(),
+    });
+
+    return c.json({
+      success: true,
+      items,
+      count: items.length,
+      /* Whether it should actually flash is decided here, so two screens
+         cannot disagree about what counts as urgent. */
+      urgent: hasUrgent(items),
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Unable to read what needs attention.' }, 500);
+  }
+});
+
+/**
+ * GET /payments/unconfirmed — checkouts that were started and never resolved.
+ *
+ * Eric, 2026-11-30, having been shown the sweep button inside one quote: "yes
+ * put the button somewhere global".
+ *
+ * The button was the smaller half of the problem. A quote-scoped control only
+ * helps somebody who already suspects THAT job — and the two payments that
+ * actually went missing, $199 in September and $79 in November, carried no
+ * quote at all. They were subscriptions, so no quote screen would ever have
+ * mentioned them, and they sat for ten weeks and two weeks.
+ *
+ * So this is the reading half: what is unresolved, across everything, with no
+ * need to guess which record to open. It is deliberately CHEAP — a prefix read
+ * and a filter, no Stripe calls — so a dashboard can ask on every load and the
+ * answer costs nothing. Asking Stripe is the separate, deliberate act next
+ * door.
+ *
+ * `demo` is not unresolved. Four payments carry it, set by hand after the owner
+ * decided they were demonstrations; two of those were real charges and are now
+ * recorded paid. A status somebody chose is an answer, and re-raising it as a
+ * question is how a banner becomes something people learn to ignore.
+ */
+/**
+ * POST /auth/revoke-tokens — sign somebody out of everywhere, now.
+ *
+ * Eric, 2026-11-30: "add tcken revication create a list or per user token so
+ * it invalidates all exsisting tokens when the user security state changes".
+ *
+ * TWO HALVES, AND BOTH ARE NEEDED.
+ *
+ *   the cutoff        stops the access tokens already in browsers
+ *   signing out       stops the refresh tokens minting new ones
+ *
+ * Revoking the session alone leaves a signed, stateless access token working
+ * until it expires — an hour, at the Supabase default. Bumping the cutoff
+ * alone would let the browser quietly refresh into a fresh token that passes.
+ * Doing one and calling it revocation is the mistake worth avoiding here.
+ *
+ * WHO MAY DO IT
+ *
+ * Yourself, always — that is "sign out of all my devices", and nobody needs
+ * permission to lock their own account down. Somebody else only if you are an
+ * owner or administrator, because signing a colleague out mid-job is a real
+ * act with a real cost.
+ *
+ * The reason is recorded. "Who signed Dylan out, and why" has a bad answer if
+ * nothing wrote it down.
+ */
+app.post('/make-server-3eae23a6/auth/revoke-tokens', async (c) => {
+  try {
+    const { user, admin: isAdmin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+
+    const body = await c.req.json().catch(() => ({}));
+    const targetId = String((body as any)?.userId || '').trim() || String(user.id);
+    const self = targetId === String(user.id);
+    if (!self && !isAdmin) {
+      return c.json({ success: false, error: 'Only an owner or administrator can sign somebody else out.' }, 403);
+    }
+
+    const reason = String((body as any)?.reason || '').trim() as RevocationReason;
+    const allowed: RevocationReason[] = [
+      'password-changed', 'role-changed', 'deactivated', 'email-changed',
+      'signed-out-everywhere', 'suspected-compromise', 'admin-action',
+    ];
+    /* A self-revocation is "sign me out everywhere" unless stated. */
+    const why: RevocationReason = allowed.includes(reason)
+      ? reason
+      : (self ? 'signed-out-everywhere' : 'admin-action');
+
+    /* The target as the auth server currently holds them. Needed because the
+       admin API REPLACES app_metadata, so the role has to be carried over —
+       losing it would sign somebody out and demote them in one call. */
+    const { data: target, error: readError } = await supabase.auth.admin.getUserById(targetId);
+    if (readError || !target?.user) return c.json({ success: false, error: 'No such account.' }, 404);
+
+    const patch = revocationPatch(why, String(user.email).toLowerCase(), new Date());
+    const { error: writeError } = await supabase.auth.admin.updateUserById(targetId, {
+      app_metadata: { ...(target.user.app_metadata || {}), ...patch },
+    });
+    if (writeError) {
+      return c.json({ success: false, error: `Could not revoke: ${writeError.message}` }, 500);
+    }
+
+    /*
+     * And the refresh tokens, so nothing renews into a fresh one.
+     *
+     * Reported rather than thrown on: the cutoff above is the half that
+     * actually stops requests, and it is already written. A failure here
+     * leaves a browser able to mint a token that the cutoff then refuses —
+     * untidy, not unsafe — and saying so beats a 500 that hides the part
+     * that worked.
+     */
+    let sessionsCleared = true;
+    try {
+      const signOut = await (supabase.auth.admin as any).signOut?.(targetId, 'global');
+      if (signOut?.error) sessionsCleared = false;
+    } catch {
+      sessionsCleared = false;
+    }
+
+    console.log(
+      `[auth] ${String(user.email).toLowerCase()} revoked tokens for ${targetId}`
+      + ` (${why}); sessions ${sessionsCleared ? 'cleared' : 'NOT cleared'}`,
+    );
+
+    return c.json({
+      success: true,
+      userId: targetId,
+      reason: why,
+      revokedAt: patch[CUTOFF_FIELD],
+      sessionsCleared,
+      /* What the person will be told on their next request. */
+      message: messageFor(why),
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Could not revoke those tokens.' }, 500);
+  }
+});
+app.get('/make-server-3eae23a6/payments/unconfirmed', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const rows = (await kv.getByPrefix('payment:').catch(() => [])) as any[];
+    const stuck = (Array.isArray(rows) ? rows : [])
+      .filter((p: any) => {
+        const status = String(p?.status || '').trim().toLowerCase();
+        return status === 'pending_confirmation' || status === 'processing';
+      })
+      .map((p: any) => ({
+        id: String(p.id || ''),
+        amount: Number(p.amount) || 0,
+        chargedTotal: Number(p.chargedTotal) || Number(p.amount) || 0,
+        status: String(p.status || ''),
+        createdAt: p.createdAt || null,
+        customerEmail: p.customerEmail || null,
+        /* What it was FOR, so a figure on a banner can be acted on rather
+           than only worried about. */
+        quoteId: p.quoteId || null,
+        invoiceId: p.invoiceId || null,
+        subscriptionId: p.subscriptionId || null,
+        drawLabel: p.drawLabel || null,
+        /* Without a session id there is nothing to ask Stripe about, and the
+           sweep will skip it — so the banner can say which are answerable. */
+        askable: Boolean(p.stripeCheckoutSessionId),
+      }))
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+
+    return c.json({
+      success: true,
+      count: stuck.length,
+      askable: stuck.filter((p) => p.askable).length,
+      total: Math.round(stuck.reduce((sum, p) => sum + p.chargedTotal, 0) * 100) / 100,
+      /* Oldest first above; the oldest is the one most likely to be real money
+         nobody noticed. */
+      oldest: stuck[0]?.createdAt || null,
+      payments: stuck,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Unable to read unconfirmed payments.' }, 500);
+  }
+});
+/**
+ * POST /payments/reconcile-pending — money Stripe took that we never recorded.
+ *
+ * WHY THIS HAD TO EXIST, measured on the demo quote 2026-11-30
+ *
+ * Eric: "the final payment on the demo was done but after there payment is
+ * procced the customer should get a thank you for payment on there device
+ * along with a text and email. the user submits payment but has no
+ * notification of it confromation."
+ *
+ * He had paid. The payment record sat at `pending_confirmation` with no
+ * `paidAt` and no `receiptSentAt`, and no `stripe_event:` row existed for it
+ * at all. Two independent things settle a payment and neither had:
+ *
+ *   the return leg   `/payment-complete` confirms and shows the thank-you —
+ *                    but only if the browser comes back and stays long enough
+ *   the webhook      settles it without any browser — but only if the event
+ *                    is delivered, and for this payment none ever arrived
+ *
+ * Both are best-effort, and the receipt hangs off settlement, so when both
+ * miss there is no email, no text, no thank-you and no record. Nothing in the
+ * system ever looked again. That is the gap: not a broken notifier, but a
+ * payment that stays unconfirmed forever and therefore notifies nobody.
+ *
+ * So this asks STRIPE, which is the only party that actually knows.
+ *
+ * IT DOES NOT SETTLE ANYTHING ITSELF. Every payment it finds paid is handed to
+ * `payments/confirm`, the same route the webhook calls, which re-verifies the
+ * session, marks the payment, settles the quote's schedule, stamps acceptance
+ * and sends the receipt — and answers `duplicate: true` for one already done.
+ * A second implementation of settlement is precisely how two figures end up
+ * disagreeing about what a customer paid, so there is only ever one.
+ *
+ * Nothing is invented: a session Stripe does not report as paid is reported
+ * back untouched, not nudged along.
+ */
+/**
+ * Ask Stripe about every payment we opened and never resolved.
+ *
+ * LIFTED OUT OF THE ADMIN ROUTE SO A CLOCK CAN CALL IT TOO
+ *
+ * Eric, 2026-11-30, after a $17,000 deposit sat unrecorded for half an hour:
+ * *"build the tick"*.
+ *
+ * Three things could record a payment and none of them ran on a clock. The
+ * webhook stopped delivering at 00:56Z and nobody knew; the browser return leg
+ * needs the customer to come back and stay; and the sweep below needed an
+ * administrator to press a button on a screen they had no reason to open. So
+ * when the first two missed, the money sat until a person happened to look.
+ *
+ * This is the same work either way, which is the point of it being one
+ * function: a tick that reconciled differently from the button would be a
+ * second settlement path, and the whole fault being fixed here is that there
+ * were already too many.
+ *
+ * STRIPE IS ASKED, NEVER ASSUMED. Each candidate is looked up by its stored
+ * session id and settled only when Stripe says `payment_status: paid`. The
+ * settlement itself goes through `/payments/confirm`, which is the one place
+ * that marks the payment, settles the quote's schedule, stamps acceptance and
+ * sends the receipt — and is idempotent, so a payment the webhook settles a
+ * second later is answered `duplicate` rather than double-counted.
+ */
+async function reconcilePendingPayments(opts: {
+  only?: string;
+  /**
+   * Leave very new checkouts alone.
+   *
+   * A customer who is still on Stripe's card screen has a payment at
+   * `pending_confirmation` that is not stuck at all, and the return leg is
+   * about to settle it. Reconciling it at the same moment is a race for no
+   * reason. The button passes 0 — an administrator pressing it has decided to
+   * look now — and the tick passes ten minutes.
+   */
+  minAgeMs?: number;
+}): Promise<{ ok: boolean; examined: number; settled: number; results: any[]; error?: string }> {
+  const only = String(opts.only || '').trim();
+  const minAgeMs = Number(opts.minAgeMs) || 0;
+  const now = Date.now();
+
+  const rows = (await kv.getByPrefix('payment:').catch(() => [])) as any[];
+  const stuck = (Array.isArray(rows) ? rows : []).filter((p: any) => {
+    if (!p?.id || !p?.stripeCheckoutSessionId) return false;
+    if (only && String(p.id) !== only) return false;
+    const status = String(p.status || '').trim().toLowerCase();
+    /* `processing` as well: a bank debit that never settled late sits there,
+       and it is the same question. */
+    if (status !== 'pending_confirmation' && status !== 'processing') return false;
+    if (minAgeMs > 0) {
+      const opened = Date.parse(String(p.createdAt || p.updatedAt || ''));
+      if (Number.isFinite(opened) && now - opened < minAgeMs) return false;
+    }
+    return true;
+  });
+
+  const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET') || '';
+  const base = Deno.env.get('SUPABASE_URL') || '';
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+  if (!secret || !base || !serviceKey) {
+    return {
+      ok: false,
+      examined: 0,
+      settled: 0,
+      results: [],
+      error: 'Cannot reconcile: PAYMENT_CONFIRMATION_SECRET or the server keys are not configured.',
+    };
+  }
+
+  const results: any[] = [];
+  let settled = 0;
+
+  for (const payment of stuck) {
+    const rail = payment.paymentRail === 'tbpco_ecommerce' ? 'tbpco_ecommerce' : 'services';
+    const sessionId = String(payment.stripeCheckoutSessionId);
+    try {
+      const verified = await retrieveStripeCheckoutSession(sessionId, rail as any);
+      const paidAtStripe = String((verified as any)?.payment_status || '') === 'paid';
+      if (!paidAtStripe) {
+        results.push({
+          paymentId: payment.id, amount: payment.amount,
+          outcome: 'not paid at Stripe',
+          stripeStatus: String((verified as any)?.payment_status || 'unknown'),
+        });
+        continue;
+      }
+
+      const res = await fetch(`${base}/functions/v1/make-server-3eae23a6/payments/confirm`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${serviceKey}`,
+          apikey: serviceKey,
+          'X-Payment-Confirmation-Secret': secret,
+        },
+        body: JSON.stringify({ paymentId: payment.id, sessionId }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !(payload as any)?.success) {
+        results.push({
+          paymentId: payment.id, amount: payment.amount,
+          outcome: 'confirm refused',
+          error: String((payload as any)?.error || `HTTP ${res.status}`),
+        });
+        continue;
+      }
+      settled += 1;
+      results.push({
+        paymentId: payment.id, amount: payment.amount,
+        outcome: (payload as any)?.duplicate ? 'already recorded' : 'settled — receipt sent',
+        quoteId: payment.quoteId || null, drawId: payment.drawId || null,
+      });
+    } catch (err: any) {
+      results.push({
+        paymentId: payment.id, amount: payment.amount,
+        outcome: 'error', error: String(err?.message || err).slice(0, 200),
+      });
+    }
+  }
+
+  return { ok: true, examined: stuck.length, settled, results };
+}
+
+/**
+ * The secret the reconcile tick must present.
+ *
+ * Its own row rather than sharing `PAYMENT_CONFIRMATION_SECRET`: that one is
+ * the internal confirm credential and lives only in the function's environment,
+ * while a cron secret has to be readable by the SQL that posts it. Widening the
+ * confirm secret into the database to save a row would put the key that settles
+ * payments somewhere it did not need to be.
+ *
+ * Same shape as `expectedBackupSecret` — the row first, the environment as a
+ * fallback, and empty means the route refuses everything.
+ */
+async function expectedPaymentsCronSecret(): Promise<string> {
+  try {
+    const { data } = await supabase
+      .from('private_cron_config')
+      .select('value')
+      .eq('key', 'payments_cron_secret')
+      .maybeSingle();
+    const fromRow = String((data as any)?.value || '');
+    if (fromRow) return fromRow;
+  } catch {
+    /* A database blip must not turn a machine endpoint into an open one: the
+       caller still refuses when this comes back empty. */
+  }
+  return Deno.env.get('PAYMENTS_CRON_SECRET') || '';
+}
+
+/**
+ * POST /payments/cron-reconcile — the clock that looks when nobody is looking.
+ *
+ * Eric, 2026-11-30: *"build the tick"*, after a $17,000 deposit was taken by
+ * Stripe and recorded nowhere because the webhook had been dead for 21 hours and
+ * the customer closed the tab. Written up on tasks/found-not-fixed.md.
+ *
+ * MACHINE ENDPOINT, SHARED SECRET, REFUSES WHEN UNSET — the shape
+ * `/storage-backup/run` and the other four ticks already use, and listed in the
+ * public allowlist for the same reason they are: pg_cron posts with the anon
+ * key, which resolves no user, so the wall would answer 401 before the route's
+ * own check ever ran.
+ *
+ * TEN MINUTES OLD BEFORE IT IS TOUCHED. A payment opened thirty seconds ago is
+ * a customer still typing their card number, not a stuck one.
+ *
+ * IT RAISES NOTHING ITSELF. `/payments/confirm` already alerts the office and
+ * sends the customer their receipt, so a tick that announced its own findings
+ * would be a second notification for one payment. What it logs is the one line
+ * that answers "did the clock do anything" — and only when it did, because a
+ * line every fifteen minutes saying "nothing" is how a log stops being read.
+ */
+app.post('/make-server-3eae23a6/payments/cron-reconcile', async (c) => {
+  const expected = await expectedPaymentsCronSecret();
+  const offered = c.req.header('X-Payments-Cron-Secret') || '';
+  if (!expected || offered !== expected) {
+    return c.json({ success: false, error: 'Unauthorized.' }, 401);
+  }
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const minAgeMs = Number((body as any)?.minAgeMs);
+    const outcome = await reconcilePendingPayments({
+      minAgeMs: Number.isFinite(minAgeMs) && minAgeMs >= 0 ? minAgeMs : 10 * 60 * 1000,
+    });
+    if (!outcome.ok) {
+      console.log(`[payments] reconcile tick could not run: ${outcome.error}`);
+      return c.json({ success: false, error: outcome.error }, 500);
+    }
+
+    if (outcome.settled > 0 || outcome.results.some((r) => r.outcome === 'error' || r.outcome === 'confirm refused')) {
+      console.log(
+        `[payments] reconcile tick: examined ${outcome.examined}, settled ${outcome.settled} `
+        + `${JSON.stringify(outcome.results).slice(0, 500)}`,
+      );
+    }
+    return c.json({ success: true, examined: outcome.examined, settled: outcome.settled });
+  } catch (error: any) {
+    console.log('[payments] reconcile tick failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Reconcile failed.' }, 500);
+  }
+});
+
+app.post('/make-server-3eae23a6/payments/reconcile-pending', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const body = await c.req.json().catch(() => ({}));
+    const only = String((body as any)?.paymentId || '').trim();
+
+    /* No age floor: somebody pressing this has decided to look now. */
+    const outcome = await reconcilePendingPayments({ only, minAgeMs: 0 });
+    if (!outcome.ok) return c.json({ success: false, error: outcome.error }, 500);
+
+    console.log(`[payments] ${user.email} reconciled ${outcome.examined} pending; ${outcome.settled} settled`);
+    return c.json({
+      success: true,
+      examined: outcome.examined,
+      settled: outcome.settled,
+      results: outcome.results,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Unable to reconcile payments.' }, 500);
+  }
+});
+
+/**
+ * A PORTAL FOR SOMEBODY WHO HAS JUST PAID US.
+ *
+ * Eric, 2026-12-01: *"so when we send a request for a new customer they will
+ * need to create a portal then pay or when they are filling out the payment
+ * details it creating an account at the same time?"* — and, on the
+ * recommendation, *"go"*. The plan is tasks/customer-portal-on-payment-plan.md.
+ *
+ * NEITHER OF THOSE TWO, AND THE SECOND IS NOT POSSIBLE. The card form is Stripe
+ * Checkout, hosted on Stripe's own domain, so there is no field of ours on that
+ * page to collect a password into — which is the same reason PCI scope stays
+ * off this codebase. And a password invented before anybody has paid is a step
+ * in front of the money: the quote link exists precisely because, as the
+ * token-pay route says, "the whole premise of a quote link is a customer who
+ * has never signed in". A $17,000 deposit came through it on a phone.
+ *
+ * So the portal is built AFTER the money, out of details we already hold —
+ * because to send a payment request at all we needed their email.
+ *
+ * WHY IT HANGS OFF THE SETTLEMENT and nothing else: this is already the one
+ * place a payment becomes real, raises the office alert and sends the receipt.
+ * A second trigger elsewhere would be a second definition of "they have paid".
+ *
+ * WHY AN EXISTING ACCOUNT IS LEFT ALONE. A "welcome, here is your new portal"
+ * to somebody who has had a login for a fortnight reads as a phishing attempt,
+ * and teaches them to distrust the next one. Checked with a recovery link,
+ * which the admin API answers from the user record without sending anything.
+ *
+ * BEST EFFORT, ALWAYS. An invite that fails must never fail the settlement —
+ * the money is in and the receipt has gone. Same rule as the receipt itself.
+ */
+/**
+ * Invite somebody to the customer portal, once.
+ *
+ * TWO CALLERS, ONE RULE SET — the settlement does it automatically, and the
+ * office does it by hand for the cases the settlement cannot reach: a cash
+ * deposit with no Stripe event, an invite the email provider swallowed, and
+ * the customers already sitting unclaimed.
+ *
+ * `force` is what the office has and the settlement does not. It is the whole
+ * reason this is one function with a flag rather than two functions: the
+ * automatic path must never re-send, and the manual path must be able to, or a
+ * bounced invite is unrecoverable. With `force` the account check and the
+ * once-only stamp are both bypassed — `deliverPortalInvite`'s link chain falls
+ * through to a magic link for an account that already exists, which is exactly
+ * what "send them a fresh link" means.
+ */
+async function inviteToCustomerPortal(opts: {
+  email: string;
+  name?: string;
+  phone?: string;
+  force?: boolean;
+  requestedBy?: string;
+  context?: { paymentId?: string | null; quoteId?: string | null };
+}): Promise<{ invited: boolean; reason?: string; inviteLink?: string; email?: string }> {
+  const email = String(opts.email || '').trim().toLowerCase();
+  if (!email.includes('@')) {
+    /* Nothing to invite. The record carried no address, which is its own
+       finding — see the no-contact flag in the plan. */
+    return { invited: false, reason: 'no email on the record' };
+  }
+
+  const stampKey = `portal_invited:${email}`;
+  const already = await kv.get(stampKey).catch(() => null) as any;
+  if (already?.invitedAt && !opts.force) {
+    return { invited: false, reason: 'already invited', email };
+  }
+
+  /*
+   * Does a login already exist? `generateLink` with a recovery type answers
+   * from the user record and sends nothing, which is how `ensureAuthUser`
+   * recovers an id further up this file.
+   *
+   * Skipped under `force`: the office asking again usually MEANS the account
+   * exists and the customer cannot get in.
+   */
+  if (!opts.force) {
+    try {
+      const { data } = await supabase.auth.admin.generateLink({ type: 'recovery', email });
+      if (data?.user?.id) return { invited: false, reason: 'already has an account', email };
+    } catch (_) {
+      /* No user, or the lookup refused. Falling through to the invite is the
+         safe direction: `deliverPortalInvite` is idempotent about the account. */
+    }
+  }
+
+  const name = String(opts.name || '').trim();
+  const result = await deliverPortalInvite({
+    name: name || email,
+    email,
+    phone: String(opts.phone || '').trim(),
+    portalType: 'customer',
+    /*
+     * No tier, no trial. This is the customer's own window on their job, not a
+     * subscription — `grantFullAccess` is what the vendor ladder uses and it
+     * would hand a paying homeowner an entitlement nobody sold them.
+     */
+    grantFullAccess: false,
+    trialMonths: 0,
+    sendEmail: true,
+    /* SMS is supported here and stays off until carrier approval lands. */
+    sendSms: false,
+    wantQr: false,
+  });
+
+  const now = new Date().toISOString();
+  await kv.set(stampKey, {
+    email,
+    invitedAt: already?.invitedAt || now,
+    lastInvitedAt: now,
+    invitedBy: opts.requestedBy || 'settlement',
+    resends: Number(already?.resends || 0) + (already?.invitedAt ? 1 : 0),
+    paymentId: opts.context?.paymentId ?? null,
+    quoteId: opts.context?.quoteId ?? null,
+    emailSent: Boolean(result?.invitationSent),
+    notice: result?.inviteNotice || null,
+  });
+
+  /*
+   * THE OFFICE GETS THE LINK, because the email is the half that fails.
+   *
+   * Every send here shares one from-address and an unverified domain has taken
+   * out sends before, silently. So the link goes on the alert board as well:
+   * when the customer says they never got it, it can be texted or read down
+   * the phone instead of re-sent into the same hole.
+   *
+   * IT IS A CREDENTIAL, and that is a deliberate trade rather than an
+   * oversight. The link signs that customer in, so a staff member holding it
+   * can see what the customer sees — which is already what the office reads
+   * on these records anyway. Supabase action links are single-use and expire,
+   * and the alternative is an invite nobody can rescue.
+   */
+  try {
+    const alerts = (await kv.get('admin_alerts') as any[]) || [];
+    alerts.unshift({
+      id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      type: 'signup',
+      title: result?.invitationSent
+        ? '👤 Portal invite sent to a customer'
+        : '⚠️ Portal invite could NOT be emailed — send this link',
+      message: [
+        `${name || email} can now track their job.`,
+        opts.requestedBy ? `Sent by ${opts.requestedBy}.` : '',
+        result?.inviteNotice ? `Email notice: ${result.inviteNotice}` : '',
+        result?.inviteLink ? `Link: ${result.inviteLink}` : '',
+      ].filter(Boolean).join(' '),
+      timestamp: now,
+      status: 'unread',
+    });
+    await kv.set('admin_alerts', alerts.slice(0, 200));
+  } catch (err) {
+    console.log(`[PortalInvite] invited ${email} but could not raise the alert: ${err}`);
+  }
+
+  console.log(
+    `[PortalInvite] customer portal invited for ${email}`
+    + ` by ${opts.requestedBy || 'settlement'}`
+    + ` (email ${result?.invitationSent ? 'sent' : 'NOT sent'}${result?.inviteNotice ? ': ' + result.inviteNotice : ''})`,
+  );
+
+  return { invited: true, inviteLink: result?.inviteLink, email };
+}
+
+/**
+ * A PORTAL FOR SOMEBODY WHO HAS JUST PAID US.
+ *
+ * Eric, 2026-12-01: *"so when we send a request for a new customer they will
+ * need to create a portal then pay or when they are filling out the payment
+ * details it creating an account at the same time?"* — and, on the
+ * recommendation, *"go"*. The plan is tasks/customer-portal-on-payment-plan.md.
+ *
+ * NEITHER OF THOSE TWO, AND THE SECOND IS NOT POSSIBLE. The card form is Stripe
+ * Checkout, hosted on Stripe's own domain, so there is no field of ours on that
+ * page to collect a password into — which is the same reason PCI scope stays
+ * off this codebase. And a password invented before anybody has paid is a step
+ * in front of the money: the quote link exists precisely because, as the
+ * token-pay route says, "the whole premise of a quote link is a customer who
+ * has never signed in". A $17,000 deposit came through it on a phone.
+ *
+ * So the portal is built AFTER the money, out of details we already hold —
+ * because to send a payment request at all we needed their email.
+ *
+ * WHY IT HANGS OFF THE SETTLEMENT and nothing else: this is already the one
+ * place a payment becomes real, raises the office alert and sends the receipt.
+ * A second trigger elsewhere would be a second definition of "they have paid".
+ *
+ * NEVER FORCED from here. An existing account is left alone and a second draw
+ * re-sends nothing — a "welcome, here is your new portal" to somebody who has
+ * had a login for a fortnight reads as a phishing attempt, and teaches them to
+ * distrust the next one.
+ */
+/**
+ * Already active, or further along than active.
+ *
+ * Two things advance a job now — a settled deposit and the office saying so
+ * by hand — and both must be forward-only for the same reason: a second
+ * deposit, or a mis-click on a job already underway, must never drag it back
+ * to `approved`. One list, so the two triggers cannot drift apart on what
+ * "already active" means.
+ */
+const ACTIVE_OR_LATER = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
+
+/**
+ * A deposit is an approval, and the quote has to say so.
+ *
+ * Eric, 2026-12-01: *"why is micheals job still in quote editor why isnt in as
+ * an approved qoute and active job? as soon as i get a deposit this should be
+ * triggered"*.
+ *
+ * MEASURED ON MICHAEL'S OWN RECORD. `wr:wr_1795195448482_1wag8` was
+ * `approved`, activated from his deposit, and the quote beside it —
+ * `quote:qt-wr_1795195448482_1wag8` — carried `status: 'approved'` with
+ * `approvalStatus: null`. The quote editor reads `approvalStatus` in eleven
+ * places and `status` in none of them, so the job was active everywhere except
+ * the screen Eric works on, which still showed it waiting to be approved.
+ *
+ * Two fields answering one question is the bug; this closes it from the side
+ * that can be closed without a migration. A deposit is a stronger approval
+ * signal than the button, so it stamps the same field the button does.
+ *
+ * NEVER OVER A REJECTION. `rejected` is somebody's decision about the work. A
+ * payment arriving afterwards is a conversation to have, not a reason for the
+ * record to change its mind — and `pipelineHandoff.quoteIsSomebodysWork`
+ * already treats any non-pending approval as real work.
+ */
+async function approveQuoteOnActivation(
+  quoteId: string,
+  quote: any,
+  now: string,
+  by: string,
+): Promise<boolean> {
+  if (!quoteId || !quote?.id) return false;
+  const approval = String(quote.approvalStatus || '').trim().toLowerCase();
+  if (approval === 'approved' || approval === 'rejected') return false;
+  await kv.set(`quote:${quoteId}`, {
+    ...quote,
+    approvalStatus: 'approved',
+    approvedAt: quote.approvedAt || now,
+    approvedBy: quote.approvedBy || by,
+    updatedAt: now,
+  });
+  return true;
+}
+
+/**
+ * A PAID DEPOSIT MAKES THE JOB ACTIVE.
+ *
+ * Eric, 2026-12-01: *"micheals needs to got active si when we get a
+ * deposite..."*
+ *
+ * WHAT WAS WRONG, MEASURED
+ *
+ * "Active jobs" on the dashboard counts WORK REQUESTS whose status is
+ * assigned, in-progress or approved. Nothing in the payment path touched that
+ * status, so a $17,000 deposit left Michael's job at `pending` and the figure
+ * read 1 when it should have read 2. The deposit was recorded perfectly
+ * everywhere else — the receipt, the schedule, the portal — and the one number
+ * Eric looks at did not move.
+ *
+ * APPROVED, NOT IN-PROGRESS. Money is in and the work is real, but nobody is
+ * going anywhere yet; `in-progress` is what the crew booking sets, because
+ * that is when somebody is actually due on site. Both count as active, so the
+ * dashboard moves on the deposit and the distinction still means something.
+ *
+ * ONLY FORWARD. A job already assigned or in progress is left alone: a second
+ * draw must never drag a job that is underway back to approved.
+ *
+ * The work request is the job, deliberately. There are `job:` records too —
+ * stubs opened when a request arrives, all of them carrying no status at all,
+ * read by nothing. Advancing those as well would be keeping two answers to
+ * "is this job active", so the stub is stamped for provenance only and the
+ * work request stays the truth. See tasks/found-not-fixed.md.
+ */
+async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean; to?: string; workRequestId?: string }> {
+  const quoteId = String(payment?.quoteId || '').trim();
+  if (!quoteId) return { moved: false };
+
+  const quote = await kv.get(`quote:${quoteId}`).catch(() => null) as any;
+  const workRequestId = String(quote?.workRequestId || '').trim();
+  if (!workRequestId) return { moved: false };
+
+  const wr = await kv.get(`wr:${workRequestId}`).catch(() => null) as any;
+  if (!wr?.id) return { moved: false };
+
+  const status = String(wr.status || '').trim().toLowerCase();
+  /* Already active, or further along. Forward only. */
+  if (ACTIVE_OR_LATER.includes(status)) {
+    return { moved: false, to: status, workRequestId };
+  }
+
+  const now = new Date().toISOString();
+  await persistWorkRequest({
+    ...wr,
+    status: 'approved',
+    depositPaidAt: wr.depositPaidAt || now,
+    activatedBy: 'deposit',
+    activatedFromPaymentId: payment?.id || null,
+    updated_at: now,
+  });
+
+  /* Provenance on the stub, so the two records at least agree about when. */
+  const jobId = String(quote?.jobId || wr.jobId || '').trim();
+  if (jobId) {
+    try {
+      const job = await kv.get(`job:${jobId}`).catch(() => null) as any;
+      if (job?.id) {
+        await kv.set(`job:${jobId}`, {
+          ...job,
+          quoteId,
+          depositPaidAt: job.depositPaidAt || now,
+          updatedAt: now,
+        });
+      }
+    } catch (err) {
+      console.log(`[jobs] could not stamp job ${jobId}: ${err}`);
+    }
+  }
+
+  /**
+   * AND THE BOARD ERIC ACTUALLY WORKS FROM.
+   *
+   * Eric, 2026-12-01: *"why in micheals job not active jobs i need to add
+   * employees"*. The deposit moved `wr:` to `approved`, which is what the
+   * dashboard's Active jobs counts — but the pipeline keeps its own stage on
+   * `pipeline_<id>`, and that was still `quote-sent`. So the job was active on
+   * the dashboard and sitting in the Quotes Sent column on the pipeline, which
+   * is the screen somebody opens to put a crew on it.
+   *
+   * Two records, two opinions, the same shape as D2 of the subscriptions audit
+   * and the reason this codebase already warns that "the quote editor reads the
+   * pipeline record".
+   *
+   * FORWARD ONLY, and never past where it already is. A deposit means the
+   * customer said yes, which is `quote-approved`; a job already at contract,
+   * invoice or payment is further along and must not be dragged back by a
+   * later draw. An unreadable or absent pipeline record is skipped rather than
+   * created — the pipeline builds its own rows, and inventing one here would
+   * put a card on the board with nothing behind it.
+   */
+  try {
+    const stageOrder = ['quote-draft', 'quote-sent', 'quote-approved', 'contract', 'invoice', 'payment'];
+    const pipelineKey = `pipeline_${workRequestId}`;
+    const item = await kv.get(pipelineKey).catch(() => null) as any;
+    if (item?.id) {
+      const at = stageOrder.indexOf(String(item.stage || ''));
+      const target = stageOrder.indexOf('quote-approved');
+      if (at < target) {
+        await kv.set(pipelineKey, {
+          ...item,
+          stage: 'quote-approved',
+          depositPaidAt: item.depositPaidAt || now,
+          stageMovedBy: 'deposit',
+          updatedAt: now,
+          lastModified: now,
+        });
+        console.log(`[jobs] pipeline ${workRequestId}: ${item.stage || 'no stage'} —> quote-approved (deposit)`);
+      }
+    }
+  } catch (err) {
+    /* The work request is the job, and it is already saved. A pipeline card
+       that did not move is a display problem, not a reason to fail a
+       settled payment. */
+    console.log(`[jobs] could not advance the pipeline card for ${workRequestId}: ${err}`);
+  }
+
+  console.log(`[jobs] ${workRequestId} is active: deposit paid on quote ${quoteId}`);
+  return { moved: true, to: 'approved', workRequestId };
+}
+
+async function invitePayerToPortal(payment: any): Promise<{
+  invited: boolean;
+  reason?: string;
+  inviteLink?: string;
+  email?: string;
+}> {
+  const quote = payment?.quoteId
+    ? await kv.get(`quote:${payment.quoteId}`).catch(() => null) as any
+    : null;
+
+  return await inviteToCustomerPortal({
+    email: String(payment?.customerEmail || ''),
+    name: String(quote?.clientName || quote?.customerName || payment?.customerName || ''),
+    phone: String(quote?.clientPhone || payment?.customerPhone || ''),
+    force: false,
+    requestedBy: 'settlement',
+    context: { paymentId: payment?.id || null, quoteId: payment?.quoteId || null },
+  });
+}
+
+/**
+ * POST /customers/invite-portal — the office doing it by hand.
+ *
+ * Eric, 2026-12-01: *"next"*, on the staff invite button.
+ *
+ * THE CASES THE SETTLEMENT CANNOT REACH, which is the whole reason this exists:
+ *
+ *   a cash or cheque deposit   no Stripe event, so nothing settles and nothing
+ *                              fires
+ *   a swallowed invite         one from-address for every send in this system,
+ *                              and an unverified domain has killed sends before
+ *   the already-unclaimed      a work request sitting against an address with
+ *                              no login, and junk estimates whose customer left
+ *                              a phone and no email at all
+ *
+ * Administrators only. An invite is a credential sent to somebody else's
+ * address, and `isAdminRequest` reads the role from `app_metadata`, which a
+ * browser cannot write. `requireStaff` would not be enough: working for the
+ * company is not the same permission as issuing a login.
+ */
+app.post('/make-server-3eae23a6/customers/invite-portal', async (c) => {
+  try {
+    const token = String(c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '');
+    if (!token) return c.json({ success: false, error: 'Sign in first.' }, 401);
+    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !user?.email) return c.json({ success: false, error: 'Sign in first.' }, 401);
+    if (!(await isAdminRequest(c))) {
+      return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+    }
+
+    const body = await c.req.json().catch(() => ({}));
+    const email = String((body as any)?.email || '').trim().toLowerCase();
+    if (!email.includes('@')) {
+      /*
+       * Said plainly rather than refused quietly: the customers this button
+       * exists for include two whose junk estimate carries a phone and no
+       * email, and "nothing happened" would send the office looking for a bug.
+       */
+      return c.json({
+        success: false,
+        error: 'That customer has no email address on file. Add one first — a portal is reached by email.',
+      }, 400);
+    }
+
+    const outcome = await inviteToCustomerPortal({
+      email,
+      name: String((body as any)?.name || ''),
+      phone: String((body as any)?.phone || ''),
+      /* The office asking is the point. A bounced invite has to be re-sendable. */
+      force: true,
+      requestedBy: String(user.email).toLowerCase(),
+      context: {
+        paymentId: (body as any)?.paymentId || null,
+        quoteId: (body as any)?.quoteId || null,
+      },
+    });
+
+    if (!outcome.invited) {
+      return c.json({ success: false, error: outcome.reason || 'Could not invite that customer.' }, 409);
+    }
+    return c.json({ success: true, email: outcome.email, inviteLink: outcome.inviteLink || null });
+  } catch (error: any) {
+    console.log('[PortalInvite] manual invite failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not invite that customer.' }, 500);
+  }
+});
+
+
+/**
+ * POST /work-requests/:id/activate — the office accepting the job by hand.
+ *
+ * Eric, 2026-12-01: *"i want to add a button in the quote editor to accept as
+ * an active job so i can push something into the system and schedule it out"*.
+ *
+ * WHY A SECOND DOOR TO THE SAME TRANSITION
+ *
+ * `markJobActiveFromDeposit` moves a job the moment Stripe settles a deposit,
+ * and that covers the case where the customer pays online. It covers nothing
+ * else. A cheque, a bank transfer, cash, or a customer who simply says yes on
+ * the phone produces no Stripe event, so the job sat at `pending` — off the
+ * active count, and with no crew bookable against it — until somebody invented
+ * a payment that had not happened.
+ *
+ * This is the same transition with a different trigger, deliberately NOT a
+ * second definition of it: both read `ACTIVE_OR_LATER`, so neither can drift
+ * on what "already active" means.
+ *
+ * ADMINISTRATORS ONLY. Making a job active commits crew time and puts it in
+ * front of the scheduler; it is the office's decision, not an employee's.
+ *
+ * IDEMPOTENT, AND SAYS SO. Pressing it twice is not an error — the second
+ * press answers `moved: false` with the status it is already at. A button
+ * that reports failure for a job that is already active teaches the office to
+ * press it again harder.
+ *
+ * APPROVED, NOT IN-PROGRESS, for the reason the deposit path gives: the work
+ * is real but nobody is due on site yet. `in-progress` is what booking a crew
+ * sets, and that distinction is what the diary screens read.
+ *
+ * IT RECORDS WHY. `activationReason` is free text from whoever pressed it —
+ * "cheque deposit", "verbal go-ahead" — because the one question asked later
+ * about a job that is active with no money against it is why it is active.
+ */
+app.post('/make-server-3eae23a6/work-requests/:id/activate', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const id = String(c.req.param('id') || '').trim();
+    const wr = await kv.get(`wr:${id}`).catch(() => null) as any;
+    if (!wr?.id) return c.json({ success: false, error: 'No such work request.' }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    const reason = String((body as any)?.reason || '').slice(0, 500);
+
+    const status = String(wr.status || '').trim().toLowerCase();
+    if (ACTIVE_OR_LATER.includes(status)) {
+      return c.json({ success: true, moved: false, status, workRequestId: wr.id });
+    }
+
+    const now = new Date().toISOString();
+    await persistWorkRequest({
+      ...wr,
+      status: 'approved',
+      activatedBy: 'office',
+      activatedByEmail: user.email,
+      activatedAt: now,
+      activationReason: reason || null,
+      updated_at: now,
+    });
+
+    /*
+     * And the quote beside it, so the editor agrees with the dashboard.
+     *
+     * A work request carries no quote id — the link runs the other way — so
+     * this uses the id `pipelineHandoff` mints (`qt-<work request id>`) and
+     * CHECKS IT POINTS BACK before writing. A quote created by some other
+     * path has a different id, and the activation is not failed over it: the
+     * job is active either way, and a wrong quote stamped approved would be
+     * worse than one left alone.
+     */
+    try {
+      const quoteId = `qt-${wr.id}`;
+      const quote = await kv.get(`quote:${quoteId}`).catch(() => null) as any;
+      if (quote?.id && String(quote.workRequestId || '') === String(wr.id)) {
+        await approveQuoteOnActivation(quoteId, quote, now, user.email);
+      }
+    } catch (err) {
+      console.log(`[jobs] could not stamp quote for ${wr.id}: ${err}`);
+    }
+
+    /* Provenance on the stub, the same stamp the deposit path leaves. */
+    const jobId = String(wr.jobId || '').trim();
+    if (jobId) {
+      try {
+        const job = await kv.get(`job:${jobId}`).catch(() => null) as any;
+        if (job?.id) {
+          await kv.set(`job:${jobId}`, { ...job, activatedAt: job.activatedAt || now, updatedAt: now });
+        }
+      } catch (err) {
+        console.log(`[jobs] could not stamp job ${jobId}: ${err}`);
+      }
+    }
+
+    console.log(`[jobs] ${wr.id} is active: accepted by ${user.email}`);
+    return c.json({ success: true, moved: true, status: 'approved', workRequestId: wr.id });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Could not activate that job.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
   try {
     const secret = Deno.env.get('PAYMENT_CONFIRMATION_SECRET') || '';
@@ -15065,6 +18180,13 @@ app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
     const verified = await retrieveStripeCheckoutSession(String(body.sessionId || payment.stripeCheckoutSessionId || ''), payment.paymentRail === 'tbpco_ecommerce' ? 'tbpco_ecommerce' : 'services');
     if (verified.id !== payment.stripeCheckoutSessionId || verified.payment_status !== 'paid') return c.json({ success: false, error: 'Stripe has not confirmed this payment.' }, 409);
     payment.status = 'paid'; payment.paidAt = new Date().toISOString(); payment.stripePaymentIntentId = verified.payment_intent || null; payment.updatedAt = payment.paidAt;
+    /* The number Stripe collected at checkout, kept so the receipt can be
+       texted. Only written when Stripe actually has one — an absent phone
+       must not overwrite a number already on the record. */
+    {
+      const collected = String((verified as any)?.customer_details?.phone || "").trim();
+      if (collected) payment.customerPhone = collected;
+    }
     await kv.set(`payment:${payment.id}`, payment);
     if (payment.subscriptionId) {
       const subscription = await kv.get(subscriptionKey(payment.subscriptionId)) as any;
@@ -15079,8 +18201,178 @@ app.post('/make-server-3eae23a6/payments/confirm', async (c) => {
         if (planId) await recordEntitlementEvent({ planId, sourceType: 'payment', sourceId: payment.id, amountDelta: Number(payment.amount || 0), invoiceId: paidInvoice.id, note: `Invoice ${paidInvoice.number || paidInvoice.id} paid` });
       }
     }
-    return c.json({ success: true, payment });
+    /* The quote itself is settled by settleQuotePayment above — acceptance
+       stamp and schedule mark together, so this route and the two customer
+       routes cannot drift apart. */
+    if (payment.quoteId) await settleQuotePayment(payment);
+    /* The receipt goes after everything is recorded, so the balance it
+       quotes is the one the customer will see on their own link. */
+    await sendPaymentReceipt(payment);
+
+    /*
+     * AND THE JOB IS ACTIVE NOW.
+     *
+     * Before the invite because this is about the work rather than the
+     * customer's login, and wrapped for the same reason: the money is in, and
+     * a status that will not write must not turn a settled payment into a 500.
+     */
+    let jobActivated: any = null;
+    try {
+      jobActivated = await markJobActiveFromDeposit(payment);
+    } catch (err: any) {
+      console.log('[jobs] could not activate the job after a settled payment:', err?.message || err);
+      jobActivated = { moved: false, error: String(err?.message || err).slice(0, 200) };
+    }
+
+    /*
+     * AND A PORTAL, IF THEY HAVE NOT GOT ONE.
+     *
+     * After the receipt deliberately: the receipt is what they are waiting
+     * for, and an invite that throws must not take it down with it. Wrapped
+     * for the same reason — the money is in by this point, and nothing here
+     * is allowed to turn a settled payment into a 500.
+     *
+     * The link comes back so the office can hand it over by text or read it
+     * down the phone. Every send in this system shares one from-address, and a
+     * link that exists only inside an email nobody received is the failure
+     * recorded in "A failed send left the deposit link on the clipboard and
+     * nowhere else".
+     */
+    let portalInvite: any = null;
+    try {
+      portalInvite = await invitePayerToPortal(payment);
+    } catch (err: any) {
+      console.log('[PortalInvite] invite failed after a settled payment:', err?.message || err);
+      portalInvite = { invited: false, reason: 'invite threw', error: String(err?.message || err).slice(0, 200) };
+    }
+
+    return c.json({ success: true, payment, portalInvite, jobActivated });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to confirm payment.' }, 500); }
+});
+
+/**
+ * POST /payments/complete-quote — the return leg for a customer with no account.
+ *
+ * Eric, 2026-11-29: "yes do the link for the final payment too then i can
+ * test it".
+ *
+ * THE HOLE THIS FILLS. A quote link is held by someone who has never signed
+ * in — that is the entire point of it. They pay, Stripe sends them back, and
+ * the only two routes that record a payment were `confirm` (needs
+ * `PAYMENT_CONFIRMATION_SECRET`, which no browser has) and `complete` (needs
+ * a Supabase session, which they do not have). So the money moved and
+ * nothing was written: no payment marked paid, no quote accepted, no draw
+ * marked on the schedule. The page told them to sign in and go find an
+ * invoice that does not exist.
+ *
+ * WHAT STANDS IN FOR A LOGIN. Two things the caller can only hold by having
+ * completed this checkout:
+ *   • `paymentId` — a v4 UUID we minted and never published, and
+ *   • `sessionId` — Stripe's own id, which must EQUAL the session we opened
+ *     for that payment. A session id from any other checkout is refused.
+ * Then Stripe itself is asked whether it was paid. Nothing the browser says
+ * about the amount, the status or the quote is believed; every figure comes
+ * from the stored payment, which `create-checkout` priced from the stored
+ * quote.
+ *
+ * WHAT IT WILL NOT TOUCH. Only a quote payment: `quoteId` and `depositBasis`
+ * must both be set. An invoice, a subscription, a store order or a gift card
+ * is refused outright and left to the authenticated route — this must never
+ * become a way to settle a record whose owner has to be checked.
+ *
+ * WHAT IT GIVES BACK. Whether it is paid, the amount, and whether the quote
+ * is now accepted. No customer name, no email, no quote contents: a caller
+ * holding only these two ids is not a caller we have identified, so they get
+ * confirmation of their own payment and nothing else to read.
+ */
+app.post('/make-server-3eae23a6/payments/complete-quote', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({} as any));
+    const paymentId = String(body.paymentId || '').trim();
+    const sessionId = String(body.sessionId || '').trim();
+    if (!paymentId || !sessionId) {
+      return c.json({ success: false, error: 'We could not find a payment confirmation in this link.' }, 400);
+    }
+
+    const payment = await kv.get(`payment:${paymentId}`) as any;
+    /* The same answer for "no such payment" and "not a quote payment", so
+       this cannot be used to discover which ids exist. */
+    if (!payment || !payment.quoteId || !payment.depositBasis) {
+      return c.json({ success: false, error: 'That payment could not be confirmed from this link.' }, 404);
+    }
+    if (String(payment.stripeCheckoutSessionId || '') !== sessionId) {
+      return c.json({ success: false, error: 'Payment session does not match this checkout.' }, 400);
+    }
+
+    const reply = (p: any, settled: { accepted: boolean; drawPaid: string | null }, duplicate = false) => c.json({
+      success: true,
+      duplicate,
+      status: p.status,
+      amount: Number(p.amount || 0),
+      cardFee: Number(p.cardFee || 0),
+      chargedTotal: Number(p.chargedTotal || p.amount || 0),
+      drawLabel: p.drawLabel || null,
+      quoteAccepted: settled.accepted,
+      drawPaid: settled.drawPaid,
+    });
+
+    if (payment.status === 'paid') {
+      /* Settle again rather than returning early: a first attempt that took
+         the money and then failed to write the quote is exactly the case this
+         route exists for, and `settleQuotePayment` is a no-op when there is
+         nothing left to do. */
+      const again = await settleQuotePayment(payment);
+      /* A refresh is the commonest way back here. `receiptSentAt` makes
+         this a no-op when a receipt already went; when the FIRST attempt
+         failed — the mail provider being down, say — this is the retry,
+         and it is the only one a customer can trigger themselves. */
+      await sendPaymentReceipt(payment);
+      return reply(payment, again, true);
+    }
+
+    const rail: StripeAccount = payment.paymentRail === 'tbpco_ecommerce' ? 'tbpco_ecommerce' : 'services';
+    const verified = await retrieveStripeCheckoutSession(sessionId, rail);
+    if (verified.id !== payment.stripeCheckoutSessionId) {
+      return c.json({ success: false, error: 'Payment session does not match this checkout.' }, 400);
+    }
+
+    const now = new Date().toISOString();
+    if (verified.payment_status !== 'paid') {
+      /* A bank debit can take days. Recorded as processing and NOT settled —
+         a quote accepted on an unsettled payment is a contract against money
+         that may never arrive. */
+      payment.status = 'processing';
+      payment.stripePaymentStatus = verified.payment_status || 'processing';
+      payment.updatedAt = now;
+      await kv.set(`payment:${payment.id}`, payment);
+      return c.json({
+        success: true, processing: true, status: 'processing',
+        amount: Number(payment.amount || 0),
+        drawLabel: payment.drawLabel || null,
+        message: 'Your bank payment is processing. We will confirm as soon as it settles.',
+      });
+    }
+
+    payment.status = 'paid';
+    payment.paidAt = now;
+    payment.stripePaymentIntentId = verified.payment_intent || null;
+    /* The number Stripe collected at checkout, kept so the receipt can be
+       texted. Only written when Stripe actually has one — an absent phone
+       must not overwrite a number already on the record. */
+    {
+      const collected = String((verified as any)?.customer_details?.phone || "").trim();
+      if (collected) payment.customerPhone = collected;
+    }
+    payment.updatedAt = now;
+    await kv.set(`payment:${payment.id}`, payment);
+    console.log(`[payments] quote payment ${payment.id} confirmed from a link (${payment.drawLabel || payment.depositBasis})`);
+
+    const settled = await settleQuotePayment(payment);
+    await sendPaymentReceipt(payment);
+    return reply(payment, settled);
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to confirm that payment.' }, 500);
+  }
 });
 
 // A signed-in customer may complete their own checkout return. The server verifies
@@ -15098,7 +18390,14 @@ app.post('/make-server-3eae23a6/payments/complete', async (c) => {
       const now = new Date().toISOString(); payment.status = 'processing'; payment.updatedAt = now; payment.stripePaymentStatus = verified.payment_status || 'processing'; await kv.set(`payment:${payment.id}`, payment);
       return c.json({ success: true, processing: true, payment, message: 'Your bank payment is processing. The invoice will update automatically after Stripe confirms settlement.' });
     }
-    const now = new Date().toISOString(); payment.status = 'paid'; payment.paidAt = now; payment.stripePaymentIntentId = verified.payment_intent || null; payment.updatedAt = now; await kv.set(`payment:${payment.id}`, payment);
+    const now = new Date().toISOString(); payment.status = 'paid'; payment.paidAt = now; payment.stripePaymentIntentId = verified.payment_intent || null; payment.updatedAt = now;
+    /* Before the write, not after it — see the note at the other two confirm
+       sites. The phone is what lets the receipt be texted. */
+    {
+      const collected = String((verified as any)?.customer_details?.phone || "").trim();
+      if (collected) payment.customerPhone = collected;
+    }
+    await kv.set(`payment:${payment.id}`, payment);
 
     /**
      * The tip becomes somebody's money here, and nowhere earlier.
@@ -15164,6 +18463,12 @@ app.post('/make-server-3eae23a6/payments/complete', async (c) => {
         if (planId) await recordEntitlementEvent({ planId, sourceType: 'payment', sourceId: payment.id, amountDelta: Number(payment.amount || 0), invoiceId: invoice.id, note: `Invoice ${invoice.invoice_number || invoice.number || invoice.id} paid` });
       }
     }
+    /* A signed-in customer can pay a quote deposit too, and this route never
+       recorded it on the quote — only the secret-protected `confirm` route
+       did. Same helper, so all three paths agree. */
+    const quoteSettled = await settleQuotePayment(payment);
+    const receipt = await sendPaymentReceipt(payment);
+
     /**
      * Tell the office an invoice was actually paid.
      *
@@ -15211,7 +18516,7 @@ app.post('/make-server-3eae23a6/payments/complete', async (c) => {
         subscription = planActivation.subscription;
       }
     }
-    return c.json({ success: true, payment, subscription, invoice, planActivation });
+    return c.json({ success: true, payment, subscription, invoice, planActivation, quote: quoteSettled, receipt });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to complete payment.' }, 500); }
 });
 
@@ -15399,6 +18704,73 @@ async function finalizeStoreOrder(checkout: any, verified: any) {
  * `paid`. So a forged body cannot manufacture a payment even if it reached
  * here unsigned, and `checkout.orderId` makes a replay idempotent.
  */
+/**
+ * Resend delivery events — what happened to an email after we handed it over.
+ *
+ * Eric, 2026-11-20: "I GOT THE EMAIL OF ACCOUNT CREATION BUT NOT THE PRICING
+ * APPROVAL" — and the log could not tell him which was true. It records one
+ * row per send, ending at `status: 'sent'`, which is the moment Resend
+ * accepts the message and nothing after it. The alert he was chasing is in
+ * there, accepted, with a message id, and looks identical to one that
+ * bounced. All 61 logged sends did.
+ *
+ * This closes the loop: Resend posts `email.delivered`, `email.bounced` and
+ * the rest, and the matching log row gains a `delivery` block and a truthful
+ * `status`. The deciding is in `resendDelivery.ts` and tested; this does the
+ * IO.
+ *
+ * REFUSES EVERYTHING WITHOUT A SECRET, ON PURPOSE. The endpoint mutates a
+ * delivery record chosen by message id, and those ids are not secret — they
+ * sit in provider dashboards and in any forwarded alert. Unsigned, anybody
+ * could mark a bounce delivered and the one question this exists to answer
+ * would answer wrongly. A webhook nobody has finished wiring should be
+ * visibly dead rather than quietly trusting.
+ */
+app.post('/make-server-3eae23a6/resend/webhook', async (c) => {
+  const raw = await c.req.text();
+  const verdict = await verifyResendSignature({
+    secret: Deno.env.get('RESEND_WEBHOOK_SECRET') || '',
+    id: c.req.header('svix-id') || '',
+    timestamp: c.req.header('svix-timestamp') || '',
+    signatureHeader: c.req.header('svix-signature') || '',
+    body: raw,
+  });
+  if (!verdict.ok) {
+    console.log(`[resend-webhook] refused: ${verdict.reason}`);
+    /* 401 and nothing else: a refusal must not say which part was wrong. */
+    return c.json({ received: false }, 401);
+  }
+
+  let event: any;
+  try { event = JSON.parse(raw); } catch { return c.json({ received: false }, 400); }
+
+  const emailId = emailIdOf(event);
+  if (!emailId) return c.json({ received: true, ignored: 'no email id' });
+
+  try {
+    /*
+     * Scanned rather than indexed. The log holds tens of rows, this fires
+     * a handful of times per send, and a scan also reaches the backlog —
+     * rows written before any of this existed, including the estimate alert
+     * that prompted it. An index would only help rows written from now on.
+     */
+    const rows = (await kv.getByPrefix('staff_notification_log:')) || [];
+    const match = (rows as any[]).find((r) => recordMatches(r, emailId));
+    if (!match) return c.json({ received: true, ignored: 'no matching send' });
+
+    const updated = applyResendEvent(match, event);
+    if (!updated) return c.json({ received: true, ignored: 'nothing to record' });
+
+    await kv.set(`staff_notification_log:${match.id}`, updated);
+    console.log(`[resend-webhook] ${match.id} -> ${updated.status}`);
+    return c.json({ received: true, state: updated.status });
+  } catch (err: any) {
+    console.log(`[resend-webhook] could not record: ${err?.message || err}`);
+    /* 200 so the provider stops retrying something our storage cannot take. */
+    return c.json({ received: true, error: 'not recorded' });
+  }
+});
+
 app.post('/make-server-3eae23a6/store/webhook', async (c) => {
   try {
     const raw = await c.req.text();
@@ -15721,6 +19093,418 @@ app.post('/make-server-3eae23a6/ai/vision', async (c) => {
 
 // ── MASTER SCHEDULE ──────────────────────────────────────────────────────────
 function appointmentKey(id: string) { return `appointment:${id}`; }
+/**
+ * ACTIVE, AND WITH A CREW ON IT.
+ *
+ * Eric, 2026-12-01: *"micheals needs to got active si when we get a deposite
+ * where can i go to assign them to employees?"*
+ *
+ * TWO THINGS WERE MISSING AND THEY LOOK LIKE ONE PROBLEM
+ *
+ * A deposit never moved the job. "Active jobs" on the dashboard counts WORK
+ * REQUESTS whose status is assigned, in-progress or approved — and nothing in
+ * the payment path touched that status, so a $17,000 deposit left the job
+ * sitting at `pending` and the figure read 1 when it should have read 2.
+ *
+ * And there was nowhere to put a crew. `/schedule/appointments` takes a single
+ * `employeeId` and does not check availability at all, so three people on one
+ * morning meant three separate bookings, any of which could double-book
+ * somebody silently.
+ *
+ * ONE APPOINTMENT PER PERSON, BOOKED IN ONE ACTION
+ *
+ * Not one appointment carrying a list of names. `availabilityOn` and every
+ * diary screen read per-person appointments, so a single row with three names
+ * would quietly break "who is working on Thursday" — the exact question the
+ * crew asks. They share a `crewBookingId` instead, so the office can move or
+ * cancel the lot as one thing.
+ *
+ * ALL OR NOTHING. If one of the three cannot work that day the whole booking is
+ * refused, naming who and why. A partial crew booked silently is worse than a
+ * refusal: the office believes three people are coming and two turn up.
+ */
+/**
+ * GET /schedule/board?date=YYYY-MM-DD — every job, every person, one day.
+ *
+ * Eric, 2026-12-01: *"we need to make a scheduling work page where i can see
+ * all the jobs and all the employees"*.
+ *
+ * WHY ONE ENDPOINT RATHER THAN FOUR FETCHES ON THE PAGE
+ *
+ * `MasterScheduling` already loads the roster, the time off and the
+ * appointments — and that is exactly why it could not answer this question. It
+ * shows BOOKINGS. A job with no appointment on it appears nowhere, which is
+ * how Michael's paid job came to be invisible on every scheduling screen while
+ * reading "active" on the dashboard.
+ *
+ * The board's value is the join: a job needs a crew only in relation to the
+ * appointments, and a person is free only in relation to the appointments, the
+ * time off AND their working pattern. That last rule is `availabilityOn`,
+ * deliberately the only copy of itself in this codebase. A browser cannot
+ * import it, so a page working out "free" for itself would be a fourth copy,
+ * drifting quietly. The join therefore happens here, and the page renders what
+ * it is told.
+ *
+ * Staff only. It is every customer, every address and every employee's day in
+ * one answer.
+ */
+app.get('/make-server-3eae23a6/schedule/board', async (c) => {
+  try {
+    if (!(await isAdminRequest(c))) {
+      return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+    }
+
+    /* The day being looked at, defaulting to today in LOCAL time — UTC calls a
+       New Hampshire evening tomorrow, which would open the board on the wrong
+       day for five hours of every day. */
+    const asked = String(c.req.query('date') || '').trim();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : (() => {
+      const n = new Date();
+      return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+    })();
+
+    const [requests, roster, appointments, unavailability] = await Promise.all([
+      readWorkRequests().catch(() => []),
+      kv.getByPrefix('time_employee:').catch(() => []),
+      kv.getByPrefix('appointment:').catch(() => []),
+      kv.getByPrefix('unavailability:').catch(() => []),
+    ]);
+
+    const appts = (appointments as any[]) || [];
+
+    /* Bookings in the shape `availabilityOn` reads, built once rather than per
+       person: it is the same list for everybody. */
+    const bookings = appts
+      .filter((a: any) => a && String(a.status || '').toLowerCase() !== 'cancelled')
+      .map((a: any) => ({
+        employeeId: String(a.employeeId || ''),
+        date: String(a.date || ''),
+        hours: Number(a.estimatedHours) || Number(a.hours) || 0,
+      }));
+
+    const jobs = ((requests as any[]) || [])
+      .map((wr: any) => {
+        const job = boardJobView(wr);
+        const mine = appointmentsForJob(appts, job.id).map((a: any) => ({
+          id: String(a.id || ''),
+          employeeId: String(a.employeeId || ''),
+          date: String(a.date || ''),
+          time: String(a.time || ''),
+          hours: Number(a.estimatedHours) || null,
+          crewSize: Number(a.crewSize) || 1,
+          crewBookingId: String(a.crewBookingId || ''),
+          recordedAfterTheFact: Boolean(a.recordedAfterTheFact),
+          /* A day held against a job nobody has bought yet. */
+          provisional: Boolean(a.provisional),
+        }));
+        return {
+          job,
+          appointments: mine.sort((x, y) => (x.date + x.time).localeCompare(y.date + y.time)),
+          needsCrew: jobNeedsCrew(job, appts, date),
+          onThisDay: mine.some((a) => a.date === date),
+        };
+      })
+      .filter((row) => !row.job.closed)
+      .sort(boardOrder);
+
+    const employees = ((roster as any[]) || [])
+      .filter((e: any) => e?.id)
+      .map((tech: any) => {
+        const verdict = availabilityOn(
+          {
+            id: String(tech.id),
+            name: String(tech.name || tech.email || 'Technician'),
+            trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
+            workingDays: Array.isArray(tech.workingDays) ? tech.workingDays.map(Number) : undefined,
+            workingHours: tech.workingHours,
+            active: tech.active,
+          },
+          date,
+          (unavailability as any[]) || [],
+          bookings,
+        );
+        const booked = dayBookings(appts, String(tech.id), date).map((a: any) => {
+          const jobId = String(a.workRequestId || a.estimateId || '');
+          const match = jobs.find((row) => row.job.id === jobId);
+          return {
+            appointmentId: String(a.id || ''),
+            workRequestId: jobId,
+            title: match?.job.title || jobId || 'A job',
+            customer: match?.job.customer || '',
+            time: String(a.time || ''),
+            hours: Number(a.estimatedHours) || null,
+            address: String(a.address || match?.job.location || ''),
+          };
+        });
+        return {
+          id: String(tech.id),
+          name: String(tech.name || tech.email || 'Technician'),
+          role: String(tech.role || ''),
+          trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
+          status: String(tech.status || ''),
+          available: verdict.available,
+          hoursFree: verdict.hoursFree,
+          /* Said plainly, because "not available" with no reason is the thing
+             that makes somebody ring the office to ask. */
+          reason: verdict.reason,
+          booked,
+          hoursBooked: booked.reduce((sum, b) => sum + (Number(b.hours) || 0), 0),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return c.json({
+      success: true,
+      date,
+      jobs,
+      employees,
+      counts: {
+        jobs: jobs.length,
+        active: jobs.filter((r) => r.job.active).length,
+        needingCrew: jobs.filter((r) => r.needsCrew).length,
+        onThisDay: jobs.filter((r) => r.onThisDay).length,
+        employees: employees.length,
+        freeThisDay: employees.filter((e) => e.available).length,
+      },
+    });
+  } catch (error: any) {
+    console.log('[schedule] board failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not build the board.' }, 500);
+  }
+});
+
+app.post('/make-server-3eae23a6/work-requests/:id/crew', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const id = String(c.req.param('id') || '');
+    const wr = await kv.get(`wr:${id}`).catch(() => null) as any;
+    if (!wr) return c.json({ success: false, error: 'No such work request.' }, 404);
+
+    const body = await c.req.json().catch(() => ({}));
+    const date = String((body as any)?.date || '').trim();
+    const time = String((body as any)?.time || '').trim();
+    const hours = Math.min(12, Math.max(1, Number((body as any)?.hours) || 8));
+    const note = String((body as any)?.note || '').slice(0, 1000);
+    const employeeIds = Array.isArray((body as any)?.employeeIds)
+      ? (body as any).employeeIds.map((v: any) => String(v || '').trim()).filter(Boolean)
+      : [];
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return c.json({ success: false, error: 'A date is required, as YYYY-MM-DD.' }, 400);
+    }
+    if (!time) return c.json({ success: false, error: 'A time is required.' }, 400);
+    if (employeeIds.length === 0) {
+      return c.json({ success: false, error: 'Pick at least one person to send.' }, 400);
+    }
+
+    const [employees, unavailRows, appointments] = await Promise.all([
+      kv.getByPrefix('time_employee:').catch(() => []),
+      kv.getByPrefix('unavailability:').catch(() => []),
+      kv.getByPrefix('appointment:').catch(() => []),
+    ]);
+    const roster = ((employees as any[]) || []).filter(Boolean);
+    const unavailable = ((unavailRows as any[]) || []).filter(Boolean) as any;
+    const bookings = ((appointments as any[]) || []).filter(Boolean).map((a: any) => ({
+      id: String(a.id),
+      employeeId: String(a.employeeId || ''),
+      date: String(a.date || ''),
+      hours: Number(a.estimatedHours) || 1,
+      status: String(a.status || 'scheduled'),
+    }));
+
+    /*
+     * A DAY THAT HAS ALREADY HAPPENED IS RECORDED, NOT SCHEDULED.
+     *
+     * Eric, 2026-12-01: *"can i add day from the past and approve them"*. Yes,
+     * and the availability check has to stand aside for it: it reads TODAY's
+     * roster and time-off records, so judging last Saturday against them can
+     * refuse a booking for a reason that did not exist then — a holiday
+     * entered since, or a later job on the same person. Checking the wrong day
+     * is worse than not checking.
+     *
+     * Local date parts rather than `toISOString().slice(0, 10)`: that is UTC,
+     * and in New Hampshire it calls the evening "tomorrow" for five hours
+     * every day, which would treat this morning as the past.
+     */
+    const todayLocal = (() => {
+      const n = new Date();
+      return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+    })();
+    const recordingThePast = date < todayLocal;
+
+    /*
+     * IS THIS JOB SOLD YET?
+     *
+     * Eric, 2026-12-01: *"can we add the work board link to the quote editor so
+     * we can plan works ahead of time?"*. Yes — and planning a day for a quote
+     * that has not been accepted must not say the work has started.
+     *
+     * Booking a crew used to set `in-progress` unconditionally, which is right
+     * for a job somebody has bought and wrong for one still being quoted: the
+     * dashboard's Active jobs would count it, the pipeline would move it past
+     * the quote it is waiting on, and a customer who said no would leave a job
+     * on the board that was never sold.
+     *
+     * So a booking on an unsold job is PROVISIONAL. The day is held, the
+     * availability rule still applies in full — nobody gets double-booked by a
+     * plan — and the job's status is left exactly where the sale left it.
+     */
+    const soldStatuses = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
+    const sold = soldStatuses.includes(String(wr.status || '').trim().toLowerCase());
+    const provisional = !sold && !recordingThePast;
+
+    /*
+     * Everybody is checked BEFORE anybody is booked, so a refusal leaves no
+     * half-made crew behind. The same rule MasterScheduling displays and
+     * `blocksDay` enforces: a call-out counts immediately, approved time off
+     * counts, a pending request does not.
+     */
+    const going: any[] = [];
+    for (const employeeId of employeeIds) {
+      const tech = roster.find((e: any) => String(e.id) === employeeId);
+      if (!tech) {
+        return c.json({ success: false, error: 'Somebody on that list is not on the roster.' }, 400);
+      }
+      const who = String(tech.name || tech.email || employeeId);
+
+      /* Recording the past: who was there is a fact, not a decision. */
+      if (recordingThePast) {
+        going.push({ employeeId, name: who });
+        continue;
+      }
+
+      const verdict = availabilityOn(
+        {
+          id: String(tech.id),
+          name: String(tech.name || tech.email || 'Technician'),
+          trades: Array.isArray(tech.trades) ? tech.trades.map(String) : [],
+          workingDays: Array.isArray(tech.workingDays) ? tech.workingDays.map(Number) : undefined,
+          workingHours: tech.workingHours,
+          active: tech.active,
+        },
+        date,
+        unavailable,
+        bookings,
+      );
+      if (!verdict.available) {
+        return c.json({ success: false, error: `${who} cannot work that day — ${verdict.reason}.` }, 409);
+      }
+      if (verdict.hoursFree < hours) {
+        return c.json({
+          success: false,
+          error: `${who} has ${verdict.hoursFree}h free on ${date} and this needs ${hours}h.`,
+        }, 409);
+      }
+      going.push({ employeeId, name: who });
+    }
+
+    const now = new Date().toISOString();
+    const crewBookingId = `crew_${crypto.randomUUID()}`;
+    const made: any[] = [];
+
+    for (const person of going) {
+      const appointment = {
+        id: `apt_${crypto.randomUUID()}`,
+        type: 'job_crew',
+        status: 'scheduled',
+        date,
+        time,
+        employeeId: person.employeeId,
+        employeeName: person.name,
+        estimatedHours: hours,
+        /* Both ends of the link, so neither record is an orphan. */
+        workRequestId: id,
+        jobId: wr.jobId || null,
+        /* What makes three rows one booking. */
+        crewBookingId,
+        crewSize: going.length,
+        /* So the diary can tell a plan from a record of what happened. */
+        recordedAfterTheFact: recordingThePast,
+        /*
+         * A day held against a job nobody has bought yet. Real in the diary and
+         * real to the availability rule; not a commitment anybody has made to a
+         * customer.
+         */
+        provisional,
+        customerEmail: String(wr.client_email || wr.customerEmail || '').toLowerCase(),
+        address: wr.site_address || wr.siteAddress || '',
+        notes: note,
+        created_at: now,
+        updated_at: now,
+        requested_by: String(user.email).toLowerCase(),
+      };
+      await kv.set(appointmentKey(appointment.id), appointment);
+      made.push(appointment);
+    }
+
+    /*
+     * AND THE JOB IS NOW UNDER WAY, which is the half Eric asked about first.
+     * `in-progress` rather than `approved`: somebody is going on a named day.
+     * The dashboard's "Active jobs" counts this status, so the figure finally
+     * moves when the work does.
+     */
+    /*
+     * `in-progress` means somebody is due on site. Recording a day that has
+     * gone does not make that true — the work may be finished, and claiming
+     * otherwise would put a job on the board as live when nobody is going back
+     * to it. So the status is left exactly as it was and the crew is simply on
+     * the record.
+     */
+    const updated = recordingThePast
+      ? { ...wr, crewAssignedAt: now, crewBookingId, updated_at: now }
+      : provisional
+        /*
+         * Planned, not started. `crewPlannedAt` rather than `crewAssignedAt`
+         * so the two can never be read as the same thing, and the status is
+         * untouched: this job is still waiting on the customer.
+         */
+        ? { ...wr, crewPlannedAt: now, crewBookingId, updated_at: now }
+        : { ...wr, status: 'in-progress', crewAssignedAt: now, crewBookingId, updated_at: now };
+    await persistWorkRequest(updated);
+
+    try {
+      notifyStaffInBackground('work_request', {
+        subject: recordingThePast
+          ? `Crew recorded — ${going.length} were on site ${date}`
+          : provisional
+            ? `Crew pencilled in — ${going.length} held for ${date}`
+            : `Crew booked — ${going.length} on site ${date}`,
+        heading: recordingThePast
+          ? 'A day that has already happened was written up'
+          : provisional
+            ? 'A day is held for a job that is not sold yet'
+            : 'A job has a crew and a day',
+        rows: [
+          ['Customer', wr.client_name || wr.customerName || updated.customerEmail || '—'],
+          ['When', `${date} at ${time}`],
+          ['Who', going.map((p: any) => p.name).join(', ')],
+          ['Hours each', String(hours)],
+          ['Note', note || '—'],
+        ],
+        smsRows: ['When', 'Who'],
+        ctaLabel: 'Open the schedule',
+        ctaPath: '/master-scheduling',
+      });
+    } catch (err) {
+      console.log(`[crew] booked ${id} but could not notify: ${err}`);
+    }
+
+    console.log(`[crew] ${going.length} booked on ${id} for ${date} ${time} by ${user.email}`);
+    return c.json({
+      success: true,
+      crewBookingId,
+      appointments: made,
+      workRequest: updated,
+    }, 201);
+  } catch (error: any) {
+    console.log('[crew] booking failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Could not book that crew.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/schedule/appointments', async (c) => {
   try {
     const { user, admin } = await financialActor(c);
@@ -15750,20 +19534,60 @@ app.get('/make-server-3eae23a6/schedule/appointments', async (c) => {
     return c.json({ success: true, appointments: records.sort((a: any, b: any) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)) });
   } catch (error: any) { return c.json({ error: error.message || 'Unable to load appointments.' }, 500); }
 });
+/**
+ * The status of an appointment, and WHO IS ON IT.
+ *
+ * `employeeId` is new, 2026-11-21, and it is the reason this route exists in
+ * more than one shape. Master Scheduling's "Assign" button was a toast naming
+ * the employee and returning, and the page's own `handleAssignEmployee` was a
+ * toast sitting above the comment `// Logic to assign employee`. So a
+ * dispatcher could staff a week of appointments, watch every name appear
+ * under "Assigned Employees", and have nothing written down anywhere: the
+ * crew is never told, and the shift board the next morning is empty. Of the
+ * 35 handlers in the audit's C1 bucket that announce a completed action and
+ * do nothing, this is the one that decides whether somebody turns up to a
+ * customer's house.
+ *
+ * The appointment already carried `employeeId` — the diary reads it to build
+ * both the job's crew list and the shift board — so this is the field the
+ * screen was displaying all along. It simply had no way to set it.
+ *
+ * The id is checked against the roster before it is stored. An unknown id
+ * would roster nobody while reading on screen as assigned, which is the exact
+ * failure this change exists to remove. `null` or an empty string unassigns.
+ *
+ * One appointment carries one crew member, which is the shape the record has
+ * always had; the caller is told so rather than being allowed to believe a
+ * second assignment was added alongside the first.
+ */
 app.patch('/make-server-3eae23a6/schedule/appointments/:id', async (c) => {
   try {
     const { user, admin } = await financialActor(c);
     if (!user?.email) return c.json({ error: 'Sign in required.' }, 401);
-    if (!admin) return c.json({ error: 'Administrator access is required to change schedule status.' }, 403);
+    if (!admin) return c.json({ error: 'Administrator access is required to change the schedule.' }, 403);
     const existing = await kv.get(appointmentKey(c.req.param('id'))) as any;
     if (!existing) return c.json({ error: 'Appointment not found.' }, 404);
     const body = await c.req.json();
-    const status = String(body.status || '').trim().toLowerCase();
-    if (!['scheduled', 'confirmed', 'completed', 'cancelled'].includes(status)) return c.json({ error: 'A valid appointment status is required.' }, 400);
-    const record = { ...existing, status, updated_at: new Date().toISOString(), status_updated_by: String(user.email).toLowerCase() };
+
+    /*
+     * The decision — which fields may change, and what refuses — lives in
+     * `appointmentPatch.ts` so that it can be executed by the test suite
+     * rather than only asserted against this file's source text. A guard that
+     * is present and wrong is the failure that matters here: `if
+     * (body.employeeId)` reads perfectly well and silently makes unassigning
+     * impossible.
+     */
+    const decision = await decideAppointmentPatch(
+      body,
+      String(user.email),
+      (id) => kv.get(`time_employee:${id}`) as Promise<any>,
+    );
+    if (decision.ok === false) return c.json({ error: decision.error }, decision.status);
+
+    const record = { ...existing, ...decision.changes, updated_at: new Date().toISOString() };
     await kv.set(appointmentKey(record.id), record);
     return c.json({ success: true, appointment: record });
-  } catch (error: any) { return c.json({ error: error.message || 'Unable to update appointment status.' }, 500); }
+  } catch (error: any) { return c.json({ error: error.message || 'Unable to update this appointment.' }, 500); }
 });
 
 // ── MAINTENANCE PLAN COMPATIBILITY ────────────────────────────────────────────
@@ -15774,6 +19598,68 @@ app.get('/make-server-3eae23a6/maintenance-plans', async (c) => {
   try { const { user, admin } = await financialActor(c); if (!user?.email) return c.json({ error: 'Sign in required.' }, 401); const plans = (await kv.getByPrefix('plan:')) || []; const permitted = admin ? plans : plans.filter((plan: any) => String(plan.ownerEmail || plan.owner || '').toLowerCase() === String(user.email).toLowerCase()); return c.json({ success: true, plans: permitted.filter((plan: any) => plan.maintenance).map(publicMaintenancePlan) }); }
   catch (error: any) { return c.json({ error: error.message || 'Unable to load maintenance plans.' }, 500); }
 });
+/**
+ * THE HOUR BANKS ONE CUSTOMER HOLDS, and how many are left in each.
+ *
+ * Eric, 2026-11-21: "we should be able to tie is all our dicounts and hours",
+ * then "add pdf and hours".
+ *
+ * The banks were already real — a `plan:` record carries
+ * `hours.included/used/overageRate`, `plan_usage:` logs every visit and
+ * `recordEntitlementEvent` keeps the balance — and nothing connected them to
+ * a quote. So a customer paying for a plan with five hours in it got a quote
+ * that charged for every hour of labour on the job, and the hours sat
+ * unspent until somebody remembered them.
+ *
+ * `/maintenance-plans` could not answer this: `publicMaintenancePlan` drops
+ * the owner, so the quote editor had no way to tell which plan belongs to the
+ * customer it is quoting.
+ *
+ * Own plans to anybody signed in; anybody's to an administrator — the same
+ * division `/maintenance-plans` already makes, for the same reason. A hour
+ * balance says what somebody is paying for.
+ */
+app.get('/make-server-3eae23a6/plan-hours', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ error: 'Sign in required.' }, 401);
+    const asked = String(c.req.query('email') || '').trim().toLowerCase();
+    if (asked && !admin && asked !== String(user.email).toLowerCase()) {
+      return c.json({ error: 'Administrator access is required to read another account’s hours.' }, 403);
+    }
+    const email = (asked && admin ? asked : String(user.email)).toLowerCase();
+
+    const plans = ((await kv.getByPrefix('plan:')) || []) as any[];
+    const banks = plans
+      .filter((plan) => plan?.maintenance)
+      .filter((plan) => String(plan.ownerEmail || plan.owner || '').toLowerCase() === email)
+      /*
+       * A cancelled plan keeps its record and stops lending hours. Drawing on
+       * a bank somebody has stopped paying for is the one way this could cost
+       * money nobody agreed to.
+       */
+      .filter((plan) => plan.status === 'active')
+      .map((plan) => {
+        const included = Number(plan.hours?.included || 0);
+        const used = Number(plan.hours?.used || 0);
+        return {
+          planId: String(plan.id || ''),
+          planName: String(plan.planName || 'Maintenance plan'),
+          hoursIncluded: included,
+          hoursUsed: used,
+          // Never negative: an over-drawn bank has nothing left to lend, and a
+          // minus here would read as hours available on the quote.
+          hoursRemaining: Math.max(0, Math.round((included - used) * 100) / 100),
+          overageRate: Number(plan.hours?.overageRate || 0),
+        };
+      });
+
+    return c.json({ success: true, email, banks });
+  } catch (error: any) {
+    return c.json({ error: error.message || 'Unable to read plan hours.' }, 500);
+  }
+});
+
 app.post('/make-server-3eae23a6/maintenance-plans', async (c) => {
   try {
     const { user, admin } = await financialActor(c); if (!admin) return c.json({ error: 'Administrator access is required.' }, 403);
@@ -16102,122 +19988,106 @@ app.get('/make-server-3eae23a6/maintenance-plans/:id/invoices', async (c) => {
 });
 
 /**
- * Stripe webhook for plan billing.
+ * Subscription policy: read it, and change it.
  *
- * Separate from the store webhook because these are different businesses
- * settling into different Stripe accounts, and therefore different webhook
- * endpoints with different signing secrets. Sharing one route would mean one
- * secret verifying both, which defeats the separation the keys enforce.
+ * D7 of tasks/subscriptions-audit-2026-11-30.md. The settings screen behind
+ * this saved to `localStorage` and said "Settings saved successfully!" — so
+ * an administrator setting a dunning window was told the work had been done,
+ * on a screen nothing on the server could read.
  *
- * Every branch re-reads the plan before writing, so a replayed or out-of-order
- * delivery cannot resurrect a cancelled plan.
+ * Administrator only, both ways. This is billing policy, and one field of it
+ * now decides when a paying customer loses their portal.
+ *
+ * The GET answers with the status of every field as well as its value, so the
+ * screen can say which settings are live and which are only recorded. That
+ * list lives in `subscriptionSettings.ts` beside the code, not in the
+ * component, because a second copy would be wrong within a month.
  */
-app.post('/make-server-3eae23a6/maintenance-plans/webhook', async (c) => {
+app.get('/make-server-3eae23a6/subscription-settings', async (c) => {
+  if (!(await isAdminRequest(c))) {
+    return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+  }
   try {
-    const raw = await c.req.text();
-    let event: any;
-    try { event = JSON.parse(raw); } catch { return c.json({ received: false, error: 'Invalid payload.' }, 400); }
-
-    const object = event?.data?.object || {};
-    const planId = String(object?.metadata?.plan_id || '');
-    if (!planId) return c.json({ received: true, ignored: 'no plan_id metadata' });
-
-    const plan = await kv.get(`plan:${planId}`) as any;
-    if (!plan?.maintenance) return c.json({ received: true, ignored: 'plan not found' });
-
-    const now = new Date().toISOString();
-    const kind = String(object?.metadata?.kind || '');
-
-    switch (event?.type) {
-      case 'checkout.session.completed': {
-        if (kind === 'maintenance_invoice') {
-          const invoices = ((await kv.getByPrefix(`plan_invoice:${planId}:`)) || []) as any[];
-          const match = invoices.find((i) => i.checkoutSessionId === object.id);
-          if (match && match.status !== 'paid') {
-            await kv.set(`plan_invoice:${planId}:${match.id}`, { ...match, status: 'paid', paidAt: now });
-          }
-          break;
-        }
-        plan.billing = {
-          ...(plan.billing || {}),
-          status: 'active',
-          subscriptionId: object.subscription || plan.billing?.subscriptionId || null,
-          customerId: object.customer || plan.billing?.customerId || null,
-          activatedAt: plan.billing?.activatedAt || now,
-          updatedAt: now,
-        };
-        await kv.set(`plan:${planId}`, plan);
-        break;
-      }
-      case 'invoice.payment_succeeded': {
-        // Paying clears the arrears, and with them the portal freeze.
-        {
-          const paidOwner = String(plan.ownerEmail || plan.owner_email || '').toLowerCase();
-          if (paidOwner) {
-            const grantKey = `feature_grant:${paidOwner}`;
-            const grant = (await kv.get(grantKey)) as any;
-            if (grant?.pastDueSince) {
-              await kv.set(grantKey, { ...grant, pastDueSince: undefined, lastSubscriptionStatus: 'active', updatedAt: now });
-            }
-          }
-        }
-        plan.billing = {
-          ...(plan.billing || {}),
-          status: 'active',
-          lastPaymentAt: now,
-          currentPeriodEnd: object?.lines?.data?.[0]?.period?.end
-            ? new Date(object.lines.data[0].period.end * 1000).toISOString()
-            : plan.billing?.currentPeriodEnd || null,
-          updatedAt: now,
-        };
-        await kv.set(`plan:${planId}`, plan);
-        break;
-      }
-      case 'invoice.payment_failed': {
-        // Do not cancel on a failed payment — Stripe retries, and cutting
-        // service off on the first miss loses customers who simply need a new
-        // card. Flag it and let a person decide.
-        plan.billing = { ...(plan.billing || {}), status: 'past_due', lastFailureAt: now, updatedAt: now };
-        await kv.set(`plan:${planId}`, plan);
-
-        /**
-         * Mirror the arrears onto the account grant.
-         *
-         * The portal freeze reads one key by exact name on every request. It
-         * could not afford to scan every plan looking for one belonging to the
-         * caller, so the plan tells the grant instead. Stamped once: if the
-         * account is already known to be behind, the original date stands.
-         */
-        const planOwner = String(plan.ownerEmail || plan.owner_email || '').toLowerCase();
-        if (planOwner) {
-          const grantKey = `feature_grant:${planOwner}`;
-          const grant = (await kv.get(grantKey)) as any;
-          if (grant) {
-            await kv.set(grantKey, {
-              ...grant,
-              lastSubscriptionStatus: 'past_due',
-              pastDueSince: grant.pastDueSince || now,
-              updatedAt: now,
-            });
-          }
-        }
-        break;
-      }
-      case 'customer.subscription.deleted': {
-        plan.billing = { ...(plan.billing || {}), status: 'cancelled', cancelledAt: now, updatedAt: now };
-        await kv.set(`plan:${planId}`, plan);
-        break;
-      }
-      default:
-        return c.json({ received: true, ignored: event?.type || 'unknown' });
-    }
-
-    return c.json({ received: true, planId, type: event?.type });
+    const stored = await kv.get(SUBSCRIPTION_SETTINGS_KEY);
+    const settings = stored ? sanitiseSubscriptionSettings(stored) : DEFAULT_SUBSCRIPTION_SETTINGS;
+    const fields = settingPaths().map((path) => ({ path, ...settingStatus(path) }));
+    return c.json({
+      success: true,
+      settings,
+      /* Never saved yet, so the screen can say "these are the defaults" rather
+         than implying somebody chose them. */
+      saved: Boolean(stored),
+      savedAt: (stored as any)?.updatedAt || null,
+      savedBy: (stored as any)?.updatedBy || null,
+      fields,
+      inForce: fields.filter((f) => f.inForce).map((f) => f.path),
+    });
   } catch (error: any) {
-    console.log('maintenance webhook error:', error);
-    return c.json({ received: false, error: error.message || 'Webhook processing failed.' }, 500);
+    return c.json({ success: false, error: error?.message || 'Could not read the subscription settings.' }, 500);
   }
 });
+
+app.put('/make-server-3eae23a6/subscription-settings', async (c) => {
+  if (!(await isAdminRequest(c))) {
+    return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+  }
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const settings = sanitiseSubscriptionSettings((body as any)?.settings ?? body);
+    const actor = await intakeActor(c).catch(() => null);
+    const now = new Date().toISOString();
+
+    await kv.set(SUBSCRIPTION_SETTINGS_KEY, {
+      ...settings,
+      updatedAt: now,
+      updatedBy: String((actor as any)?.email || '').toLowerCase(),
+    });
+    /* So the saver's next request reads their own change rather than the
+       minute-old cache. */
+    forgetCachedSubscriptionSettings();
+
+    const fields = settingPaths().map((path) => ({ path, ...settingStatus(path) }));
+    const live = fields.filter((f) => f.inForce).length;
+    console.log(`[Subscriptions] policy saved by ${(actor as any)?.email || 'an administrator'} — grace ${settings.billing.grace_period_days}d`);
+    return c.json({
+      success: true,
+      settings,
+      savedAt: now,
+      /*
+       * What was actually DONE, said in the response rather than left to the
+       * screen to imply. The old screen's "saved successfully" was true of the
+       * browser and false of everything else.
+       */
+      stored: fields.length,
+      inForce: live,
+      recordedOnly: fields.length - live,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error?.message || 'Could not save the subscription settings.' }, 500);
+  }
+});
+
+/*
+ * THE MAINTENANCE PLAN WEBHOOK IS NOT HERE. It is `handlePlanEvent` in
+ * `supabase/functions/stripe-webhooks/index.ts`, which claims an event by its
+ * `metadata.plan_id` — and the maintenance subscribe route stamps that, so
+ * maintenance billing has always settled through there.
+ *
+ * A `POST /maintenance-plans/webhook` used to sit at this spot. Nothing ever
+ * forwarded to it: Stripe delivers to the `stripe-webhooks` function, which is
+ * where the signing secrets live. It was a trap rather than a live fault, and
+ * D6 of tasks/subscriptions-audit-2026-11-30.md was written to delete it —
+ * two separate bugs on 2026-11-29/30 were exactly this shape, an endpoint that
+ * looked like the receiver and was not.
+ *
+ * Reading the two side by side before deleting was worth it. The dead route
+ * carried two behaviours the live handler did not: it stamped `pastDueSince`
+ * on the account grant when a plan fell into arrears, and cleared it when the
+ * customer paid. That is the date the portal freeze measures its grace period
+ * from, so a maintenance customer whose card failed was never frozen, and one
+ * who caught up was never let back out. Both now live in `mirrorPlanArrears`
+ * beside the branches that need them.
+ */
 
 // ── DROPSHIPPER OPERATIONS ───────────────────────────────────────────────────
 // Provider credentials are never returned to a browser; management routes need
@@ -17270,24 +21140,169 @@ app.get('/make-server-3eae23a6/me/upgrade-options', async (c) => {
   }
 });
 
+/**
+ * POST /subscriptions/checkout — A ONE-OFF SALE, WHICH IS WHAT IT HAS ALWAYS
+ * BEEN.
+ *
+ * D1 of tasks/subscriptions-audit-2026-11-30.md, half of it. This route runs
+ * `mode: 'payment'`, so it bills ONCE, and it used to write a record carrying
+ * `autoRenew: true` and a `renewalDate` thirty days out. Nothing renews those.
+ * So a customer who upgraded from their portal paid once, got a record that
+ * read as a healthy monthly subscription on every screen that lists it, and
+ * was never billed again. Nobody was told.
+ *
+ * The reverse failure is the worse one, and it is why this could not be left:
+ * if somebody later wires a renewal job to these records, it starts billing
+ * cards that were charged once, months ago, with no mandate for anything else.
+ *
+ * TWO CHANGES, NEITHER OF WHICH NEEDED A DECISION FROM ANYBODY
+ *
+ * 1. THE $49 "PREMIUM" PLAN IS REFUSED. The customer portal posted
+ *    `{plan:'premium', amount:49}` against a special case written into this
+ *    route — not a catalogue tier, and not even a row in
+ *    PORTAL_UPGRADE_PRICES, which has customer pro at 29 and customer premium
+ *    at 79. It was a price that existed nowhere except in a button and an `if`.
+ *    Taking $49 for it was taking money for a plan this platform does not sell.
+ *
+ * 2. A REAL SUBSCRIPTION CANNOT BE SOLD HERE. If the catalogue holds a
+ *    purchasable tier under the posted name, this refuses and names
+ *    `/plan-checkout`, which opens a true Stripe subscription and whose
+ *    webhook writes the entitlement. One route billing once while another
+ *    bills monthly for the same product is how a customer ends up with both.
+ *
+ * WHAT IT STILL DOES, because it is a real sale: the legacy maintenance rows
+ * in PORTAL_UPGRADE_PRICES are a separate product that has always been sold
+ * this way, and removing the only path to buying one would be a regression
+ * rather than a fix. The record it writes now says what it is — `oneOff`,
+ * `recurs: false`, `autoRenew: false`, and `coversUntil` instead of
+ * `renewalDate`, because "what this payment covers" is a fact and "when we
+ * will charge again" was not.
+ */
 app.post('/make-server-3eae23a6/subscriptions/checkout', async (c) => {
   try {
     const { user } = await financialActor(c); if (!user?.email) return c.json({ success: false, error: 'Sign in before starting a subscription.' }, 401);
-    const body = await c.req.json(); const plan = String(body.plan || 'premium').slice(0, 120); const amount = money(body.amount ?? 49); const requestedType = String(body.type || '').slice(0, 80); const subscriptionType = requestedType || 'customer';
+    const body = await c.req.json(); const plan = String(body.plan || '').slice(0, 120); const amount = money(body.amount ?? 0); const requestedType = String(body.type || '').slice(0, 80); const subscriptionType = requestedType || 'customer';
     if (!plan || amount <= 0) return c.json({ success: false, error: 'A valid paid plan is required.' }, 400);
-    if (requestedType) { const catalogAmount = PORTAL_UPGRADE_PRICES[`${requestedType}:${plan.toLowerCase()}`]; if (catalogAmount === undefined || money(catalogAmount) !== amount) return c.json({ success: false, error: 'The selected portal plan or price is invalid.' }, 400); }
-    else if (plan !== 'premium' || amount !== 49) return c.json({ success: false, error: 'A valid paid plan is required.' }, 400);
+
+    /*
+     * The price has to exist somewhere other than in the request. No
+     * `type` means no map entry can be looked up, which used to fall through
+     * to the premium/49 special case; now it is simply refused.
+     */
+    const catalogAmount = requestedType ? PORTAL_UPGRADE_PRICES[`${requestedType}:${plan.toLowerCase()}`] : undefined;
+    if (catalogAmount === undefined || money(catalogAmount) !== amount) {
+      return c.json({
+        success: false,
+        error: 'That plan and price are not one this platform sells. If you were offered it, tell the office — nothing has been charged.',
+      }, 400);
+    }
+
+    /*
+     * And if it is a genuine subscription, it is not bought here. Checked
+     * against the catalogue in both the live and test mode the caller could be
+     * in, because a tier purchasable in one and not the other is still a tier.
+     */
+    const asTier = (await kv.get(`plan_tier:${requestedType}:${plan.toLowerCase()}`).catch(() => null)) as any;
+    if (asTier && asTier.active !== false && (isPurchasable(asTier, 'live') || isPurchasable(asTier, 'test'))) {
+      return c.json({
+        success: false,
+        error: 'That plan is a subscription. It is bought through the plan checkout, which bills it monthly — this route only takes single payments.',
+        useInstead: '/plan-checkout',
+      }, 409);
+    }
+
     const now = new Date().toISOString(); const subscriptionId = `SUB-${crypto.randomUUID()}`;
-    const subscription = { id: subscriptionId, type: 'customer', stakeholderId: user.id || user.email, stakeholderName: String(body.name || user.user_metadata?.full_name || user.email.split('@')[0]), stakeholderEmail: user.email, plan, status: 'pending_payment', billingCycle: body.billingCycle === 'annual' ? 'annual' : 'monthly', amount, startDate: now, renewalDate: new Date(Date.now() + (body.billingCycle === 'annual' ? 365 : 30) * 86400000).toISOString(), hoursIncluded: Number(body.hoursIncluded || 0), hoursUsed: 0, hoursRollover: 0, hoursGifted: 0, autoRenew: true, paymentMethod: 'stripe', createdAt: now, updatedAt: now, createdBy: user.email };
+    const months = body.billingCycle === 'annual' ? 12 : 1;
+    const subscription = {
+      id: subscriptionId, type: 'customer', portalType: subscriptionType,
+      stakeholderId: user.id || user.email,
+      stakeholderName: String(body.name || user.user_metadata?.full_name || user.email.split('@')[0]),
+      stakeholderEmail: user.email, plan, status: 'pending_payment',
+      billingCycle: body.billingCycle === 'annual' ? 'annual' : 'monthly', amount,
+      startDate: now,
+      /*
+       * WHAT THIS PAYMENT COVERS, not when we will charge again. A single
+       * payment for a month of something ends after that month; saying so is
+       * the honest version of the `renewalDate` that used to sit here, and the
+       * office can see what has lapsed instead of reading a renewal that is
+       * never going to happen.
+       */
+      coversUntil: new Date(Date.now() + months * 30 * 86400000).toISOString(),
+      oneOff: true,
+      recurs: false,
+      autoRenew: false,
+      renewsHow: 'Not automatically. This was a single payment; another is needed to extend it.',
+      hoursIncluded: Number(body.hoursIncluded || 0), hoursUsed: 0, hoursRollover: 0, hoursGifted: 0,
+      paymentMethod: 'stripe', createdAt: now, updatedAt: now, createdBy: user.email,
+    };
     const paymentId = crypto.randomUUID(); const appUrl = APP_URL;
-    const session = await stripeCheckoutSession(new URLSearchParams({ 'payment_method_types[]': 'card', mode: 'payment', success_url: `${appUrl}/customer-portal-app?tab=dashboard&payment_id=${paymentId}&session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${appUrl}/customer-portal-app?tab=dashboard&subscription=cancelled`, 'line_items[0][price_data][currency]': 'usd', 'line_items[0][price_data][product_data][name]': `Black Phoenix ${plan} subscription`, 'line_items[0][price_data][unit_amount]': String(Math.round(amount * 100)), 'line_items[0][quantity]': '1', customer_email: user.email, 'metadata[payment_id]': paymentId, 'metadata[subscription_id]': subscriptionId }));
+    const session = await stripeCheckoutSession(new URLSearchParams({ 'payment_method_types[]': 'card', mode: 'payment', success_url: `${appUrl}/customer-portal-app?tab=dashboard&payment_id=${paymentId}&session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${appUrl}/customer-portal-app?tab=dashboard&subscription=cancelled`, 'line_items[0][price_data][currency]': 'usd', 'line_items[0][price_data][product_data][name]': `Black Phoenix ${plan} — single payment`, 'line_items[0][price_data][unit_amount]': String(Math.round(amount * 100)), 'line_items[0][quantity]': '1', customer_email: user.email, 'metadata[payment_id]': paymentId, 'metadata[subscription_id]': subscriptionId }));
     const payment = { id: paymentId, subscriptionId, amount, status: 'pending_confirmation', customerEmail: user.email, stripeCheckoutSessionId: session.id, createdAt: now, updatedAt: now };
     await kv.set(subscriptionKey(subscriptionId), subscription); await kv.set(`payment:${paymentId}`, payment);
-    return c.json({ success: true, subscription, paymentId, checkoutUrl: session.url }, 201);
+    console.log(`[Subscriptions] ${user.email} buying ${plan} as a SINGLE payment of $${amount} (one-off, does not renew)`);
+    return c.json({ success: true, subscription, paymentId, checkoutUrl: session.url, oneOff: true }, 201);
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to start subscription checkout.' }, 500); }
 });
 
-app.get('/make-server-3eae23a6/subscriptions', async (c) => { try { const { user, admin } = await financialActor(c); if (!user?.email) return c.json({ error: 'Sign in required.' }, 401); const records = (await kv.getByPrefix('subscription:')) || []; return c.json({ success: true, subscriptions: admin ? records : records.filter((r: any) => ownsSubscription(r, user.email)) }); } catch (error: any) { return c.json({ error: error.message }, 500); } });
+/**
+ * GET /subscriptions — everybody, from both stores, each row saying which.
+ *
+ * D2 of tasks/subscriptions-audit-2026-11-30.md. This read `subscription:` and
+ * nothing else, while entitlements, limits, the portal freeze and
+ * `holdsOnCallFeature` all read `feature_grant:`. So it showed two closed demo
+ * rows with no Stripe behind them, and the one real subscriber on the platform
+ * did not appear on it at all.
+ *
+ * `feature_grant:` is the truth — Stripe drives it and it decides access — so
+ * the legacy records become a KIND of row rather than a rival answer. Every row
+ * carries a `source`: a Stripe subscription, a trial granted by hand, access
+ * granted by hand, or a single payment that covers one period and stops. See
+ * subscriptionsView.ts for why they are projected rather than migrated.
+ *
+ * The totals come from the same place, because "how many subscribers do we
+ * have" was answerable three different ways before this.
+ */
+app.get('/make-server-3eae23a6/subscriptions', async (c) => {
+  try {
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ error: 'Sign in required.' }, 401);
+    const mine = String(user.email).toLowerCase();
+
+    const [grants, legacy] = await Promise.all([
+      kv.getByPrefix('feature_grant:').catch(() => []),
+      kv.getByPrefix('subscription:').catch(() => []),
+    ]);
+
+    /*
+     * The tier behind a Stripe grant, for its price and its name. Read once per
+     * distinct tier rather than once per row, and a tier that cannot be found
+     * leaves the amount null rather than zero — an unknown price is not a free
+     * subscription.
+     */
+    const tiers = new Map<string, any>();
+    for (const g of (grants as any[]) || []) {
+      const key = `plan_tier:${String(g?.portalType || '')}:${String(g?.tierId || '')}`;
+      if (!g?.tierId || tiers.has(key)) continue;
+      tiers.set(key, await kv.get(key).catch(() => null));
+    }
+
+    const rows = subscriptionRows(
+      ((grants as any[]) || []).filter((g) => admin || String(g?.email || '').toLowerCase() === mine),
+      ((legacy as any[]) || []).filter((r) => admin || ownsSubscription(r, user.email)),
+      (g: any) => tiers.get(`plan_tier:${String(g?.portalType || '')}:${String(g?.tierId || '')}`) || null,
+    );
+
+    return c.json({
+      success: true,
+      subscriptions: rows,
+      totals: subscriptionTotals(rows),
+      /* Said plainly, so a short list is not read as a short customer base. */
+      scope: admin ? 'all' : 'mine',
+    });
+  } catch (error: any) {
+    return c.json({ error: error.message }, 500);
+  }
+});
 app.post('/make-server-3eae23a6/subscriptions/:id/checkout', async (c) => {
   try {
     const { user, admin } = await financialActor(c); if (!user?.email) return c.json({ success: false, error: 'Sign in before starting checkout.' }, 401);
@@ -17544,10 +21559,202 @@ app.put('/make-server-3eae23a6/quotes/:id', async (c) => {
     const existing = await kv.get(`quote:${id}`) as any;
     if (!existing) return c.json({ success: false, error: 'Quote not found.' }, 404);
     const body = stripBase64(await c.req.json().catch(() => ({})));
+
+    /*
+     * ONCE A DEPOSIT IS TAKEN, THAT IS THE FIGURE.
+     *
+     * Eric, 2026-11-30, exactly that. Said after being shown Michael Saverse's
+     * quote carrying three totals at once: `agreedTotal` 51,269.18 stamped when
+     * his $17,000 deposit settled, `totalCost` 53,545.47 because the quote kept
+     * being priced afterwards, and a schedule rebuilt to 52,031.47 — billing
+     * 762.29 more than the job was agreed at.
+     *
+     * The customer-facing documents stayed honest, because `quoteTotal` reads
+     * `agreedTotal` first. What was missing is anything stopping the stored
+     * total being rewritten underneath it, and this is that.
+     *
+     * REFUSED HERE AND NOT ONLY IN THE EDITOR. The margin panel greys its
+     * button, which is the courtesy; this is the enforcement. A rule about
+     * money that lives only in a disabled control is a rule until somebody
+     * opens two tabs.
+     *
+     * ONLY THE PRICE. Everything else still saves — a phase name, a process
+     * step, a visibility toggle, a draw's trigger, the notes. A locked price is
+     * not a frozen document, and treating it as one would make a job
+     * unmanageable the moment a deposit cleared.
+     */
+    const lock = priceLockOf(existing);
+    if (lock.locked) {
+      const conflicts = pricePatchConflicts(existing, body);
+      if (conflicts.length) {
+        return c.json({
+          success: false,
+          code: 'QUOTE_PRICE_LOCKED',
+          error: lock.reason,
+          /* Named, so the caller can say which and a developer reading a log
+             does not have to guess what was rejected. */
+          fields: conflicts,
+          agreedTotal: lock.agreedTotal,
+        }, 409);
+      }
+    }
+
     const updated = { ...existing, ...body, id, updatedAt: new Date().toISOString() };
+
+    /*
+     * THE LEGACY `total` IS KEPT IN STEP, so it stops being a second answer.
+     *
+     * The editor recomputes `totalCost` on every edit and has never written
+     * `total`, so `total` holds whatever the quote was FIRST drafted as and
+     * drifts from there. Michael Saverse's quote read 57,924.44 under `total`
+     * against 53,545.47 under `totalCost` — the auto-draft's opening estimate
+     * versus the price Eric actually built, four thousand dollars apart. Eric
+     * confirmed 53,545.47 is the real one.
+     *
+     * `quoteTotal` already ranks `total` last for this reason and every screen
+     * that uses it is right. The problem is the ones that do not: the code
+     * tracker's job value and the design centre's dossier both read `.total`
+     * directly and showed a figure nobody had quoted since the first draft.
+     * Those are fixed, but the next naive reader would be wrong again while a
+     * stale number sits in the record.
+     *
+     * So the record stops disagreeing with itself. Nothing compares the two
+     * fields — checked — and nothing treats `total` as a snapshot of the
+     * original estimate; `quoteTotal.ts` calls it legacy and unmaintained.
+     *
+     * ONLY WHEN `totalCost` IS A REAL FIGURE. A patch that does not touch the
+     * money must not rewrite it, and a zero or absent `totalCost` is not a
+     * price — it is an edit about something else.
+     */
+    const maintained = Number(updated.totalCost);
+    if (Number.isFinite(maintained) && maintained > 0) updated.total = maintained;
+
     await kv.set(`quote:${id}`, updated);
     return c.json({ success: true, quote: updated });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to update quote.' }, 500); }
+});
+
+/**
+ * POST /quotes/:id/draws/:drawId/recall — call back an invoice so the payment
+ * schedule can be changed again.
+ *
+ * Eric, 2026-11-29: "i want to be able to call back a sent invoice from the
+ * quote editor … i need to adjust the payment schedule but we need a fix going
+ * forward so that can be changed."
+ *
+ * THE ROW THAT PROVED IT NEEDED BUILDING
+ *
+ * Michael Saverse's fifth draw carried `status: "invoiced"` and
+ * `invoiceId: 9013a561-…`, and `invoice:9013a561-…` DOES NOT EXIST — the id is
+ * nowhere in the store but inside the quote itself. The editor marks a draw
+ * invoiced from `body?.invoice?.id || body?.id` without checking a record came
+ * back, and renders the amount inputs only for a `pending` draw. So a raise
+ * that half-failed froze the row, and a frozen row freezes the schedule,
+ * because the balancing draw cannot be recomputed around a locked sibling.
+ *
+ * Every rule lives in `drawRecall.ts` with tests on it. What is here is the
+ * reading and the writing, and the one thing only this layer knows:
+ *
+ * BOTH COPIES, DELIBERATELY. The editor reads the quote out of
+ * `pipeline_<workRequestId>.quote`, while `PUT /quotes/:id` writes only
+ * `quote:<id>`. Freeing the draw in one copy would show Eric a row that is
+ * editable until the page reloads, or a row that stays frozen while the record
+ * says otherwise. Michael's two copies currently agree, and they stay agreeing
+ * because this writes both or reports which one it could not.
+ */
+app.post('/make-server-3eae23a6/quotes/:id/draws/:drawId/recall', async (c) => {
+  try {
+    /* A quote is a customer record, so the admin tier — see trustedRole.ts. */
+    const { user, admin } = await financialActor(c);
+    if (!user?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!admin) return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+
+    const id = String(c.req.param('id') || '');
+    const drawId = String(c.req.param('drawId') || '');
+    const body = await c.req.json().catch(() => ({}));
+    const reason = String((body as any)?.reason || '').trim().slice(0, 500);
+
+    const quote = (await kv.get(`quote:${id}`)) as any;
+    if (!quote) return c.json({ success: false, error: 'Quote not found.' }, 404);
+
+    const draw = drawById(quote.paymentSchedule, drawId);
+    if (!draw) return c.json({ success: false, error: 'That payment is not on this quote.' }, 404);
+
+    /*
+     * The invoice, if there is one. A read that throws is treated as "not
+     * found" rather than failing the recall: the verdict below has a rule for
+     * a missing invoice, and it is the rule Michael's row needs.
+     */
+    const invoiceId = String(draw.invoiceId || '').trim();
+    const invoice = invoiceId
+      ? ((await kv.get(`invoice:${invoiceId}`).catch(() => null)) as any)
+      : null;
+
+    const verdict = recallVerdict(draw, invoice);
+    if (!verdict.allowed) {
+      /* 409, not 400: the request is well formed and the state refuses it. */
+      return c.json({ success: false, error: verdict.reason }, 409);
+    }
+
+    const stamp = {
+      at: new Date().toISOString(),
+      /* From the token. Never from the body — this is an audit trail. */
+      by: String(user.email).toLowerCase(),
+      ...(reason ? { reason } : {}),
+    };
+
+    /* The invoice first. If this throws, the draw is still frozen and the
+       state is consistent; freeing the draw first could leave a live invoice
+       against an editable row, which is the worse of the two failures. */
+    if (verdict.voidInvoice && invoice) {
+      await kv.set(`invoice:${invoiceId}`, voidedInvoice(invoice, stamp));
+    }
+
+    const freed = withDrawRecalled(quote.paymentSchedule, drawId, stamp);
+    if (!freed) return c.json({ success: false, error: 'That payment could not be changed.' }, 409);
+
+    await kv.set(`quote:${id}`, {
+      ...quote, paymentSchedule: freed.schedule, updatedAt: stamp.at,
+    });
+
+    /* The copy the editor actually reads. */
+    let pipelineUpdated = false;
+    const wrId = String(quote.workRequestId || quote.work_request_id || '').trim();
+    if (wrId) {
+      const item = (await kv.get(`pipeline_${wrId}`).catch(() => null)) as any;
+      if (item?.quote) {
+        const mirrored = withDrawRecalled(item.quote.paymentSchedule, drawId, stamp);
+        if (mirrored) {
+          await kv.set(`pipeline_${wrId}`, {
+            ...item,
+            quote: { ...item.quote, paymentSchedule: mirrored.schedule, updatedAt: stamp.at },
+            updatedAt: stamp.at,
+          });
+          pipelineUpdated = true;
+        }
+      }
+    }
+
+    console.log(
+      `[quotes] ${stamp.by} recalled draw ${drawId} on ${id}`
+      + ` (invoice ${invoiceId || 'none'}${verdict.voidInvoice ? ' voided' : ' not voided'};`
+      + ` pipeline ${pipelineUpdated ? 'updated' : 'not updated'})`,
+    );
+
+    return c.json({
+      success: true,
+      draw: freed.draw,
+      paymentSchedule: freed.schedule,
+      invoiceVoided: verdict.voidInvoice,
+      pipelineUpdated,
+      /* Said plainly, because "recalled" means something different when the
+         invoice it pointed at had already gone. */
+      note: verdict.note,
+    });
+  } catch (error: any) {
+    console.log(`[quotes] recall failed: ${error?.message || error}`);
+    return c.json({ success: false, error: error?.message || 'Unable to call that invoice back.' }, 500);
+  }
 });
 
 /**
@@ -17760,7 +21967,21 @@ app.get('/make-server-3eae23a6/quotes/by-token/:token', async (c) => {
      * the reasoning and `customers-never-see-our-discounted-pricing` for the
      * rule: a hidden field is not a check.
      */
-    return c.json({ success: true, discount, quote: {
+    /**
+     * Whether the saving is ITEMISED, which is not whether it applies.
+     *
+     * Eric, 2026-11-21: a discount with "a toggle show and hide". The toggle
+     * governs the row, never the price — withholding the percent would leave
+     * the page unable to work out the net total, and a quote showing the list
+     * price while charging the discounted one is the arithmetic hole this
+     * project has spent weeks closing.
+     *
+     * So the discount still comes down and still decides what is owed; this
+     * says whether to print "you save $X" beside it.
+     */
+    const discountItemised = quote?.customerSections?.discount !== false;
+
+    return c.json({ success: true, discount, discountItemised, quote: {
       quoteId: quote.id,
       clientName: quote.customerName || quote.clientName || record.clientName || '',
       clientEmail: quote.customerEmail || quote.clientEmail || record.clientEmail || '',
@@ -17769,6 +21990,585 @@ app.get('/make-server-3eae23a6/quotes/by-token/:token', async (c) => {
       quoteData: customerQuoteView(stripped),
     } });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to load this quote.' }, 500); }
+});
+
+/**
+ * POST /quotes/by-token/:token/pay — the customer with no account pays.
+ *
+ * Eric, 2026-11-29: "is there a way that i can send a link to pay a deposit?"
+ * and "yes do the link for the final payment too then i can test it".
+ *
+ * WHY THIS EXISTS AT ALL. The approval page posted to
+ * `payments/create-checkout`, and that route opens with "Sign in before
+ * starting checkout." The whole premise of a quote link is a customer who has
+ * never signed in — so the deposit button answered 401 to exactly the people
+ * it was built for, and the deposit-as-signature work behind it could never
+ * run. The link read and the link signature were already public by token;
+ * paying was the one leg still demanding an account.
+ *
+ * THE TOKEN IS THE CREDENTIAL, as it is for the read and the signature beside
+ * it. It is 32 random bytes, stored only as a SHA-256 hash, good for
+ * `QUOTE_LINK_DAYS`, and revocable. Holding it authorises exactly ONE quote —
+ * `record.quoteId`, read from the stored token and never from the request — so
+ * this cannot be pointed at somebody else's quote, an invoice, a subscription
+ * or a store order the way a general checkout route could.
+ *
+ * NOTHING ABOUT THE MONEY COMES FROM THE BROWSER. Not the amount, not the
+ * description, not which business is paid, not the rail. The draw is priced
+ * from the stored schedule by `quoteDrawPrice.ts`, the surcharge by
+ * `cardFee.ts`, the business name by `stripeAccountBrand`, and the rail is
+ * `services` unconditionally — a quote is construction work and settles into
+ * Black Phoenix Builds. `drawId` is the only thing taken from the request and
+ * it is a NAME, validated against the schedule, not a figure.
+ *
+ * WHY IT IS NOT `create-checkout` WITH A TOKEN BRANCH. That route also
+ * settles invoices, tips and store rails, and it would have had to be added
+ * to the auth wall's public POST list to be reachable — exposing all of it to
+ * open the one case. This handles quote draws and refuses everything else by
+ * construction.
+ */
+app.post('/make-server-3eae23a6/quotes/by-token/:token/pay', async (c) => {
+  try {
+    const record = await kv.get(`quote_token:${await hashToken(c.req.param('token'))}`) as any;
+    /* One answer for invalid, expired and revoked — the rule the read route
+       beside this one states. */
+    if (!shareTokenUsable(record, Date.now())) {
+      return c.json({ success: false, error: 'This quote link is invalid or has expired.' }, 404);
+    }
+    const quote = await kv.get(`quote:${record.quoteId}`) as any;
+    if (!quote) return c.json({ success: false, error: 'Quote not found.' }, 404);
+    if (String(quote.status || '') === 'rejected') {
+      return c.json({ success: false, error: 'This quote was declined, so there is nothing to pay.' }, 400);
+    }
+
+    const body = await c.req.json().catch(() => ({} as any));
+    const wantedDraw = String(body?.drawId || '').trim();
+
+    /* Priced here, from the stored record. A named draw, or the deposit when
+       none is named — the same two cases `create-checkout` handles, through
+       the same two modules, so the figure cannot differ between the two
+       routes. */
+    let amount = 0;
+    let depositBasis = '';
+    let drawId: string | null = null;
+    let drawLabel = '';
+    if (wantedDraw) {
+      const draw = quoteDrawPrice(quote, wantedDraw);
+      if (draw.error || draw.amount <= 0) {
+        return c.json({ success: false, error: draw.error || 'That payment has nothing to charge.' }, 400);
+      }
+      amount = draw.amount; depositBasis = 'schedule';
+      drawId = draw.drawId; drawLabel = draw.label;
+    } else {
+      const deposit = quoteDepositPrice(quote);
+      if (deposit.error || deposit.amount <= 0) {
+        return c.json({ success: false, error: deposit.error || 'That quote has no deposit to pay.' }, 400);
+      }
+      amount = deposit.amount; depositBasis = deposit.basis;
+      const asDraw = quoteDrawPrice(quote, null);
+      if (asDraw.drawId && asDraw.amount === deposit.amount) {
+        drawId = asDraw.drawId; drawLabel = asDraw.label;
+      }
+    }
+
+    const paymentMethod = body?.paymentMethod === 'us_bank_account' ? 'us_bank_account' : 'card';
+    /* 3%, disclosed as its own line, exactly as the documents promise. */
+    const cardFee = methodCarriesCardFee(paymentMethod) ? cardFeeOn(amount) : 0;
+    const chargedTotal = Math.round((amount + cardFee) * 100) / 100;
+
+    /**
+     * THE FIGURES BEFORE THE CARD, with nothing created.
+     *
+     * Eric, 2026-11-30: "please make sure the customer is agreeing to pay cc
+     * fee if paying with the cards."
+     *
+     * Agreement means they were shown the surcharge and said yes to it, and
+     * both halves have to be true. The page cannot work the figure out for
+     * itself — the server prices the draw, and a browser that computed its
+     * own 3% could show one number and have another charged. So it asks for
+     * the figures first, shows them, takes the tick, and only then asks for
+     * a checkout. This branch is that first call: it reads the quote, prices
+     * the draw, and creates NO payment record and NO Stripe session.
+     */
+    if (body?.preview === true) {
+      return c.json({
+        success: true, preview: true,
+        amount, cardFee, chargedTotal,
+        /* The rate, the fixed part and the words — so the page displays the
+           fee rather than working it out. A browser that computed its own
+           surcharge could show one figure and have another charged, and the
+           agreement has to be to the one that will be taken. */
+        cardFeeRate: CARD_FEE_RATE,
+        cardFeeFixed: CARD_FEE_FIXED,
+        cardFeeLabel: CARD_FEE_LABEL_SHORT,
+        drawId, drawLabel: drawLabel || null,
+        feeApplies: cardFee > 0,
+      });
+    }
+
+    /**
+     * NO TICK, NO CARD CHARGE.
+     *
+     * A surcharge the customer did not agree to is a chargeback they win,
+     * and the card networks require it be disclosed and accepted before the
+     * charge rather than explained afterwards. The documents have carried
+     * `CARD_FEE_NOTICE` for a while — "a 3% processing fee is added to
+     * credit card payments; cash and check are accepted with no fee" — but a
+     * notice printed somewhere on a quote is not agreement to a figure.
+     *
+     * Enforced HERE, on the route a customer with no account uses, which is
+     * every deposit taken from a quote link. It is recorded on the payment
+     * either way, so the agreement can be produced later: what rate, what
+     * amount, what they were shown, and when.
+     *
+     * A payment with NO fee needs no agreement — there is nothing to agree
+     * to, and demanding a tick for a zero surcharge trains people to tick
+     * without reading.
+     */
+    const feeConsent = body?.cardFeeConsent;
+    const agreed = feeConsent === true || feeConsent?.agreed === true;
+    if (cardFee > 0 && !agreed) {
+      return c.json({
+        success: false,
+        code: 'CARD_FEE_NOT_AGREED',
+        /* The LABEL, not the rate arithmetic. `Math.round(0.029 * 100)` is 3,
+           which is the exact figure this stopped charging. */
+        error: `A card processing fee (${CARD_FEE_LABEL_SHORT}) of $${cardFee.toFixed(2)} applies to this payment. Please confirm you agree to it before continuing.`,
+        amount, cardFee, chargedTotal,
+      }, 400);
+    }
+
+    const paymentId = crypto.randomUUID();
+    const appUrl = APP_URL;
+    /* A quote is construction work. Never the store's rail. */
+    const rail: StripeAccount = 'services';
+    const customerEmail = String(
+      quote.customerEmail || quote.clientEmail || record.clientEmail || '',
+    ).trim().toLowerCase();
+
+    const lineItems: Record<string, string> = {
+      'line_items[0][price_data][currency]': 'usd',
+      'line_items[0][price_data][product_data][name]': [
+        stripeAccountBrand(rail),
+        drawLabel || (depositBasis === 'schedule' ? 'Payment' : 'Deposit'),
+        String(quote.quoteNumber || quote.number || '').trim(),
+      ].filter(Boolean).join(' — ').slice(0, 120),
+      'line_items[0][price_data][unit_amount]': String(Math.round(amount * 100)),
+      'line_items[0][quantity]': '1',
+    };
+    if (cardFee > 0) {
+      lineItems['line_items[1][price_data][currency]'] = 'usd';
+      lineItems['line_items[1][price_data][product_data][name]'] = CARD_FEE_LABEL;
+      lineItems['line_items[1][price_data][unit_amount]'] = String(Math.round(cardFee * 100));
+      lineItems['line_items[1][quantity]'] = '1';
+    }
+
+    /* Back to the quote itself, with `quote=1` so the return page completes
+       through `payments/complete-quote` rather than demanding a sign-in. The
+       share token is NOT put in either URL: Stripe stores these, and a
+       credential good for thirty days does not belong in a third party's
+       dashboard. */
+    const back = `${appUrl}/customer-quote-approval`;
+    const session = await stripeCheckoutSession(new URLSearchParams({
+      'payment_method_types[]': paymentMethod, mode: 'payment',
+      success_url: `${appUrl}/payment-complete?payment_id=${paymentId}&session_id={CHECKOUT_SESSION_ID}&quote=1`,
+      cancel_url: `${back}?payment=cancelled`,
+      ...lineItems,
+      ...(customerEmail.includes('@') ? { customer_email: customerEmail } : {}),
+      'metadata[payment_id]': paymentId,
+      'metadata[quote_id]': String(quote.id),
+      'metadata[draw_id]': String(drawId || ''),
+    }), rail);
+
+    const now = new Date().toISOString();
+    await kv.set(`payment:${paymentId}`, {
+      id: paymentId, invoiceId: null, quoteId: quote.id,
+      depositBasis, drawId, drawLabel: drawLabel || null,
+      amount, tip: 0, cardFee, chargedTotal,
+      /* The agreement itself, so it can be produced if the charge is ever
+         disputed: the rate, the figure, and when they accepted it. */
+      cardFeeConsent: cardFee > 0
+        ? {
+            agreed: true,
+            at: new Date().toISOString(),
+            rate: CARD_FEE_RATE,
+            amount: cardFee,
+            shownTotal: chargedTotal,
+            via: 'quote-link',
+          }
+        : null,
+      status: 'pending_confirmation', paymentMethod,
+      /* From the quote, not from the request — the body has no say in who
+         this payment belongs to. */
+      customerEmail: customerEmail || null,
+      paidByLink: true,
+      paymentRail: rail, stripeCheckoutSessionId: session.id,
+      createdAt: now, updatedAt: now,
+    });
+    console.log(`[payments] quote ${quote.id} draw ${drawId || depositBasis} checkout opened from a link ($${amount.toFixed(2)} + $${cardFee.toFixed(2)} fee)`);
+
+    return c.json({
+      success: true, paymentId, checkoutUrl: session.url,
+      amount, cardFee, chargedTotal,
+      drawLabel: drawLabel || null,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to start secure checkout.' }, 500);
+  }
+});
+
+/**
+ * THE $20 JUNK DEPOSIT — three routes, one settlement.
+ *
+ * Eric, 2026-11-29: *"we will require a deposit to schedule 20bucks the the
+ * rest do once loaded into the truck"*, *"non refundable"*, *"the we should add
+ * it into our schedule after deposite"*.
+ *
+ * WHY HERE AND NOT IN `trash-estimator.tsx`
+ *
+ * Eric's own rule about Stripe: *"creat checkout sessions on our server with
+ * prices from our database. move all stripe session creation to server endpoint
+ * that ignores any price the front end sends."* The session helpers, the account
+ * resolution and the brand live in this file, and a second copy of session
+ * creation beside the estimator is how one of them stops matching the other.
+ *
+ * WHY ITS OWN PREFIX AND NOT UNDER /trash-estimator/
+ *
+ * That prefix is a mounted router whose middleware requires an account on every
+ * path but two, and the two are matched exactly because the auth wall's public
+ * POST list is an exact-match list. A pay route with a token IN THE PATH cannot
+ * be stated there at all — which is the same wall `confirm-anonymous` ran
+ * into and the reason it is a flat path. `/junk-deposit/` is a prefix nobody
+ * else owns, every route under it proves itself at the door, and listing the
+ * prefix opens nothing that is not token- or Stripe-proved.
+ *
+ * NOTHING ABOUT THE MONEY COMES FROM THE BROWSER. Not the amount, which is
+ * `JUNK_DEPOSIT_DOLLARS`; not the terms, which are `JUNK_DEPOSIT_TERMS`; not
+ * which business is paid, which is the services rail because a junk removal is
+ * work this company does. The body carries a token and nothing that becomes a
+ * figure.
+ *
+ * NO CARD SURCHARGE ON IT, DELIBERATELY. Quote payments add the disclosed 3%
+ * because they are payments on a job total; this is a flat booking fee Eric set
+ * at twenty dollars, and $20.60 at the card screen is not the number he named
+ * or the number the page promised. We absorb the processing cost — always a
+ * safe direction, since a surcharge nobody agreed to is the chargeback.
+ */
+
+/** Dollars to the integer cents Stripe wants. */
+const centsOf = (dollars: number): number => Math.round(dollars * 100);
+
+/**
+ * Record a junk deposit as paid, once.
+ *
+ * Shared by the two legs that can confirm one — the customer coming back from
+ * Stripe with the tab still open, and the webhook that catches the one who
+ * closed it. Both verify with Stripe first and both land here, so there is a
+ * single place that decides what a paid deposit does to the job.
+ *
+ * Idempotent through `junkDepositStamp`: the second caller writes nothing and
+ * still answers success, because a retry met with an error is a retry that
+ * comes back forever.
+ */
+async function settleJunkDeposit(opts: {
+  paymentId: string;
+  session: any;
+  estimateId: string;
+}): Promise<{ ok: boolean; already: boolean; error?: string }> {
+  const { paymentId, session, estimateId } = opts;
+
+  if (String(session?.payment_status || '') !== 'paid') {
+    return { ok: false, already: false, error: 'Stripe has not confirmed this payment.' };
+  }
+
+  const estimate = await kv.get(`estimate:${estimateId}`) as any;
+  if (!estimate?.id) return { ok: false, already: false, error: 'No such estimate.' };
+
+  const paidAt = new Date().toISOString();
+  const stamped = junkDepositStamp(estimate, {
+    paidAt,
+    sessionId: String(session.id || ''),
+    paymentIntentId: String(session.payment_intent || '') || null,
+    amountPaidCents: Number(session.amount_total ?? 0) || null,
+    paymentId,
+  });
+
+  if (!stamped.changed) return { ok: true, already: true };
+
+  await kv.set(`estimate:${estimate.id}`, stamped.record);
+
+  /* The payment record follows the estimate, not the other way round. */
+  const payment = await kv.get(`payment:${paymentId}`) as any;
+  if (payment) {
+    await kv.set(`payment:${paymentId}`, {
+      ...payment,
+      status: 'succeeded',
+      paidAt,
+      stripePaymentIntentId: String(session.payment_intent || '') || null,
+      amountPaidCents: Number(session.amount_total ?? 0) || null,
+      updatedAt: paidAt,
+    });
+  }
+
+  /*
+   * THE OFFICE HAS TO LEARN THIS, because the next move is theirs.
+   *
+   * Eric: "the we should add it into our schedule after deposite". A deposit
+   * nobody is told about is a job that sits paid and unbooked, which is worse
+   * than an unpaid one: the customer believes they have a slot.
+   */
+  try {
+    const alerts = (await kv.get('admin_alerts') as any[]) || [];
+    alerts.unshift({
+      id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      type: 'trash_estimate',
+      title: 'Junk deposit paid — this one needs dates',
+      message:
+        `${stamped.record.anonContact?.name || stamped.record.customerEmail || 'A customer'} paid the ` +
+        `$${JUNK_DEPOSIT_DOLLARS} deposit on ${money(stamped.record.cost?.likely)}. Send them some dates.`,
+      estimateId: stamped.record.id,
+      timestamp: paidAt,
+      status: 'unread',
+    });
+    await kv.set('admin_alerts', alerts.slice(0, 200));
+  } catch (err) {
+    console.log(`[junk-deposit] paid ${estimateId} but could not write the alert: ${err}`);
+  }
+
+  try {
+    notifyStaffInBackground('estimate', {
+      subject: 'Junk deposit paid — send them dates',
+      heading: 'A junk job is paid for and waiting on a day',
+      rows: [
+        ['Name', stamped.record.anonContact?.name || stamped.record.customerEmail || '—'],
+        ['Phone', stamped.record.anonContact?.phone || '—'],
+        ['Deposit', money(JUNK_DEPOSIT_DOLLARS)],
+        ['Price', money(stamped.record.cost?.likely)],
+        ['Left to pay on the day', money(junkBalanceDue(stamped.record))],
+      ],
+      smsRows: ['Name', 'Phone', 'Price'],
+      ctaLabel: 'Open the queue',
+      ctaPath: '/owners-dashboard',
+    });
+  } catch (err) {
+    console.log(`[junk-deposit] paid ${estimateId} but could not notify staff: ${err}`);
+  }
+
+  console.log(`[junk-deposit] ${estimateId} deposit paid ($${JUNK_DEPOSIT_DOLLARS})`);
+  return { ok: true, already: false };
+}
+
+/**
+ * POST /junk-deposit/by-token/:token/pay — the customer opens checkout.
+ *
+ * The portal token is the credential, as it is for the read beside it: 32
+ * random bytes, stored only as a SHA-256 hash, expiring. Holding it authorises
+ * exactly ONE estimate — `record.quoteId`, read from the stored token and
+ * never from the request — so this cannot be pointed at somebody else's job.
+ */
+app.post('/make-server-3eae23a6/junk-deposit/by-token/:token/pay', async (c) => {
+  try {
+    const record = await kv.get(estimateTokenKey(await hashToken(c.req.param('token')))) as any;
+    /* One answer for invalid, expired and revoked. */
+    if (!estimatePortalUsable(record, Date.now())) {
+      return c.json({ success: false, error: 'This link is not available.' }, 404);
+    }
+
+    const estimate = await kv.get(`estimate:${record.quoteId}`) as any;
+    if (!estimate?.id) return c.json({ success: false, error: 'This link is not available.' }, 404);
+
+    /*
+     * A price nobody has asked us to confirm is not a job to take money for.
+     * The same condition the booking route has always had, checked here too
+     * because this is the step that spends somebody's money.
+     */
+    if (!estimate.confirmationRequestedAt) {
+      return c.json({
+        success: false,
+        error: 'Ask us to confirm this price first, then the deposit books your slot.',
+      }, 400);
+    }
+
+    /* Paying twice is not a thing we will let somebody do by refreshing. */
+    if (junkDepositPaid(estimate)) {
+      return c.json({ success: true, alreadyPaid: true, deposit: junkDepositView(estimate) });
+    }
+
+    const paymentId = crypto.randomUUID();
+    /* Junk removal is work this company does. Never the store's rail. */
+    const rail: StripeAccount = 'services';
+    const customerEmail = String(
+      estimate.anonContact?.email || estimate.customerEmail || '',
+    ).trim().toLowerCase();
+
+    /*
+     * Back to a page with NO TOKEN IN IT.
+     *
+     * Stripe stores both URLs on the session, and a credential good for the
+     * life of the portal does not belong in a third party's dashboard — the
+     * rule the quote pay route states. `/payment-complete?junk=1` confirms the
+     * payment from the payment id and the session id instead, which is the same
+     * pair the quote return leg uses in place of a login.
+     */
+    const session = await stripeCheckoutSession(new URLSearchParams({
+      'payment_method_types[]': 'card',
+      mode: 'payment',
+      success_url: `${APP_URL}/payment-complete?payment_id=${paymentId}&session_id={CHECKOUT_SESSION_ID}&junk=1`,
+      cancel_url: `${APP_URL}/my-estimate?payment=cancelled`,
+      'line_items[0][price_data][currency]': 'usd',
+      'line_items[0][price_data][product_data][name]': [
+        stripeAccountBrand(rail),
+        'Junk removal booking deposit',
+      ].join(' — ').slice(0, 120),
+      /* The figure, from the one module that holds it. */
+      'line_items[0][price_data][unit_amount]': String(centsOf(JUNK_DEPOSIT_DOLLARS)),
+      'line_items[0][quantity]': '1',
+      ...(customerEmail.includes('@') ? { customer_email: customerEmail } : {}),
+      'metadata[payment_id]': paymentId,
+      /* What marks this session as ours for the webhook to claim. */
+      [`metadata[${JUNK_DEPOSIT_METADATA_KEY}]`]: String(estimate.id),
+    }), rail);
+
+    const now = new Date().toISOString();
+    await kv.set(`payment:${paymentId}`, {
+      id: paymentId,
+      invoiceId: null,
+      quoteId: null,
+      estimateId: estimate.id,
+      depositBasis: 'junk-booking',
+      amount: JUNK_DEPOSIT_DOLLARS,
+      tip: 0,
+      cardFee: 0,
+      chargedTotal: JUNK_DEPOSIT_DOLLARS,
+      refundable: false,
+      terms: JUNK_DEPOSIT_TERMS,
+      status: 'pending_confirmation',
+      paymentMethod: 'card',
+      customerEmail: customerEmail || null,
+      paidByLink: true,
+      paymentRail: rail,
+      stripeCheckoutSessionId: session.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    console.log(`[junk-deposit] checkout opened for ${estimate.id} ($${JUNK_DEPOSIT_DOLLARS})`);
+    return c.json({
+      success: true,
+      paymentId,
+      checkoutUrl: session.url,
+      deposit: junkDepositView(estimate),
+    });
+  } catch (error: any) {
+    console.log('[junk-deposit] checkout failed:', error?.message || error);
+    return c.json({ success: false, error: error?.message || 'Unable to start secure checkout.' }, 500);
+  }
+});
+
+/**
+ * POST /junk-deposit/complete — the return leg, for the tab that stayed open.
+ *
+ * Proved at the door rather than by a session, the shape
+ * `/payments/complete-quote` already uses: the caller must present both the
+ * payment id we minted AND the exact Stripe session id stored on that payment,
+ * and then Stripe itself is asked whether it was paid. Nothing the body says
+ * about the amount or the status is believed, and it can only ever settle a
+ * payment carrying `depositBasis: 'junk-booking'` — an invoice, a quote or a
+ * store order is refused outright.
+ *
+ * "No such payment" and "not a junk deposit" give the same answer, so this
+ * cannot be used to discover which payment ids exist.
+ */
+app.post('/make-server-3eae23a6/junk-deposit/complete', async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({} as any));
+    const paymentId = String(body?.paymentId || '').trim();
+    const sessionId = String(body?.sessionId || '').trim();
+    if (!paymentId || !sessionId) {
+      return c.json({ success: false, error: 'This payment link is incomplete.' }, 400);
+    }
+
+    const payment = await kv.get(`payment:${paymentId}`) as any;
+    const mine = payment && String(payment.depositBasis || '') === 'junk-booking' && payment.estimateId;
+    if (!mine || payment.stripeCheckoutSessionId !== sessionId) {
+      return c.json({ success: false, error: 'We could not match that payment.' }, 404);
+    }
+
+    const session = await retrieveStripeCheckoutSession(sessionId, (payment.paymentRail as StripeAccount) || 'services');
+    if (!session?.id || session.id !== payment.stripeCheckoutSessionId) {
+      return c.json({ success: false, error: 'We could not match that payment.' }, 404);
+    }
+
+    const settled = await settleJunkDeposit({
+      paymentId,
+      session,
+      estimateId: String(payment.estimateId),
+    });
+    if (!settled.ok) return c.json({ success: false, error: settled.error }, 400);
+
+    return c.json({
+      success: true,
+      already: settled.already,
+      amount: JUNK_DEPOSIT_DOLLARS,
+      terms: JUNK_DEPOSIT_TERMS,
+    });
+  } catch (error: any) {
+    console.log('[junk-deposit] complete failed:', error?.message || error);
+    return c.json({ success: false, error: 'Unable to confirm that payment.' }, 500);
+  }
+});
+
+/**
+ * POST /junk-deposit/webhook — the leg that catches the closed tab.
+ *
+ * Forwarded by `stripe-webhooks` AFTER it has verified Stripe's signature,
+ * carrying the original bytes and the service-role key — the shape
+ * `/screening/webhook` and `/store/webhook` already use, and listed public for
+ * the same reason: `intakeActor` resolves no user from a service-role key, so
+ * the wall would answer 401 to a real payment event.
+ *
+ * Knowing the path buys nothing. The route re-verifies the session directly
+ * with Stripe and matches it against the session stored on the payment, so a
+ * forged body cannot make a deposit appear, and a replayed real one is
+ * idempotent.
+ */
+app.post('/make-server-3eae23a6/junk-deposit/webhook', async (c) => {
+  try {
+    const raw = await c.req.text();
+    let event: any;
+    try { event = JSON.parse(raw); } catch {
+      return c.json({ received: false, error: 'Invalid payload.' }, 400);
+    }
+    if (event?.type !== 'checkout.session.completed' && event?.type !== 'checkout.session.async_payment_succeeded') {
+      return c.json({ received: true, ignored: event?.type || 'unknown' });
+    }
+
+    const object = event?.data?.object || {};
+    const estimateId = String(object?.metadata?.[JUNK_DEPOSIT_METADATA_KEY] || '');
+    const paymentId = String(object?.metadata?.payment_id || '');
+    if (!estimateId) return c.json({ received: true, ignored: 'not a junk deposit' });
+
+    const payment = paymentId ? await kv.get(`payment:${paymentId}`) as any : null;
+    const sessionId = String(object?.id || payment?.stripeCheckoutSessionId || '');
+    if (!sessionId) return c.json({ received: true, error: 'No session to verify.' });
+
+    /* Re-verified with Stripe rather than trusted from the body. */
+    const session = await retrieveStripeCheckoutSession(
+      sessionId,
+      (payment?.paymentRail as StripeAccount) || 'services',
+    );
+    if (payment?.stripeCheckoutSessionId && session?.id !== payment.stripeCheckoutSessionId) {
+      return c.json({ received: true, error: 'That session does not belong to this deposit.' });
+    }
+
+    const settled = await settleJunkDeposit({ paymentId, session, estimateId });
+    if (!settled.ok) return c.json({ received: true, error: settled.error });
+    return c.json({ received: true, estimateId, duplicate: settled.already });
+  } catch (error: any) {
+    console.log('[junk-deposit] webhook error:', error?.message || error);
+    /* 500 so Stripe retries. Swallowing this would drop a real payment. */
+    return c.json({ received: false, error: 'Webhook processing failed.' }, 500);
+  }
 });
 
 // Public: customer approves or rejects a quote via its share token.
@@ -17870,8 +22670,58 @@ app.post('/make-server-3eae23a6/quotes/by-token/:token/sign', async (c) => {
       }
     }
 
-    const updated = { ...quote, ...agreed, status: decision, signature: { signerName: body.signerName || quote.customerName || 'Customer', signatureData: body.signatureData || null, signedAt: now, decision }, updatedAt: now };
+    /*
+     * BOTH FIELDS, for the reason `depositAcceptance.ts` states at length: the
+     * quote editor reads `approvalStatus` and this wrote only `status`.
+     * Measured 2026-12-01 across every quote in production — two carried a
+     * real signature and NONE carried `approvalStatus`, so the eleven places
+     * the editor gates on it had never once been true.
+     */
+    const updated = { ...quote, ...agreed, status: decision, approvalStatus: decision, signature: { signerName: body.signerName || quote.customerName || 'Customer', signatureData: body.signatureData || null, signedAt: now, decision }, updatedAt: now };
     await kv.set(`quote:${quote.id}`, updated);
+
+    /**
+     * AND THE COPY THE EDITOR READS, which this route used to leave behind.
+     *
+     * The quote lives twice — `quote:<id>` here, and
+     * `pipeline_<workRequestId>.quote`, which the editor and the PDF read.
+     * Signing wrote only this one, so the office copy never learned what the
+     * customer agreed to. Measured on Michael Saverse: agreedTotal 51,269.18
+     * on one copy and 0 on the other, on a quote he had already paid a
+     * $17,000 deposit against. The editor therefore re-resolved his discount
+     * from the live grant every time it drew his schedule — the one thing
+     * `contractTotalOf` says must never happen: "a grant that expires next
+     * month must not change the price of a job somebody already agreed to."
+     *
+     * Only the ACCEPTANCE travels: the decision, the signature and the
+     * agreed figures. Never the pricing — copying a quote wholesale between
+     * these two records is how a sent quote once got overwritten by a
+     * cached draft.
+     *
+     * Matched on the quote id rather than on `workRequestId`, which is not
+     * always set; the deposit path already proved this way round. A failure
+     * must not fail the signature — their decision is recorded above, and a
+     * log line is how we find out.
+     */
+    try {
+      const agreement = acceptanceStampOf(updated);
+      if (agreement) {
+        const rows = (await kv.getByPrefix(`pipeline_`)) as any[] || [];
+        for (const row of rows) {
+          if (!row?.id || String(row?.quote?.id || "") !== String(quote.id)) continue;
+          if (stampAlreadyApplied(row.quote, agreement)) continue;
+          await kv.set(`pipeline_${row.id}`, {
+            ...row,
+            quote: withAcceptanceStamp(row.quote, agreement),
+            updatedAt: now,
+            lastModified: now,
+          });
+          console.log(`[sign] pipeline ${row.id} learned the agreement on ${quote.id}`);
+        }
+      }
+    } catch (err: any) {
+      console.error(`[sign] could not mirror the agreement on ${quote.id}:`, err?.message || err);
+    }
     if (decision === 'approved' && quote.landlordEmail) {
       notifyRecipient(String(quote.landlordEmail), 'lease_signed', {
         subject: `Quote ${quote.quoteNumber || quote.id} approved`,
@@ -19674,9 +24524,40 @@ app.post('/make-server-3eae23a6/qr-codes', async (c) => {
    * every time, so refusing the request would cost somebody every code they
    * have.
    */
+  /*
+   * DELETIONS ARE RECORDED AND HONOURED. See `QR_DELETED_KEY`: the list is
+   * shared, the whole thing is posted every save, and the client merges on
+   * load — so without this, one device's stale cache quietly re-adds a code
+   * another device deleted.
+   *
+   * The incoming tombstones are merged in rather than replacing, because the
+   * client sends only what IT knows about and another device may have deleted
+   * something since.
+   */
+  const known = sanitizeDeletedIds(await kv.get(QR_DELETED_KEY).catch(() => null));
+  const incoming = sanitizeDeletedIds((body as any)?.deletedIds);
+  const deleted = sanitizeDeletedIds([...incoming, ...known]);
+
   const codes = sanitizeCodes((body as any)?.codes);
-  await kv.set(QR_CODES_KEY, codes);
-  return c.json({ success: true, saved: codes.length });
+  const tombstoned = new Set(deleted);
+  const kept = codes.filter((entry: any) => !tombstoned.has(String(entry?.id)));
+  const refused = codes.length - kept.length;
+
+  /*
+   * Only the tombstones that still matter are stored. One for a code nobody
+   * is trying to re-add any more is just a row growing forever, and an id can
+   * never come back on its own — they are generated per code.
+   */
+  const live = new Set(kept.map((entry: any) => String(entry?.id)));
+  const stillUseful = deleted.filter((id) => !live.has(id));
+
+  await kv.set(QR_CODES_KEY, kept);
+  if (stillUseful.length || known.length) await kv.set(QR_DELETED_KEY, stillUseful);
+
+  if (refused > 0) {
+    console.log(`[qr-codes] refused ${refused} re-add(s) of deleted code(s)`);
+  }
+  return c.json({ success: true, saved: kept.length, refusedDeleted: refused });
 });
 
 /**

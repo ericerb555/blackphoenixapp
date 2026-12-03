@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { API_BASE_URL } from '../lib/apiConfig';
+import { publicAnonKey } from '../utils/supabase/info';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -493,7 +494,7 @@ export default function ShopIntelligenceSuite({ onSendToCreatorStudio }: Props) 
     try {
       const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/market-alerts/preferences`, {
         method: 'POST',
-        headers: { Authorization: `Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBsenN2end3Y2RvcG5hd3Rpd3ptIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk1NTczMTIsImV4cCI6MjA4NTEzMzMxMn0.HcaTHZrVUG1qWfHnKr7ItKOHrDhDWoDaPFG46O1lu6o`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${publicAnonKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: alertEmail, phone: alertPhone, urgencyLevel: alertUrgency }),
       });
       if (res.ok) toast.success('✅ Alert preferences saved! You\'ll receive email & SMS alerts for new trending products.');
@@ -510,7 +511,7 @@ export default function ShopIntelligenceSuite({ onSendToCreatorStudio }: Props) 
     try {
       const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/market-alerts/send`, {
         method: 'POST',
-        headers: { Authorization: `Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBsenN2end3Y2RvcG5hd3Rpd3ptIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk1NTczMTIsImV4cCI6MjA4NTEzMzMxMn0.HcaTHZrVUG1qWfHnKr7ItKOHrDhDWoDaPFG46O1lu6o`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${publicAnonKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ product: alert.product, spike: alert.spike, category: alert.category, reason: alert.reason, urgency: alert.urgency, revenue: alert.revenue }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1370,12 +1371,18 @@ export default function ShopIntelligenceSuite({ onSendToCreatorStudio }: Props) 
                   <div className="flex flex-col items-end gap-2 flex-shrink-0">
                     <p className="text-xs text-gray-600">Last active: {comp.lastActive}</p>
                     <div className="flex gap-2">
-                      <button onClick={() => toast.success('Competitor alert set — you\'ll be notified when they post new products')}
-                        className="px-3 py-1.5 bg-[#0A0A0A] border border-[#2A2A2A] hover:border-orange-500/30 text-gray-400 hover:text-white rounded-lg text-xs font-semibold transition">
+                      {/* Said an alert had been set and a report produced.
+                          Neither existed, and the competitor these act on is
+                          one of the invented ones the banner at the top of this
+                          screen describes — so "you'll be notified when they
+                          post new products" promised a notification about a
+                          shop that does not exist. */}
+                      <button disabled title="Watching a competitor needs a connected analytics source, which is still to be built."
+                        className="px-3 py-1.5 bg-[#0A0A0A] border border-[#2A2A2A] text-gray-500 rounded-lg text-xs font-semibold transition opacity-50 cursor-not-allowed">
                         Watch
                       </button>
-                      <button onClick={() => toast.success('Competitor analysis report generated')}
-                        className="px-3 py-1.5 bg-orange-600/20 border border-orange-500/30 text-orange-400 hover:bg-orange-600/30 rounded-lg text-xs font-semibold transition">
+                      <button disabled title="Competitor reports need a connected analytics source, which is still to be built."
+                        className="px-3 py-1.5 bg-orange-600/10 border border-orange-500/20 text-orange-400/60 rounded-lg text-xs font-semibold transition opacity-50 cursor-not-allowed">
                         Analyze
                       </button>
                     </div>
@@ -1423,9 +1430,14 @@ export default function ShopIntelligenceSuite({ onSendToCreatorStudio }: Props) 
                       ))}
                     </div>
                   </div>
+                  {/* Said the template had been sent to Creator Studio.
+                      Nothing was sent, and the style is one of the worked
+                      examples — Creator Studio would have been handed an
+                      invented format and told it came from analytics. */}
                   <button
-                    onClick={() => toast.success(`${insight.style} template sent to Creator Studio`)}
-                    className="flex items-center gap-2 px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold transition flex-shrink-0">
+                    disabled
+                    title="Sending a style to Creator Studio has not been built yet — the styles here are worked examples."
+                    className="flex items-center gap-2 px-4 py-2 bg-orange-600 text-white rounded-xl text-xs font-bold transition flex-shrink-0 opacity-50 cursor-not-allowed">
                     <Play className="w-3.5 h-3.5" /> Use This Style
                   </button>
                 </div>

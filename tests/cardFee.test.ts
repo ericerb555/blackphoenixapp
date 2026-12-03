@@ -19,16 +19,65 @@ import {
 
 /* ── the money ───────────────────────────────────────────────────────────── */
 
-test('three per cent of the transaction, on a card', () => {
-  assert.equal(cardFeeFor(100, 'card'), 3);
-  assert.equal(cardFeeFor(1000, 'card'), 30);
+test('A FLAT 3% OF THE TRANSACTION PLUS 30 CENTS, on a card', () => {
+  /*
+   * Eric, 2026-11-30: *"flat 3"*.
+   *
+   * It was 2.9% + 30c for most of that day, which is what Stripe charges —
+   * and that is exactly why it under-recovered: Stripe takes its percentage of
+   * the WHOLE charge, surcharge included, while this is computed on the base.
+   * A $17,000 deposit collected $493.30 against a $507.61 fee, so the company
+   * ate $14.31.
+   *
+   * Flat 3% closes that and slightly over-recovers instead: about 13 cents per
+   * $1,000 above roughly $67. Eric chose it over the exact gross-up with those
+   * figures in front of him, and the module header records the trade-off.
+   */
+  assert.equal(cardFeeFor(100, 'card'), 3.30);
+  assert.equal(cardFeeFor(1000, 'card'), 30.30);
+  assert.equal(cardFeeFor(5, 'card'), 0.45);
 });
 
-test('rounded to the cent, once', () => {
-  // 3% of 49.99 is 1.4997 — a figure rendered to two places from four is a
-  // total that misses by a penny.
-  assert.equal(cardFeeFor(49.99, 'card'), 1.5);
-  assert.equal(cardFeeFor(0.33, 'card'), 0.01);
+test('and it now covers what Stripe takes, which is the point of the change', () => {
+  /*
+   * The regression this is here to catch is the one that cost $14.31: a
+   * surcharge computed so that the TOTAL CHARGED, minus Stripe's own 2.9% + 30c
+   * on that total, still leaves the amount the job was priced at.
+   *
+   * Stripe's rate is hard-coded here deliberately. It is THEIR number, not
+   * ours, and writing it as a literal is what makes this a test of our
+   * surcharge against their fee rather than a tautology.
+   */
+  const STRIPE_RATE = 0.029;
+  const STRIPE_FIXED = 0.30;
+
+  for (const amount of [100, 1000, 5000, 17000]) {
+    const surcharge = cardFeeFor(amount, 'card');
+    const charged = Math.round((amount + surcharge) * 100) / 100;
+    const stripeTakes = Math.round((charged * STRIPE_RATE + STRIPE_FIXED) * 100) / 100;
+    assert.ok(
+      charged - stripeTakes >= amount,
+      `on ${amount} the company nets ${(charged - stripeTakes).toFixed(2)}, which is short of ${amount}`,
+    );
+  }
+});
+
+test('the fixed 30 cents is PER TRANSACTION, and dominates a small one', () => {
+  // Worth stating as its own case: on a $5 payment the fixed part is two
+  // thirds of the fee. A flat percentage would have charged 15 cents and
+  // left 30 on the table every time.
+  assert.equal(cardFeeFor(5, 'card'), 0.45);
+  assert.equal(cardFeeFor(1, 'card'), 0.33);
+});
+
+test('rounded to the cent, once — after both parts are added', () => {
+  // Rounding the percentage and the fixed fee separately can land a cent away
+  // from the figure, and a surcharge that does not add up to a whole number of
+  // cents is a total that does not add up at all. 1.80 and not 1.75 since the
+  // rate went to a flat 3%: 3% of 49.99 is 1.4997, plus the fixed 30 cents,
+  // rounded once.
+  assert.equal(cardFeeFor(49.99, 'card'), 1.80);
+  assert.equal(cardFeeFor(0.33, 'card'), 0.31);
   for (const amount of [1, 7.77, 123.45, 9999.99]) {
     const fee = cardFeeFor(amount, 'card');
     assert.equal(fee, Math.round(fee * 100) / 100, `${amount} produced sub-cent precision`);
@@ -81,10 +130,38 @@ test('a negative amount is never a negative fee', () => {
 /* ── the words ───────────────────────────────────────────────────────────── */
 
 test('the label is derived from the rate, not typed twice', () => {
-  assert.equal(CARD_FEE_LABEL, '3%');
+  assert.equal(CARD_FEE_LABEL, '3% + $0.30');
   assert.equal(CARD_FEE_RATE, 0.03);
-  assert.match(CARD_FEE_LINE, /3%/);
-  assert.match(CARD_FEE_NOTICE, /3%/);
+  assert.match(CARD_FEE_LINE, /3% \+ \$0\.30/);
+  assert.match(CARD_FEE_NOTICE, /3% \+ \$0\.30/);
+});
+
+test('WHAT IS PRINTED IS WHAT IS CHARGED, whatever the rate becomes', () => {
+  /*
+   * THE DURABLE FORM OF A TEST THAT USED TO SAY "never prints 3%".
+   *
+   * That version existed because the rate was 2.9% and the documents said 3%,
+   * so printing "3%" was an untruth that read as correct to everyone. The rate
+   * is 3% now, which makes "3%" the honest figure and the old assertion the
+   * wrong shape — it would fail on a correct notice.
+   *
+   * So this asserts the invariant underneath both: every sentence shown to a
+   * customer quotes the rate that is actually charged, derived from the
+   * constant rather than typed. It holds at 2.9%, at 3%, and at whatever Eric
+   * sets next.
+   */
+  const charged = Number((CARD_FEE_RATE * 100).toFixed(2)) + '%';
+  for (const s of [CARD_FEE_LABEL, CARD_FEE_LINE, CARD_FEE_NOTICE]) {
+    assert.ok(s.includes(charged), `does not quote the charged rate (${charged}): ${s}`);
+  }
+
+  /* And no sentence quotes a DIFFERENT percentage alongside it. */
+  for (const s of [CARD_FEE_LABEL, CARD_FEE_LINE, CARD_FEE_NOTICE]) {
+    const quoted = (s.match(/\d+(\.\d+)?%/g) || []);
+    for (const q of quoted) {
+      assert.equal(q, charged, `quotes ${q} as well as ${charged}: ${s}`);
+    }
+  }
 });
 
 /**

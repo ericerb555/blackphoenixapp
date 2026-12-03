@@ -128,6 +128,8 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
   const [notes, setNotes] = useState('');
   /** 'Everything but the bed.' The only typed text that changes what is priced. */
   const [scope, setScope] = useState('');
+  /** Where the job is, for the drive. Five digits or nothing — see the field. */
+  const [zip, setZip] = useState('');
   const [agreed, setAgreed] = useState(false);
   const [signedName, setSignedName] = useState(customerName || '');
   const [busy, setBusy] = useState(false);
@@ -138,6 +140,33 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
   /** Who to ask for and what to dial, when there is no account to take it from. */
   const [anonName, setAnonName] = useState('');
   const [anonPhone, setAnonPhone] = useState('');
+  /*
+   * Eric, 2026-12-02: "can we please make sure when someone wants a request
+   * for junk removal we get a location address full name phone and email
+   * with a description".
+   *
+   * The form collected a name, a phone and a postcode. The server requires
+   * all five now, so these two have to exist here or every request is
+   * refused — the two halves deploy together.
+   */
+  const [anonEmail, setAnonEmail] = useState('');
+  const [anonAddress, setAnonAddress] = useState('');
+  /** Their own read-only link, handed over the moment they ask. */
+  const [portalUrl, setPortalUrl] = useState<string | null>(null);
+  /**
+   * Why the last attempt did not price, kept on the page.
+   *
+   * The refusals this route gives are not errors in the usual sense — the
+   * daily one reads "That is 3 free prices today. Create a free account to
+   * keep pricing jobs — and take 5% off the one you book." That is an
+   * OFFER, and it was being shown in a toast with no duration set, so it
+   * appeared for a few seconds and left somebody looking at a form that
+   * had apparently done nothing.
+   *
+   * A toast is right for "try again in a moment". It is wrong for the one
+   * message on this page that asks for the sale.
+   */
+  const [refusal, setRefusal] = useState<string | null>(null);
 
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const libraryRef = useRef<HTMLInputElement | null>(null);
@@ -172,6 +201,7 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
     }
 
     setBusy(true);
+    setRefusal(null);
     setEstimate(null);
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -282,6 +312,7 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
         headers: await authedHeadersOrAnon(publicAnonKey, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           images, notes, scope, mediaRefs,
+          zip: zip.trim() || undefined,
           linkToken: linkToken || undefined,
           agreedToAttestation: true,
           signedName: signedName.trim(),
@@ -294,7 +325,9 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
       toast.success('Here is your estimate.');
     } catch (err: any) {
       console.error('[TrashEstimate]', err);
-      toast.error(err?.message || 'Could not price that. Try again, or send fewer pictures.');
+      const why = err?.message || 'Could not price that. Try again, or send fewer pictures.';
+      setRefusal(why);
+      toast.error(why);
     } finally {
       setBusy(false);
       setStage('');
@@ -327,17 +360,59 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
     try {
       const res = await fetch(`${SERVER}/trash-estimator/confirm-anonymous`, {
         method: 'POST',
-        headers: await authedHeaders({ 'Content-Type': 'application/json' }),
+        /*
+         * THE SAME BUG AS THE PRICING CALL, IN THE FUNCTION NAMED FOR IT.
+         *
+         * This is `askWithoutAccount`, and it asked `authedHeaders` for a
+         * session. That helper throws rather than falling back, so pressing
+         * "Ask us to confirm it" without an account produced "Your session
+         * has expired. Sign in again to continue." — to somebody who had
+         * never signed in and never could, on the one button that turns a
+         * stranger into a lead.
+         *
+         * The note above the pricing call describes this exact failure and
+         * the fix that was applied there. This call was missed, which is why
+         * the whole anonymous path priced a job perfectly and then refused to
+         * take the caller’s name. Found by using the site as a new customer:
+         * the estimate reached the server, came back priced at a range just
+         * over a thousand dollars, and the next button said the session had
+         * expired.
+         *
+         * The server route is built for exactly this caller — it refuses an
+         * estimate that already has a customerEmail and meters per IP per
+         * day. It never needed a session.
+         */
+        headers: await authedHeadersOrAnon(publicAnonKey, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           estimateId: estimate.id,
           name: anonName,
           phone: anonPhone,
+          email: anonEmail,
+          address: anonAddress,
+          zip: zip.trim() || undefined,
+          /*
+           * The description, from whichever box they actually filled in. The
+           * notes field is where somebody explains the pile; `scope` is what
+           * they listed on the capture screen. The server needs twenty
+           * characters of it and does not care which box it came from.
+           */
+          description: notes.trim() || scope.trim(),
           message: notes,
         }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) throw new Error(data?.error || `That did not send (${res.status}).`);
       setEstimate(data.estimate);
+      /*
+       * THEIR OWN LINK, SHOWN NOW, BECAUSE TODAY WE CANNOT SEND IT.
+       *
+       * Most callers on this path leave a phone and no email, and texting is
+       * still waiting on carrier approval — so the moment they press this is
+       * the only chance to hand them the portal. On screen they can bookmark
+       * it or copy it to themselves. Once texts are live this becomes a
+       * convenience rather than the delivery mechanism.
+       */
+      if (data.portalUrl) setPortalUrl(String(data.portalUrl));
       toast.success('Sent to the office', {
         description: 'We have your estimate and the pictures. Somebody will call you.',
       });
@@ -356,7 +431,7 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
       const res = await fetch(`${SERVER}/trash-estimator/estimates/${estimate.id}/ask-us-to-confirm`, {
         method: 'POST',
         headers: await authedHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ message: notes }),
+        body: JSON.stringify({ message: notes, zip: zip.trim() || undefined }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) throw new Error(data?.error || `That did not send (${res.status}).`);
@@ -386,9 +461,21 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
               range {money(estimate.cost?.low || 0)} – {money(estimate.cost?.high || 0)}
             </span>
           </div>
+          {/*
+            Crew hours only when we were sent them.
+
+            They are the divisor for the labour rate, so a customer copy of
+            an estimate arrives without them — see `withoutRateCard` in
+            `estimatePortal.ts`. Staff pricing a job in the field still get
+            them, and the line reads correctly either way rather than printing
+            "undefined crew hours" to the one audience that must not see it.
+          */}
           <p className="mt-2 text-sm text-gray-400">
             About {estimate.volumeCuYd?.likely} cubic yards · {estimate.loads} truck
-            {estimate.loads === 1 ? '' : 's'} · {estimate.labourHours} crew hours
+            {estimate.loads === 1 ? '' : 's'}
+            {Number.isFinite(Number(estimate.labourHours))
+              ? ` · ${estimate.labourHours} crew hours`
+              : ''}
           </p>
           <p className="mt-1 text-xs text-gray-500">
             Valid until {String(estimate.validUntil || '').slice(0, 10)}. This is an estimate from your
@@ -523,7 +610,16 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
                       {l.label}
                       <span className="block text-[10px] text-gray-600">{l.from}</span>
                     </td>
-                    <td className="p-3 text-right text-gray-400 whitespace-nowrap">{l.quantity} {l.unit}</td>
+                    {/*
+                      A line with no quantity is the merged one: labour,
+                      loading and disposal in one amount, because an amount
+                      beside its quantity IS the rate it was worked out
+                      from. The trip, the minimum and the per-item
+                      surcharges keep theirs.
+                    */}
+                    <td className="p-3 text-right text-gray-400 whitespace-nowrap">
+                      {l.quantity == null ? '' : `${l.quantity} ${l.unit || ''}`}
+                    </td>
                     <td className="p-3 text-right font-bold text-white whitespace-nowrap">{money(l.cost)}</td>
                   </tr>
                 ))}
@@ -570,11 +666,23 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
             * for want of a session and, past that, answers "No such
             * estimate" because the route scopes to customerEmail.
             *
-            * signupOffer is the server saying "this caller has no account",
-            * which is exactly the question being asked here. One rule covers
-            * the link visitor, the anonymous visitor and the customer.
+            * `anonymous` is the server saying "this caller had no account",
+            * which is the question being asked here.
+            *
+            * It used to read `signupOffer` for that, on the reasoning that
+            * the offer only exists for somebody without an account. True,
+            * and not the whole truth: `signupOfferFor` also returns null
+            * when the job needs a site visit, and when the band is not
+            * finite. So an anonymous visitor whose job needed a visit was
+            * indistinguishable from a customer, and got the button that
+            * throws for want of a session — the precise failure the note
+            * above this one was written about, arriving by a second route.
+            *
+            * `signupOffer` is kept in the test so an older stored estimate,
+            * saved before the server sent `anonymous`, still shows the
+            * right button.
             */}
-          {estimate.signupOffer || linkToken ? (
+          {estimate.anonymous || estimate.signupOffer || linkToken ? (
             /*
              * Only when the green offer block above is absent.
              *
@@ -602,14 +710,28 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
              * in front of booking a job.
              */
             estimate.confirmationRequestedAt ? (
-              <p className="flex-1 rounded-xl text-center text-sm font-bold text-emerald-300"
-                 style={{ background: 'rgba(16,185,129,0.1)', padding: '12px 16px' }}>
-                We have it — we will call you
-              </p>
+              <div className="flex-1 space-y-2">
+                <p className="rounded-xl text-center text-sm font-bold text-emerald-300"
+                   style={{ background: 'rgba(16,185,129,0.1)', padding: '12px 16px' }}>
+                  We have it — we will call you
+                </p>
+                {portalUrl && (
+                  <div className="rounded-xl p-3" style={{ border: '1px solid rgba(255,255,255,0.15)' }}>
+                    <p className="text-xs text-gray-400">
+                      Keep this link to check on it — no account needed.
+                    </p>
+                    <a href={portalUrl}
+                       className="mt-1 block break-all text-sm font-semibold text-[#ea580c] underline underline-offset-4">
+                      {portalUrl}
+                    </a>
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="flex-1 space-y-2">
                 <p className="text-xs text-gray-400">
-                  Want us to confirm this price? Leave a name and a number — no account needed.
+                  Want us to confirm this price? Tell us where the job is and how to
+                  reach you — no account needed.
                 </p>
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <input
@@ -627,6 +749,63 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
                     className="flex-1 rounded-xl text-base text-white"
                     style={{ background: '#0a0a0a', border: '1px solid #2a2a2a', padding: '12px 14px' }}
                   />
+                </div>
+                {/*
+                  THE ADDRESS AND THE EMAIL, both required by the server.
+
+                  Full width rather than beside each other: an address is long,
+                  and this is read on a phone in somebody's basement. The
+                  address asks for the number explicitly because that is what
+                  the server checks for — a town on its own cannot be driven to,
+                  and `locationOf` records what happens when a bare region is
+                  treated as a place.
+                */}
+                <div className="flex flex-col gap-2">
+                  <input
+                    value={anonAddress}
+                    onChange={(e) => setAnonAddress(e.target.value)}
+                    placeholder="Street address — number, street, town"
+                    autoComplete="street-address"
+                    className="w-full rounded-xl text-base text-white"
+                    style={{ background: '#0a0a0a', border: '1px solid #2a2a2a', padding: '12px 14px' }}
+                  />
+                  <input
+                    value={anonEmail}
+                    onChange={(e) => setAnonEmail(e.target.value)}
+                    placeholder="Email — we send the confirmed price here"
+                    inputMode="email"
+                    autoComplete="email"
+                    className="w-full rounded-xl text-base text-white"
+                    style={{ background: '#0a0a0a', border: '1px solid #2a2a2a', padding: '12px 14px' }}
+                  />
+                  {/*
+                    Asked a second time, and ONLY if the price was produced
+                    without one.
+
+                    This is the last moment anybody learns where a lead is
+                    before the office rings it. Somebody who skipped the field
+                    on the capture screen is about to become a job on a
+                    schedule, and a lead with no location cannot be judged for
+                    the drive — which is the whole reason Eric asked for a
+                    postcode. Asking twice for something optional beats
+                    dispatching blind.
+
+                    It does not re-price anything. The server records it and
+                    leaves the figure alone; changing the number at the moment
+                    somebody agrees to it is the one thing this flow must not
+                    do.
+                  */}
+                  {!estimate.zip && (
+                    <input
+                      value={zip}
+                      onChange={(e) => setZip(e.target.value.replace(/[^\d-]/g, '').slice(0, 10))}
+                      placeholder="ZIP"
+                      inputMode="numeric"
+                      autoComplete="postal-code"
+                      className="w-full rounded-xl text-base text-white sm:w-28"
+                      style={{ background: '#0a0a0a', border: '1px solid #2a2a2a', padding: '12px 14px' }}
+                    />
+                  )}
                 </div>
                 <button
                   onClick={() => void askWithoutAccount()}
@@ -778,6 +957,42 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
           />
         </label>
 
+        {/*
+          Where it is, to the postcode and no further.
+
+          Eric, 2026-12-01: *"ask for zip do to traveling range and we can add
+          another fee for range"*.
+
+          A POSTCODE AND NOT AN ADDRESS, AND NOT REQUIRED
+
+          The question being asked is how far the truck is driving, and a
+          postcode answers it to within a couple of miles. A street address is
+          the field people abandon a form over, and this form's whole promise
+          is a number without signing up — so it stays optional: no postcode
+          means no travel line, exactly as it was before this existed. The
+          exact address is collected later, when there is a job to dispatch.
+
+          `inputMode="numeric"` brings up the number pad on a phone, which is
+          most of who uses this. `text-base`, like everything else focusable
+          here — see the note at the top of this file on iOS zoom.
+        */}
+        <label className="block pt-2">
+          <span className="text-sm font-black text-white">What ZIP code is it in?</span>
+          <span className="block text-xs text-gray-400">
+            So we can work out the drive. Leave it blank if you would rather not say — we will
+            price the pile and sort the travel out when we talk.
+          </span>
+          <input
+            value={zip}
+            onChange={(e) => setZip(e.target.value.replace(/[^\d-]/g, '').slice(0, 10))}
+            inputMode="numeric"
+            autoComplete="postal-code"
+            placeholder="03079"
+            className="mt-2 w-40 rounded-xl text-base text-white bg-transparent"
+            style={{ border: '1px solid rgba(234,88,12,0.35)', padding: '12px' }}
+          />
+        </label>
+
         <textarea
           value={notes} onChange={(e) => setNotes(e.target.value)} rows={3}
           placeholder="Anything the pictures do not show — stairs, parking, a gate code, what is behind the pile."
@@ -805,6 +1020,22 @@ export default function TrashEstimatePanel({ customerName, onNavigate, linkToken
           style={{ border: '1px solid rgba(255,255,255,0.15)' }}
         />
       </div>
+
+      {refusal && (
+        <div className="rounded-xl p-4"
+             style={{ background: 'rgba(234,179,8,0.08)', border: '1px solid rgba(234,179,8,0.35)' }}>
+          <p className="text-sm text-white">{refusal}</p>
+          {onNavigate && /account/i.test(refusal) && (
+            <button
+              onClick={() => onNavigate('signup')}
+              className="mt-3 rounded-lg px-4 py-2 text-sm font-black text-black"
+              style={{ background: 'linear-gradient(135deg,#f97316,#ea580c)' }}
+            >
+              Create a free account
+            </button>
+          )}
+        </div>
+      )}
 
       <button
         onClick={submit}

@@ -21,6 +21,7 @@ import { PortalDocumentVault } from './PortalDocumentVault';
 import PortalSettings from './PortalSettings';
 import { API_BASE_URL } from '../../lib/apiConfig';
 import { useAuth } from '../../contexts/AuthContext';
+import MyPaymentsPanel from '../payments/MyPaymentsPanel';
 
 class Safe extends Component<{ children: ReactNode }, { err: boolean }> {
   state = { err: false };
@@ -382,6 +383,22 @@ export default function PropertyManagerPortalView() {
 
         {tab === 'payments' && (
           <div className="space-y-4">
+            {/*
+              PAYMENTS AND WHAT IS STILL TO COME.
+
+              Eric, 2026-11-30: "update all poratls to track payments and
+              upcomming payments as well".
+
+              The same panel and the same route as the customer portal, and
+              the same tested module the pipeline reads — so this account's
+              figures cannot disagree with what the office sees. The invoice
+              and payment lists below answer "what has this account been
+              billed"; this answers "where has my project's money got to",
+              which a quote deposit never appeared in because it raises no
+              invoice.
+            */}
+            <MyPaymentsPanel email={email} heading="Work you have paid for" showHistory={false} />
+
             <div><h2 className="text-xl font-bold">Payments & Invoices</h2><p className="mt-1 text-sm text-gray-400">Your property-management account’s verified payment and invoice activity.</p></div>
             <div className="bg-[#1A1A1A] border border-[#2A2A2A] rounded-xl divide-y divide-[#2A2A2A]">
               {paymentsLoading ? <div className="p-8 flex items-center justify-center gap-2 text-sm text-gray-400"><LoaderCircle className="h-4 w-4 animate-spin" /> Loading payment activity…</div> : payments.length === 0 ? <div className="p-8 text-center text-sm text-gray-400">No invoices or payment activity are available for this account yet.</div> : payments.map(p => (

@@ -23,28 +23,47 @@
  *      guaranteed not to be is with the customer they belong to.
  *
  * ACCESS. Everything here reads across customer records — quotes, invoices,
- * contact details — so it is gated to internal staff on the same rule the
- * /customers routes use. Being signed in is not enough; a customer signed into
- * their own portal must not be able to read this. The portal reads its own
+ * contact details — so it is gated to OWNERS AND ADMINISTRATORS on the same
+ * rule the /customers routes use, which is stricter than "works here": see the
+ * note on CUSTOMER_DATA_ROLES. Being signed in is not enough, and neither is
+ * being on the crew; a customer signed into their own portal must not be able
+ * to read this. The portal reads its own
  * documents through a separate, narrower route at the bottom of this file that
  * only ever returns that caller's own files.
  */
-import { Hono } from "npm:hono@4";
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { Hono } from "npm:hono@4.13.19";
+import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { readWorkRequests, workRequestBelongsTo } from "./workRequestStore.ts";
-import { trustedRole } from "./trustedRole.ts";
+import { trustedRole, ADMIN_ROLE_SET } from "./trustedRole.ts";
 import { CRM_CONTACTS_KEY } from "./crmContacts.ts";
+import { quoteTotal } from "./quoteTotal.ts";
 
 const app = new Hono();
 
 const BUCKET = "make-3eae23a6-project-files";
 
-/** Same set the intake routes treat as internal staff. */
-const STAFF_ROLES = new Set([
-  "admin", "owner", "super_admin", "superadmin", "staff", "employee",
-  "project_manager", "estimator", "office",
-]);
+/**
+ * THE ADMIN TIER, NOT THE STAFF TIER, AND THAT IS A CHANGE.
+ *
+ * Every route in this file reads customer data: `/context` assembles a whole
+ * dossier on one person — their CRM record, their quotes, their invoices, their
+ * work requests, their designs and their files — and the `/files` routes hand
+ * out signed URLs to what they uploaded.
+ *
+ * This used to be a local set admitting `staff`, `employee`, `estimator`,
+ * `project_manager` and `office`. Eric's rule, 2026-11-29: "no customer data
+ * should ever be searchable or have access by anyone other than owners and
+ * admins of this app." A dossier is the most searchable thing here, so this
+ * reads the shared admin set and nothing of its own.
+ *
+ * `super_admin` and `superadmin` are gone with the local copy. Neither is in
+ * `ADMIN_ROLE_SET` and no account holds either — checked against production,
+ * where the only company-side roles in existence are one `owner` and one
+ * `employee`. If one is ever wanted it belongs in the shared set, once, rather
+ * than in whichever files happened to spell it out.
+ */
+const CUSTOMER_DATA_ROLES = ADMIN_ROLE_SET;
 
 function service() {
   return createClient(
@@ -61,7 +80,7 @@ async function actor(c: any) {
   return data.user;
 }
 
-async function isStaff(user: any): Promise<boolean> {
+async function mayReadCustomerData(user: any): Promise<boolean> {
   if (!user?.id) return false;
   const owners = (Deno.env.get("PLATFORM_OWNER_EMAILS") || "")
     .split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
@@ -69,7 +88,7 @@ async function isStaff(user: any): Promise<boolean> {
 
   // Authority comes from app_metadata only — user_metadata is browser-writable.
   const role = trustedRole(user);
-  if (STAFF_ROLES.has(role)) return true;
+  if (CUSTOMER_DATA_ROLES.has(role)) return true;
 
   /*
    * There is no third source of authority. The env allowlist and the role
@@ -83,11 +102,14 @@ async function isStaff(user: any): Promise<boolean> {
   return false;
 }
 
-/** Staff-only guard for everything except the portal route. */
+/** Owner/admin guard for everything except the portal route. Every handler
+ *  behind it reads customer data — see the note on CUSTOMER_DATA_ROLES. */
 async function requireStaff(c: any, next: any) {
   const user = await actor(c);
   if (!user) return c.json({ error: "Sign in required." }, 401);
-  if (!(await isStaff(user))) return c.json({ error: "Internal access is required." }, 403);
+  if (!(await mayReadCustomerData(user))) {
+    return c.json({ error: "Owner or administrator access is required for customer records." }, 403);
+  }
   c.set("user", user);
   await next();
 }
@@ -135,7 +157,10 @@ app.get("/context", requireStaff, async (c) => {
 
     const quotes = (quotesRaw || []).filter(mine).map((q: any) => ({
       id: q.id, number: q.number, type: q.type, status: q.status,
-      total: q.total ?? null, issueDate: q.issueDate, updatedAt: q.updatedAt,
+      /* Through the shared precedence. `q.total` is legacy and unmaintained —
+         the editor recomputes `totalCost` and leaves `total` at the first draft,
+         so this column showed a figure nobody had quoted since. */
+      total: quoteTotal(q), issueDate: q.issueDate, updatedAt: q.updatedAt,
     }));
 
     const invoices = (invoicesRaw || []).filter(mine).map((i: any) => ({
@@ -398,13 +423,13 @@ app.get("/choice/:ownerKey/:designId", async (c) => {
     const choice = await kv.get(choiceKey(c.req.param("ownerKey"), c.req.param("designId")));
     if (!choice) return c.json({ choice: null });
 
-    // Staff see any choice. A customer sees only their own, so this route
-    // cannot be used to read what somebody else picked.
+    // Owners and admins see any choice. A customer sees only their own, so
+    // this route cannot be used to read what somebody else picked.
     const roleOk = await (async () => {
       const contacts = ((await kv.get(CRM_CONTACTS_KEY)) as any[]) || [];
       const me = contacts.find((x: any) => String(x.email || "").toLowerCase() === String(user.email || "").toLowerCase());
       if (me && String((choice as any).customerId) === String(me.id)) return true;
-      return STAFF_ROLES.has(trustedRole(user));
+      return CUSTOMER_DATA_ROLES.has(trustedRole(user));
     })();
 
     if (!roleOk) return c.json({ choice: null });

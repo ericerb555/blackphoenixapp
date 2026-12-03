@@ -112,3 +112,121 @@ test('an invoice with no job belongs to no job, not to every job', () => {
   assert.equal(byJob.size, 0,
     'the two invoices in production carry no project_id; they must not attach themselves to something');
 });
+
+/* ── money that arrives without an invoice ───────────────────────────────── */
+
+/**
+ * ERIC'S DEMO QUOTE, 2026-11-30. Paid in full, reported as nothing paid.
+ *
+ * "the paid amount is shown as 0.00 and it fully paid can we make sure
+ * everywhere in the app is synced to when payments hit we can not have miss
+ * matching amounts this is very important."
+ *
+ * $10 quote, two $5 draws, both settled, both with payment records — and the
+ * panel read `Paid 0.00`, because a draw paid from a quote link raises NO
+ * invoice and every figure here came from invoices. Worse, `Still to bill`
+ * showed the whole $10, which is the screen inviting the double charge he
+ * named next: "i should not be able to bill out something already paid."
+ */
+const draw = (amount: number, over: Record<string, unknown> = {}) =>
+  ({ amount, status: 'paid', ...over });
+
+test("A QUOTE PAID BY ITS DRAWS READS AS PAID, not as nothing", () => {
+  const f = jobFinancials(10, [], [draw(5), draw(5)]);
+  assert.equal(f.paid, 10);
+  assert.equal(f.directPaid, 10);
+  assert.equal(f.invoiced, 0, 'no invoice was ever raised, and that is fine');
+  assert.equal(f.stillToCollect, 0, 'they owe nothing');
+});
+
+test('AND IT IS NOT STILL BILLABLE', () => {
+  const f = jobFinancials(10, [], [draw(5), draw(5)]);
+  assert.equal(f.toInvoice, 0, 'nothing left to bill — the money is in');
+});
+
+test('a part-paid schedule bills only the rest', () => {
+  const f = jobFinancials(10, [], [draw(5)]);
+  assert.equal(f.paid, 5);
+  assert.equal(f.stillToCollect, 5);
+  assert.equal(f.toInvoice, 5, 'the unpaid half only');
+});
+
+test('A PAYMENT AGAINST AN INVOICE IS NOT COUNTED TWICE', () => {
+  /*
+   * The invoice already carries it in `paid_amount`. Counting both would
+   * report double the money — a worse mismatch than the one being fixed.
+   */
+  const f = jobFinancials(
+    1000,
+    [{ total_amount: 1000, paid_amount: 400, balance_due: 600 }],
+    [draw(400, { invoiceId: 'inv-1' })],
+  );
+  assert.equal(f.paid, 400, 'once, not 800');
+  assert.equal(f.directPaid, 0);
+  assert.equal(f.stillToCollect, 600);
+});
+
+test('snake_case invoice_id keeps a payment out of the direct total too', () => {
+  const f = jobFinancials(100, [], [draw(50, { invoice_id: 'inv-2' })]);
+  assert.equal(f.directPaid, 0);
+});
+
+test('ONLY MONEY THAT ARRIVED COUNTS', () => {
+  // A started checkout is an intention. Counting it would report money the
+  // bank has never seen, which is how a job looks paid and is not.
+  for (const status of ['pending_confirmation', 'processing', 'failed', 'expired', 'demo', '']) {
+    const f = jobFinancials(10, [], [draw(5, { status })]);
+    assert.equal(f.directPaid, 0, status || '(blank)');
+    assert.equal(f.stillToCollect, 10, status || '(blank)');
+  }
+  for (const status of ['paid', 'completed', 'succeeded', 'PAID', ' Paid ']) {
+    assert.equal(jobFinancials(10, [], [draw(5, { status })]).directPaid, 5, status);
+  }
+});
+
+test('collecting more than the quote is flagged, not hidden', () => {
+  const f = jobFinancials(10, [], [draw(5), draw(5), draw(5)]);
+  assert.equal(f.paid, 15);
+  assert.equal(f.overInvoiced, true, 'over-collected counts as over-billed');
+  assert.equal(f.stillToCollect, 0, 'never negative — they do not owe us less than nothing');
+  assert.equal(f.toInvoice, -5, 'and the sign still says which way it went');
+});
+
+test('no payments passed at all behaves exactly as before', () => {
+  // The argument is optional; every existing caller must be unaffected.
+  const withNone = jobFinancials(1000, [{ total_amount: 400, paid_amount: 400, balance_due: 0 }]);
+  const withEmpty = jobFinancials(1000, [{ total_amount: 400, paid_amount: 400, balance_due: 0 }], []);
+  assert.deepEqual(withNone, withEmpty);
+  assert.equal(withNone.paid, 400);
+  assert.equal(withNone.directPaid, 0);
+  assert.equal(withNone.toInvoice, 600);
+});
+
+test('rubbish in the payment list is ignored rather than thrown over', () => {
+  const f = jobFinancials(10, [], [null, undefined, {}, draw(5)] as any);
+  assert.equal(f.directPaid, 5);
+});
+
+test('the direct figure may be passed as a NUMBER, for the board', () => {
+  /*
+   * The pipeline holds one `PaymentProgress` per quote rather than the payment
+   * rows — fetching per card would be thirty requests — and that object
+   * already reports `directPaidTotal`, summed by the same rule on the server.
+   * Passing the number keeps the browser from summing payments a second time,
+   * which is the fault this codebase keeps paying for.
+   */
+  const rows = jobFinancials(10, [], [draw(5), draw(5)]);
+  const asNumber = jobFinancials(10, [], 10);
+  assert.equal(asNumber.paid, rows.paid);
+  assert.equal(asNumber.directPaid, rows.directPaid);
+  assert.equal(asNumber.stillToCollect, rows.stillToCollect);
+  assert.equal(asNumber.toInvoice, rows.toInvoice);
+});
+
+test('a nonsense direct figure is nothing, not NaN and not negative', () => {
+  for (const bad of [NaN, -50, 'lots' as any, null, undefined]) {
+    const f = jobFinancials(10, [], bad as any);
+    assert.equal(f.directPaid, 0, String(bad));
+    assert.equal(f.stillToCollect, 10, String(bad));
+  }
+});

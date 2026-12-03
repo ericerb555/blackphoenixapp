@@ -26,14 +26,25 @@
  */
 
 /**
- * The surcharge rate.
+ * The surcharge: a FLAT 3% of the transaction PLUS 30 cents.
  *
- * Card network rules cap a surcharge at the merchant's actual cost of
- * acceptance — commonly around 3% and never more than 4% — so this is a
- * ceiling as well as a price. If the real processing cost ever falls below
- * it, this has to come down with it.
+ * Eric, 2026-11-30: *"flat 3"*, choosing between three options with the
+ * figures from a real $17,000 deposit in front of him. The server copy,
+ * `supabase/functions/server/cardFee.ts`, carries the full reasoning and the
+ * table — this is the same decision and must stay the same number, which
+ * `tests/cardFeeAgrees.test.ts` asserts.
+ *
+ * The short version: 2.9% charged on the BASE under-recovers, because Stripe
+ * takes its percentage of the whole charge including the surcharge. On that
+ * $17,000 deposit the company collected $493.30 against a $507.61 fee and ate
+ * the difference. A flat 3% closes it and slightly over-recovers instead —
+ * about 13 cents per $1,000 above roughly $67 — which is the direction card
+ * network rules care about, and which Eric accepted knowingly.
+ *
+ * The 30 cents is PER TRANSACTION, not per line item.
  */
 export const CARD_FEE_RATE = 0.03;
+export const CARD_FEE_FIXED = 0.30;
 
 /** Payment methods that carry the fee. */
 export const SURCHARGED_METHODS = ['card'] as const;
@@ -62,11 +73,26 @@ export function cardFeeFor(
   if (!methodIsSurcharged(method)) return 0;
   const base = Number(amount);
   if (!Number.isFinite(base) || base <= 0) return 0;
-  return Math.round(base * CARD_FEE_RATE * 100) / 100;
+  /* Rounded ONCE, after both parts are added — rounding the percentage and
+     the fixed fee separately can land a cent away from what the processor
+     takes, and matching it is the point of a capped surcharge. The 30 cents
+     applies only where there is something to charge. */
+  return Math.round((base * CARD_FEE_RATE + CARD_FEE_FIXED) * 100) / 100;
 }
 
-/** `3%`, for putting in a sentence without hard-coding it twice. */
-export const CARD_FEE_LABEL = `${(CARD_FEE_RATE * 100).toFixed(0)}%`;
+/**
+ * `3% + $0.30`, for putting in a sentence without writing it twice.
+ *
+ * Derived, so the notices below cannot drift from the arithmetic above.
+ *
+ * THE TRAILING ZERO IS DROPPED ON PURPOSE. This printed one decimal while the
+ * rate was 2.9%, so that a notice could never read "3%" over a charge of 2.9%.
+ * The rate IS 3% now, so "3%" is the honest figure and "3.0%" is merely odd.
+ * The derivation stays either way: the printed figure comes from the number
+ * that is charged, which is the invariant the tests hold.
+ */
+export const CARD_FEE_LABEL =
+  `${Number((CARD_FEE_RATE * 100).toFixed(2))}% + $${CARD_FEE_FIXED.toFixed(2)}`;
 
 /**
  * The line that appears in a price breakdown.

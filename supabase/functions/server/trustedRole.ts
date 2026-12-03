@@ -33,6 +33,40 @@ export function trustedRole(user: any): string {
     .replace(/[\s-]+/g, '_');
 }
 
+/**
+ * TWO TIERS, AND THE DIFFERENCE BETWEEN THEM MATTERS.
+ *
+ * Eric's rule, 2026-11-29: "no customer data should ever be searchable or have
+ * access by anyone other than owners and admins of this app."
+ *
+ * So a company-side role is not by itself permission to read about a customer.
+ * A crew member clocks in, takes job photos, transfers their own hours and
+ * surveys a deck — none of which requires the contact book, the lead list, the
+ * quote ledger or another person's file store.
+ *
+ *   ADMIN_ROLE_SET  may read and search CUSTOMER data. Owners and admins.
+ *   STAFF_ROLE_SET  works here. Company tools, their own records, their own job.
+ *
+ * ADMIN is a strict subset of STAFF — asserted in
+ * `tests/customerDataAccess.test.ts`, because the two sets drifting apart is
+ * how a tier becomes decorative.
+ */
+
+/**
+ * Who may read customer data.
+ *
+ * This is the set five separate files had each written out for themselves —
+ * `identity.ts` as `INTAKE_ADMIN_ROLES`, `quotes.tsx` as its own `STAFF_ROLES`,
+ * and `trash-estimator.tsx` three times inline. They did not agree: two of them
+ * omitted `platform_owner` and `business_owner`, so the founder's own alternate
+ * role would have been refused by one route and admitted by the next. One
+ * definition, imported, is the only version of this that stays true.
+ */
+export const ADMIN_ROLE_SET = new Set([
+  'owner', 'platform_owner', 'business_owner', 'admin', 'master_admin',
+  'management',
+]);
+
 /** Roles that mean "works for the company", as opposed to a portal guest. */
 export const STAFF_ROLE_SET = new Set([
   'owner', 'platform_owner', 'business_owner', 'admin', 'master_admin',
@@ -43,4 +77,17 @@ export const STAFF_ROLE_SET = new Set([
 /** True when the account holds a company-side role in the trustworthy bag. */
 export function isTrustedStaff(user: any): boolean {
   return STAFF_ROLE_SET.has(trustedRole(user));
+}
+
+/**
+ * True when the account may read customer data.
+ *
+ * Note what this does NOT consult: an email allowlist. `intakeIsAdmin` adds
+ * `PLATFORM_OWNER_EMAILS` on top of this, because the founder must be able to
+ * provision the first portal before any role exists. That belongs at the call
+ * site that needs it, not in the predicate — a role test that quietly also
+ * trusts a list of addresses is two rules wearing one name.
+ */
+export function isTrustedAdmin(user: any): boolean {
+  return ADMIN_ROLE_SET.has(trustedRole(user));
 }

@@ -44,10 +44,42 @@ const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
  * keeps that one fact in one place instead of assuming every return belongs to
  * `/social/callback`.
  */
+/*
+ * EVERY OAUTH PLATFORM THE SOCIAL MODULE CAN START, not just the first three.
+ *
+ * Eric, 2026-11-30, filling in the Threads app: "Redirect Callback URLs …
+ * what do use for these".
+ *
+ * Threads is fully built in `social-media.tsx` — it has an authorise URL, a
+ * token exchange against graph.threads.net, and it sends the user to
+ * `fbRedirectUri("threads")`, which is THIS function. And `threads` was not in
+ * this map, so the return would have been refused at the door as an unknown
+ * provider, after the customer had already approved on Meta's site.
+ *
+ * It was not alone. `social-media.tsx` builds a redirect URI for facebook,
+ * instagram, tiktok, threads, pinterest, mastodon, x, linkedin and
+ * linkedin_company; this map knew three of them. The map was written for the
+ * platforms that existed that day and nothing made it keep up.
+ *
+ * `tests/oauthReturnIsReachable.test.ts` now derives the list from
+ * `social-media.tsx` itself and fails when a platform can start a handshake it
+ * cannot finish — so the next one added breaks a test rather than a customer.
+ *
+ * STILL AN ALLOWLIST, not a passthrough. This function is deliberately
+ * unauthenticated, so it forwards only to paths named here; an arbitrary
+ * provider string cannot be used to aim it at some other route.
+ */
 const DESTINATIONS: Record<string, string> = {
   facebook: '/social/callback/facebook',
   instagram: '/social/callback/instagram',
   tiktok: '/social/callback/tiktok',
+  threads: '/social/callback/threads',
+  pinterest: '/social/callback/pinterest',
+  mastodon: '/social/callback/mastodon',
+  x: '/social/callback/x',
+  linkedin: '/social/callback/linkedin',
+  linkedin_company: '/social/callback/linkedin_company',
+  /* Not a social account, but it arrives the same way and needs the same door. */
   google: '/search-console/callback',
 };
 

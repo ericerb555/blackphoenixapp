@@ -3,9 +3,10 @@
  * Handles employee time entries, GPS tracking, and payroll integration
  */
 
-import { Hono } from "npm:hono@4";
+import { Hono } from "npm:hono@4.13.19";
+import { mayUseJob } from "./jobAccess.ts";
 import { normaliseTrades, sanitiseTrades } from "./employeeTrades.ts";
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { shiftStatus, autoClosePunchOut, blockedFromPayroll, reviewReason, AUTO_CLOSE_AFTER_HOURS } from "./shiftLimits.ts";
 
@@ -192,7 +193,8 @@ function requireAdmin(c: any) {
  * somewhere to bill hours would be offering to bill time to a photograph.
  * Completed requests are dropped for that reason.
  */
-async function allWorkRequests(): Promise<any[]> {
+/** Shared with the receipts route: four stores, derived in one place. */
+export async function allWorkRequests(): Promise<any[]> {
   const buckets = await Promise.all([
     kv.get("all_work_requests"),
     kv.get("work_requests"),
@@ -231,7 +233,43 @@ function workRequestCustomer(r: any): string {
 }
 
 /** Is this work request assigned to this employee? */
-function assignedToEmployee(request: any, employee: any, user: any): boolean {
+/**
+ * THE DAYS THIS PERSON IS ACTUALLY BOOKED ON.
+ *
+ * Eric, 2026-12-01: *"cant the portals attache the active jobs and clock in and
+ * out"*.
+ *
+ * They could not, and this is why. `assignedToEmployee` below matches fields on
+ * the WORK REQUEST — assignedToEmail, assignedTo, assignedEmployeeId and the
+ * rest — because that is what the old assign screen wrote. The crew booking
+ * writes APPOINTMENTS instead, one per person, which is what keeps the diary
+ * and the availability rule honest. So a crew booked for Thursday appeared on
+ * the schedule, on the job and in the office's notification, and not in the
+ * portal of any of the three people going.
+ *
+ * An appointment is the better assignment anyway: it carries the DAY. A work
+ * request field can only say "this is yours", never "you are on it Thursday at
+ * eight", which is the thing somebody opening their portal at seven in the
+ * morning needs.
+ *
+ * Read as an addition rather than a replacement. The old fields still count —
+ * jobs assigned by name in the pipeline are real work and must not vanish
+ * because a newer mechanism exists.
+ */
+async function appointmentsForEmployee(employeeId: string): Promise<any[]> {
+  const rows = await kv.getByPrefix("appointment:").catch(() => []);
+  return ((rows as any[]) || []).filter(
+    (a: any) => a && String(a.employeeId || "") === String(employeeId) && String(a.status || "") !== "cancelled",
+  );
+}
+
+/** Local YYYY-MM-DD, because UTC calls a New Hampshire evening tomorrow. */
+function localDayStamp(when: Date = new Date()): string {
+  return `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, "0")}-${String(when.getDate()).padStart(2, "0")}`;
+}
+
+/** Shared with the receipts route — six field spellings, copied nowhere. */
+export function assignedToEmployee(request: any, employee: any, user: any): boolean {
   const email = String(user?.email || employee?.email || "").toLowerCase();
   const name = String(employee?.name || "").trim().toLowerCase();
 
@@ -250,6 +288,72 @@ function assignedToEmployee(request: any, employee: any, user: any): boolean {
 
   const ids = [request?.assignedEmployeeId, request?.employeeId];
   return Boolean(employee?.id && ids.some((v: any) => String(v || "") === String(employee.id)));
+}
+
+/**
+ * THE KEY A TIME ENTRY IS ACTUALLY FILED UNDER.
+ *
+ * Five routes used to rebuild it: `time_entry_history:<employee>:<date>:<id>`
+ * with the date taken from `new Date(entry.punchIn).toISOString()`. That is the
+ * UTC date, and the entry was not necessarily filed under it — `punch-out`
+ * files under the date it is called on, and a hand-entered day files under the
+ * local date of the shift. Any shift finishing after 7pm in New Hampshire is
+ * already a day apart from its own UTC stamp.
+ *
+ * So `kv.set` with a rebuilt key did not update the entry. It wrote a SECOND
+ * ROW with the same id under a different date, and nothing reads these rows by
+ * id — `hours-summary` and `payroll-report` both sum every row they find. One
+ * approval could therefore pay a shift twice.
+ *
+ * Checked against the live store on 2026-12-01: one history row exists and its
+ * key is already a day away from its UTC punch-in stamp, so the next approval
+ * would have been the first duplicate. No duplicates to clean up yet.
+ *
+ * The fix is to stop guessing. The key is looked up, and only invented when
+ * the entry genuinely has no row yet — and then from the LOCAL date, which is
+ * the convention a human reading a timesheet means.
+ */
+async function historyKeyFor(entry: any): Promise<string> {
+  const employeeId = String(entry?.employeeId || "");
+  const id = String(entry?.id || "");
+  const keys = (await kv.getKeysByPrefix(`time_entry_history:${employeeId}:`).catch(() => [])) as string[];
+  const found = keys.find((k) => k.endsWith(`:${id}`));
+  if (found) return found;
+  const when = new Date(entry?.punchIn || Date.now());
+  const day = Number.isNaN(when.getTime()) ? localDayStamp() : localDayStamp(when);
+  return `time_entry_history:${employeeId}:${day}:${id}`;
+}
+
+/** How recently a row was touched, for picking between two of the same entry. */
+function lastTouched(row: any): string {
+  return [
+    row?.approvedAt, row?.allocationsUpdatedAt, row?.submittedAt, row?.withdrawnAt,
+    row?.reviewedAt, row?.updatedAt, row?.completedAt, row?.enteredAt, row?.createdAt,
+  ].map((v) => String(v || "")).sort().pop() || "";
+}
+
+/**
+ * ONE ROW PER ENTRY, whatever the store holds.
+ *
+ * `historyKeyFor` stops new duplicates being made. This is the other half:
+ * every read of the history goes through here, so a pair that already exists
+ * — from the old rebuilt keys, or from a future mistake — is counted once
+ * rather than paid twice. The most recently touched row wins, because that is
+ * the one carrying the approval or the split.
+ *
+ * A row with no id is passed through untouched rather than dropped. Losing
+ * somebody's hours would be a worse failure than keeping an odd row.
+ */
+function oneRowPerEntry(rows: any[]): any[] {
+  const byId = new Map<string, any>();
+  const idless: any[] = [];
+  for (const row of rows || []) {
+    const id = String(row?.id || "");
+    if (!id) { if (row) idless.push(row); continue; }
+    const seen = byId.get(id);
+    if (!seen || lastTouched(row) >= lastTouched(seen)) byId.set(id, row);
+  }
+  return [...byId.values(), ...idless];
 }
 
 timeTrackingRouter.use("*", async (c, next) => {
@@ -275,7 +379,37 @@ timeTrackingRouter.get("/my-work-orders/:employeeId", async (c) => {
 
     const requests = await allWorkRequests();
     const isAdmin = c.get("admin");
-    const mine = isAdmin ? requests : requests.filter((r) => assignedToEmployee(r, employee, c.get("actor")));
+
+    /*
+     * Booked by appointment as well as assigned by field. See
+     * `appointmentsForEmployee`: the crew booking writes one appointment per
+     * person, so without this a crew sees none of the jobs they are going to.
+     */
+    const mineByAppointment = await appointmentsForEmployee(employeeId);
+    const bookedJobIds = new Set(
+      mineByAppointment
+        .map((a: any) => String(a.workRequestId || a.estimateId || ""))
+        .filter(Boolean),
+    );
+    /* The soonest day each job is booked for, so the portal can lead with
+       today rather than making somebody read a list to find it. */
+    const nextDayByJob = new Map<string, { date: string; time: string }>();
+    for (const a of mineByAppointment) {
+      const jobId = String(a.workRequestId || a.estimateId || "");
+      if (!jobId || !a.date) continue;
+      const seen = nextDayByJob.get(jobId);
+      if (!seen || String(a.date) < seen.date) {
+        nextDayByJob.set(jobId, { date: String(a.date), time: String(a.time || "") });
+      }
+    }
+
+    const mine = isAdmin
+      ? requests
+      : requests.filter((r) => (
+        assignedToEmployee(r, employee, c.get("actor")) || bookedJobIds.has(String(r.id))
+      ));
+
+    const today = localDayStamp();
 
     return c.json({
       success: true,
@@ -285,7 +419,27 @@ timeTrackingRouter.get("/my-work-orders/:employeeId", async (c) => {
         status: String(r.status || ""),
         customer: workRequestCustomer(r),
         location: String(r.location || r.propertyAddress || [r.city, r.state].filter(Boolean).join(", ") || ""),
+        /*
+         * When they are on it, and whether that is today. Null for a job
+         * assigned by field with no appointment behind it — which is honest:
+         * nobody has said which day.
+         */
+        bookedFor: nextDayByJob.get(String(r.id)) || null,
+        onToday: nextDayByJob.get(String(r.id))?.date === today,
       })),
+      /* Every appointment of theirs, so a day with two jobs reads as two. */
+      myDay: mineByAppointment
+        .filter((a: any) => String(a.date || "") === today)
+        .map((a: any) => ({
+          appointmentId: String(a.id),
+          workRequestId: String(a.workRequestId || a.estimateId || ""),
+          time: String(a.time || ""),
+          hours: Number(a.estimatedHours) || null,
+          address: String(a.address || ""),
+          crewSize: Number(a.crewSize) || 1,
+          recordedAfterTheFact: Boolean(a.recordedAfterTheFact),
+        }))
+        .sort((a: any, b: any) => a.time.localeCompare(b.time)),
       // Said out loud so an empty list is not read as "no work assigned" when it
       // actually means nobody has been assigned to anything yet.
       totalWorkRequests: requests.length,
@@ -500,6 +654,54 @@ timeTrackingRouter.post("/punch-in", async (c) => {
       return c.json({ success: false, error: "Employee ID is required" }, 400);
     }
     
+    /*
+     * CLOCKING ON AGAINST A JOB.
+     *
+     * Eric, 2026-12-01: *"cant the portals attache the active jobs and clock in
+     * and out"*. The job is named at the START of the shift now rather than
+     * only reconciled at the end: `punch-out` already seeds the whole shift
+     * onto `projectId`, so naming it here is what makes the ordinary
+     * single-job day need no allocation step at all.
+     *
+     * `workRequestId` is the name every other screen uses; `projectId` is still
+     * read because the mobile app sends that, and a rename would quietly stop
+     * attaching anybody's hours.
+     */
+    const askedForJob = String((body as any)?.workRequestId || projectId || "").trim();
+    let jobTitle = "";
+    if (askedForJob) {
+      const employeeForCheck = await kv.get(`time_employee:${employeeId}`);
+      const booked = new Set(
+        (await appointmentsForEmployee(String(employeeId)))
+          .map((a: any) => String(a.workRequestId || a.estimateId || ""))
+          .filter(Boolean),
+      );
+      const job = (await allWorkRequests()).find((r: any) => String(r.id) === askedForJob);
+      /*
+       * THE RULE LIVES IN `jobAccess.ts` NOW, because receipts needed the same
+       * answer and the note below about a fourth copy applies to this one too.
+       * The decision is identical; only its home changed.
+       */
+      const allowed = mayUseJob({
+        jobExists: Boolean(job),
+        isAdmin: Boolean(c.get("admin")),
+        booked: booked.has(askedForJob),
+        assigned: assignedToEmployee(job, employeeForCheck, c.get("actor")),
+      });
+      /*
+       * Refused here rather than at the end of the day. The allocation route
+       * would refuse it anyway, and finding that out at five o'clock leaves
+       * somebody's hours stranded on a job they were never on.
+       */
+      if (!allowed) {
+        return c.json({
+          success: false,
+          error: "That job is not yours to clock on to. Ask the office to put you on it first.",
+        }, 403);
+      }
+      jobTitle = workRequestTitle(job);
+    }
+
     /**
      * Get the timesheet, creating one when somebody clocks on for the first
      * time on their own account — see `ensureOwnTimesheet`.
@@ -538,7 +740,9 @@ timeTrackingRouter.post("/punch-in", async (c) => {
       location: {
         punchInLocation: location || { lat: 0, lng: 0, address: 'Unknown' }
       },
-      projectId: projectId || employee.assignedProject,
+      projectId: askedForJob || employee.assignedProject,
+      // Read back by punch-out when it seeds the shift's allocation.
+      projectTitle: jobTitle,
       notes: notes || '',
       status: 'active',
       approved: false,
@@ -753,10 +957,10 @@ timeTrackingRouter.get("/entries", async (c) => {
     
     if (employeeId) {
       // Get entries for specific employee
-      entries = await kv.getByPrefix(`time_entry_history:${employeeId}:`);
+      entries = oneRowPerEntry(await kv.getByPrefix(`time_entry_history:${employeeId}:`));
     } else {
       // Get all entries
-      entries = await kv.getByPrefix("time_entry_history:");
+      entries = oneRowPerEntry(await kv.getByPrefix("time_entry_history:"));
     }
     
     // Filter by date range if provided
@@ -810,7 +1014,7 @@ timeTrackingRouter.patch("/entries/:id/allocations", async (c) => {
     const entryId = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
 
-    const allEntries = ((await kv.getByPrefix("time_entry_history:")) as any[]) || [];
+    const allEntries = oneRowPerEntry(((await kv.getByPrefix("time_entry_history:")) as any[]) || []);
     const entry = allEntries.find((e: any) => e?.id === entryId);
     if (!entry) return c.json({ success: false, error: "Time entry not found" }, 404);
 
@@ -831,9 +1035,21 @@ timeTrackingRouter.patch("/entries/:id/allocations", async (c) => {
 
     const employee = await kv.get(`time_employee:${entry.employeeId}`);
     const requests = await allWorkRequests();
+    /*
+     * Booked counts as well as assigned, for the same reason as
+     * `/my-work-orders` — see `appointmentsForEmployee`. Without this a crew
+     * could see the job in their portal and still be told "not assigned to you,
+     * so time cannot be billed to it" when they tried to put their hours on it.
+     */
+    const bookedJobIds = new Set(
+      (await appointmentsForEmployee(String(entry.employeeId)))
+        .map((a: any) => String(a.workRequestId || a.estimateId || ""))
+        .filter(Boolean),
+    );
     const permitted = new Map<string, any>();
     for (const r of requests) {
-      if (c.get("admin") || assignedToEmployee(r, employee, c.get("actor"))) permitted.set(String(r.id), r);
+      const mine = assignedToEmployee(r, employee, c.get("actor")) || bookedJobIds.has(String(r.id));
+      if (c.get("admin") || mine) permitted.set(String(r.id), r);
     }
 
     const cleaned: any[] = [];
@@ -913,8 +1129,7 @@ timeTrackingRouter.patch("/entries/:id/allocations", async (c) => {
       allocationsUpdatedAt: now,
       ...(entry.submittedToPayroll ? { submittedToPayroll: false, payrollStatus: "withdrawn", withdrawnAt: now } : {}),
     };
-    const dateKey = new Date(entry.punchIn).toISOString().split("T")[0];
-    await kv.set(`time_entry_history:${entry.employeeId}:${dateKey}:${entry.id}`, updated);
+    await kv.set(await historyKeyFor(entry), updated);
 
     return c.json({
       success: true,
@@ -941,10 +1156,221 @@ timeTrackingRouter.patch("/entries/:id/allocations", async (c) => {
  * timesheet reaching payroll, because that is the moment the hours become an
  * invoice and a wage.
  */
+/**
+ * A DAY THAT HAS ALREADY HAPPENED.
+ *
+ * Eric, 2026-12-01: *"can i add day from the past and approve them"* — then
+ * *"go"*.
+ *
+ * WHAT WAS MISSING
+ *
+ * A time entry could only be born from a live punch-in. So when a crew worked
+ * Saturday and nobody clocked on, there was no entry to correct, submit or
+ * approve — `submit`, `finish-time`, `allocations` and `approve` all operate
+ * on an entry that already exists. The hours simply did not exist, and the
+ * payroll report is built from approved entries.
+ *
+ * SO THIS CREATES ONE, AND NOTHING ELSE CHANGES. It writes the same shape
+ * `punch-out` leaves behind — `status: "completed"`, punchIn and punchOut as
+ * ISO stamps, `totalHours` to two places, breakMinutes deducted — so the
+ * entry flows through submit, approve and the payroll report unchanged. A
+ * hand-entered day that needed its own path through payroll would be a second
+ * definition of an hour worked.
+ *
+ * MARKED AS HAND-ENTERED, AND THAT IS NOT NEGOTIABLE. `enteredManually`,
+ * `enteredBy` and `enteredAt` ride on the record forever. Hours nobody clocked
+ * are the ones that get questioned six months later, and the record should
+ * answer "who put this in" without anybody having to remember. The same reason
+ * `autoClosed` is stamped a few hundred lines up.
+ *
+ * NOT APPROVED BY BEING CREATED. It lands `submittedToPayroll` so it is sitting
+ * in the queue, and approval is still a separate act through the existing
+ * route. Eric may do both himself — that is fine and expected — and the
+ * record then shows the same person entered and approved it, which is exactly
+ * what somebody auditing would want to see rather than one flag hiding both.
+ *
+ * WHAT IT REFUSES
+ *
+ *   a future date        this is for recording what happened, not booking
+ *   an unknown employee  no timesheet, no hours
+ *   finish before start  including the midnight case, which is a real shift
+ *                        pattern and needs the date to say so rather than a
+ *                        negative duration
+ *   an overlap           the one that costs money: a day already clocked, or
+ *                        already hand-entered, must not be paid twice
+ *   over sixteen hours   the same ceiling `shiftLimits` uses for a live shift
+ */
+timeTrackingRouter.post("/entries/manual", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const employeeId = String((body as any)?.employeeId || "").trim();
+    const date = String((body as any)?.date || "").trim();
+    const start = String((body as any)?.start || "").trim();
+    const finish = String((body as any)?.finish || "").trim();
+    const breakMinutes = Math.max(0, Math.min(600, Number((body as any)?.breakMinutes) || 0));
+    const note = String((body as any)?.note || "").slice(0, 500);
+    const workRequestId = String((body as any)?.workRequestId || "").trim();
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return c.json({ success: false, error: "A date is required, as YYYY-MM-DD." }, 400);
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(finish)) {
+      return c.json({ success: false, error: "A start and a finish time are required, as HH:MM." }, 400);
+    }
+
+    const employee = await kv.get(`time_employee:${employeeId}`);
+    if (!employee) {
+      return c.json({ success: false, error: "That person has no timesheet. Add them to the roster first." }, 404);
+    }
+
+    /* The job named on a hand-entered day has to exist, so the allocation
+       carries a real title rather than an id nobody recognises. */
+    let job: any = null;
+    if (workRequestId) {
+      job = (await allWorkRequests()).find((r: any) => String(r.id) === workRequestId) || null;
+      if (!job) {
+        return c.json({ success: false, error: "That job does not exist." }, 404);
+      }
+    }
+
+    /*
+     * Local wall-clock on the date given, which is what somebody reading a
+     * paper timesheet means. `new Date("2026-11-29T08:00")` with no zone is
+     * read as local, the same way every other screen in this app renders a
+     * shift back.
+     */
+    const punchIn = new Date(`${date}T${start}:00`);
+    let punchOut = new Date(`${date}T${finish}:00`);
+    if (Number.isNaN(punchIn.getTime()) || Number.isNaN(punchOut.getTime())) {
+      return c.json({ success: false, error: "That date and time did not read as a real time." }, 400);
+    }
+
+    /*
+     * A finish before the start is an overnight shift, not a mistake: 22:00 to
+     * 06:00 is a real pattern. Rolled to the next day rather than refused,
+     * because refusing it would make the office enter it as two half-shifts
+     * and the hours would be right for the wrong days.
+     */
+    let crossedMidnight = false;
+    if (punchOut.getTime() <= punchIn.getTime()) {
+      punchOut = new Date(punchOut.getTime() + 24 * 60 * 60 * 1000);
+      crossedMidnight = true;
+    }
+
+    /* Future work is a booking, which is what the crew route is for. */
+    if (punchIn.getTime() > Date.now()) {
+      return c.json({
+        success: false,
+        error: "That day has not happened yet. Book a crew for it instead of entering hours.",
+      }, 400);
+    }
+
+    const grossHours = (punchOut.getTime() - punchIn.getTime()) / 3_600_000;
+    const totalHours = Math.round((grossHours - breakMinutes / 60) * 100) / 100;
+    if (totalHours <= 0) {
+      return c.json({ success: false, error: "The break is longer than the shift." }, 400);
+    }
+    if (grossHours > AUTO_CLOSE_AFTER_HOURS) {
+      return c.json({
+        success: false,
+        error: `That is ${Math.round(grossHours)} hours. A shift over ${AUTO_CLOSE_AFTER_HOURS} has to be entered as separate days.`,
+      }, 400);
+    }
+
+    /*
+     * THE OVERLAP CHECK, which is the one that costs money.
+     *
+     * A day already clocked, or already hand-entered, must not be paid twice.
+     * Both days are read because an overnight shift lands its hours either
+     * side of midnight.
+     */
+    const dateKey = `${punchIn.getFullYear()}-${String(punchIn.getMonth() + 1).padStart(2, "0")}-${String(punchIn.getDate()).padStart(2, "0")}`;
+    const nextDay = new Date(punchIn.getTime() + 24 * 60 * 60 * 1000);
+    const nextKey = `${nextDay.getFullYear()}-${String(nextDay.getMonth() + 1).padStart(2, "0")}-${String(nextDay.getDate()).padStart(2, "0")}`;
+
+    const neighbours = [
+      ...(await kv.getByPrefix(`time_entry_history:${employeeId}:${dateKey}`).catch(() => [])),
+      ...(await kv.getByPrefix(`time_entry_history:${employeeId}:${nextKey}`).catch(() => [])),
+    ].filter(Boolean) as any[];
+
+    for (const other of neighbours) {
+      const otherIn = Date.parse(String(other?.punchIn || ""));
+      const otherOut = Date.parse(String(other?.punchOut || other?.punchIn || ""));
+      if (!Number.isFinite(otherIn) || !Number.isFinite(otherOut)) continue;
+      const overlaps = punchIn.getTime() < otherOut && otherIn < punchOut.getTime();
+      if (overlaps) {
+        return c.json({
+          success: false,
+          error: "Those hours overlap a shift already on this timesheet. Edit that one instead of adding another.",
+          clashesWith: other.id,
+        }, 409);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const actor = String(c.get("actor")?.email || "").toLowerCase();
+    const entry = {
+      id: `ENTRY-${employeeId}-${punchIn.getTime()}`,
+      employeeId,
+      employeeName: employee.name,
+      punchIn: punchIn.toISOString(),
+      punchOut: punchOut.toISOString(),
+      totalHours,
+      breakMinutes,
+      status: "completed",
+      /* Not flagged for review: nothing about it is a placeholder. The office
+         typed both ends deliberately, which is the opposite of an auto-close. */
+      needsReview: false,
+      autoClosed: false,
+      /* The part that must never be lost. */
+      enteredManually: true,
+      enteredBy: actor,
+      enteredAt: now,
+      crossedMidnight,
+      workRequestId: workRequestId || null,
+      /*
+       * `workOrderId` — the shape `punch-out` writes and the allocations route
+       * validates. Named anything else, the hours would sit on the entry and
+       * reach no job cost at all.
+       */
+      allocations: workRequestId
+        ? [{
+            workOrderId: workRequestId,
+            workOrderTitle: job ? workRequestTitle(job) : "",
+            hours: totalHours,
+            note: "Entered by hand with the shift.",
+          }]
+        : [],
+      notes: [note, `Entered by hand by ${actor || "an administrator"}.`].filter(Boolean).join(" — "),
+      /* Straight into the payroll queue; approving it is still its own act. */
+      submittedToPayroll: true,
+      submittedAt: now,
+      payrollStatus: "submitted",
+      approved: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await kv.set(`time_entry_history:${employeeId}:${dateKey}:${entry.id}`, entry);
+    console.log(
+      `[time] ${actor} entered ${totalHours}h by hand for ${employee.name || employeeId} on ${dateKey}`
+      + `${workRequestId ? ` against ${workRequestId}` : ""}`,
+    );
+
+    return c.json({ success: true, entry }, 201);
+  } catch (error: any) {
+    console.log("[time] manual entry failed:", error?.message || error);
+    return c.json({ success: false, error: error?.message || "Could not add that day." }, 500);
+  }
+});
+
 timeTrackingRouter.post("/entries/:id/submit", async (c) => {
   try {
     const entryId = c.req.param("id");
-    const allEntries = ((await kv.getByPrefix("time_entry_history:")) as any[]) || [];
+    const allEntries = oneRowPerEntry(((await kv.getByPrefix("time_entry_history:")) as any[]) || []);
     const entry = allEntries.find((e: any) => e?.id === entryId);
     if (!entry) return c.json({ success: false, error: "Time entry not found" }, 404);
 
@@ -984,8 +1410,7 @@ timeTrackingRouter.post("/entries/:id/submit", async (c) => {
 
     const now = new Date().toISOString();
     const updated = { ...entry, submittedToPayroll: true, submittedAt: now, payrollStatus: "submitted" };
-    const dateKey = new Date(entry.punchIn).toISOString().split("T")[0];
-    await kv.set(`time_entry_history:${entry.employeeId}:${dateKey}:${entry.id}`, updated);
+    await kv.set(await historyKeyFor(entry), updated);
 
     return c.json({ success: true, entry: updated, totalHours: total, allocatedHours: allocated });
   } catch (error) {
@@ -1018,7 +1443,7 @@ timeTrackingRouter.post("/entries/:id/finish-time", async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const punchOut = String(body?.punchOut || "");
 
-    const allEntries = ((await kv.getByPrefix("time_entry_history:")) as any[]) || [];
+    const allEntries = oneRowPerEntry(((await kv.getByPrefix("time_entry_history:")) as any[]) || []);
     const entry = allEntries.find((e: any) => e?.id === entryId);
     if (!entry) return c.json({ success: false, error: "Time entry not found" }, 404);
     if (entry.approved) {
@@ -1066,8 +1491,7 @@ timeTrackingRouter.post("/entries/:id/finish-time", async (c) => {
       // reconsidered, not rescaled by us on somebody's behalf.
       ...(entry.submittedToPayroll ? { submittedToPayroll: false, payrollStatus: "withdrawn", withdrawnAt: now } : {}),
     };
-    const dateKey = new Date(entry.punchIn).toISOString().split("T")[0];
-    await kv.set(`time_entry_history:${entry.employeeId}:${dateKey}:${entry.id}`, updated);
+    await kv.set(await historyKeyFor(entry), updated);
 
     const allocated = Math.round(
       (Array.isArray(updated.allocations) ? updated.allocations : [])
@@ -1094,7 +1518,7 @@ timeTrackingRouter.post("/entries/:id/approve", async (c) => {
     const entryId = c.req.param("id");
     
     // Find entry across all employee histories
-    const allEntries = await kv.getByPrefix("time_entry_history:");
+    const allEntries = oneRowPerEntry(await kv.getByPrefix("time_entry_history:"));
     const entry = allEntries.find((e: any) => e.id === entryId);
     
     if (!entry) {
@@ -1111,9 +1535,9 @@ timeTrackingRouter.post("/entries/:id/approve", async (c) => {
     entry.approved = true;
     entry.approvedAt = new Date().toISOString();
     
-    // Reconstruct the key
-    const dateKey = new Date(entry.punchIn).toISOString().split('T')[0];
-    const key = `time_entry_history:${entry.employeeId}:${dateKey}:${entry.id}`;
+    // The key it is actually filed under — see historyKeyFor. Rebuilding it
+    // here is what would have written a second, approved copy of the shift.
+    const key = await historyKeyFor(entry);
     
     await kv.set(key, entry);
     
@@ -1144,8 +1568,8 @@ timeTrackingRouter.get("/payroll-report", async (c) => {
       }, 400);
     }
     
-    // Get all entries in date range
-    const allEntries = await kv.getByPrefix("time_entry_history:");
+    // Get all entries in date range, counted once each — see oneRowPerEntry.
+    const allEntries = oneRowPerEntry(await kv.getByPrefix("time_entry_history:"));
     const start = new Date(startDate).getTime();
     const end = new Date(endDate).getTime();
     
@@ -1255,7 +1679,7 @@ timeTrackingRouter.get("/hours-summary", async (c) => {
     const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     const periodAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
 
-    let entries = (await kv.getByPrefix("time_entry_history:")) || [];
+    let entries = oneRowPerEntry((await kv.getByPrefix("time_entry_history:")) || []);
     // A field employee only receives their own aggregate; HR/admin receives the full summary.
     if (!c.get("admin")) entries = entries.filter((entry: any) => String(entry?.employeeId || "") === String(c.get("actor")?.id || ""));
     // name -> { week, period, held }
@@ -1384,8 +1808,7 @@ timeTrackingRouter.delete("/dev/demo-held-shift", async (c) => {
       e?.demo === true && String(e?.id || "").startsWith(DEMO_SHIFT_PREFIX));
 
     for (const e of mine) {
-      const dateKey = String(e.punchIn || "").split("T")[0];
-      await kv.del(`time_entry_history:${e.employeeId}:${dateKey}:${e.id}`);
+      await kv.del(await historyKeyFor(e));
     }
     return c.json({ success: true, removed: mine.length });
   } catch (error) {
@@ -1477,7 +1900,18 @@ export default timeTrackingRouter;
  * landlord is a household, not an employer, and offering them in a picker
  * would invite a mis-assignment that nothing downstream would question.
  */
-timeTrackingRouter.get("/time/employers", async (c) => {
+/*
+ * Registered at "/employers", not "/time/employers".
+ *
+ * The router is already mounted under /time-tracking, so the extra segment made
+ * the real path /time-tracking/time/employers — and the only caller, the HR
+ * hub's employer picker, asks for /time-tracking/employers. It had been
+ * answering 404 since it was written, and the picker swallows the failure by
+ * design ("must not stop employees loading"), so the list was simply always
+ * empty. Same for the burden field below, where the save reported an error
+ * nobody connected to a path.
+ */
+timeTrackingRouter.get("/employers", async (c) => {
   const denial = requireAdmin(c);
   if (denial) return denial;
 
@@ -1513,7 +1947,7 @@ timeTrackingRouter.get("/time/employers", async (c) => {
  * unchanged and `burdenedHourlyCost` is not yet wired into job costing. That
  * is a separate, deliberate change, because it moves every margin at once.
  */
-timeTrackingRouter.put("/time/employers/:orgId/burden", async (c) => {
+timeTrackingRouter.put("/employers/:orgId/burden", async (c) => {
   const denial = requireAdmin(c);
   if (denial) return denial;
 

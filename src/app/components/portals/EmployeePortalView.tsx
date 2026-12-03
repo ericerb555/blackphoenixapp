@@ -1,3 +1,4 @@
+import EmployeeReceipts from './EmployeeReceipts';
 import PortalFeatureGuide from './PortalFeatureGuide';
 import { MessagesTab, MessagesBell, MessagesTabBadge, usePortalMessages } from './PortalMessagesSystem';
 import MaintenancePlanTracker from './MaintenancePlanTracker';
@@ -12,7 +13,8 @@ import {
   Briefcase, Bell, MessageSquare, Settings, Clock, Star,
   ArrowUpRight, ClipboardList, CheckCircle, Calendar,
   Target, FileText, Download, ChevronRight, Search, Filter,
-  Home, BarChart3, Award, Sparkles, DollarSign, AlertTriangle
+  Home, BarChart3, Award, Sparkles, DollarSign, AlertTriangle,
+  Receipt as ReceiptIcon
 } from 'lucide-react';
 import { ChartContainer } from '../ChartContainer';
 import { PrimaryButton } from '../ui/button/PrimaryButton';
@@ -31,7 +33,7 @@ export default function EmployeePortalView() {
   
   // Messages system
   const { unread: unreadMessages, clearUnread } = usePortalMessages('', '');
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'tasks' | 'timesheet' | 'documents' | 'plan-tracker' | 'plan-builder' | 'performance' | 'referrals' | 'investments' | 'messages' | 'guide'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'tasks' | 'timesheet' | 'documents' | 'plan-tracker' | 'plan-builder' | 'performance' | 'referrals' | 'investments' | 'messages' | 'guide' | 'receipts'>('dashboard');
   const [showPortalSettings, setShowPortalSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'account' | 'notifications'>('account');
 
@@ -53,6 +55,22 @@ export default function EmployeePortalView() {
   const [activeEntry, setActiveEntry] = useState<any>(null);
   const [entries, setEntries] = useState<any[]>([]);
   const [myWorkOrders, setMyWorkOrders] = useState<any[]>([]);
+  /**
+   * TODAY'S APPOINTMENTS, AND THE JOB THIS SHIFT IS AGAINST.
+   *
+   * Eric, 2026-12-01: *"cant the portals attache the active jobs and clock in
+   * and out"*. A crew booked through the pipeline is booked as one appointment
+   * per person, and the server now returns those as `myDay` alongside the work
+   * orders — so this screen can open on "you are at 14 Mill Street at 8am"
+   * instead of a list somebody has to search.
+   *
+   * The job is chosen BEFORE punching in, which is what lets the whole shift
+   * land on it automatically: punch-out seeds the allocation from the job the
+   * entry was punched in against. The alternative — clock on now, split it
+   * later — is the thing that leaves hours unassigned and payroll short.
+   */
+  const [myDay, setMyDay] = useState<any[]>([]);
+  const [jobForShift, setJobForShift] = useState<string>('');
   const [clockBusy, setClockBusy] = useState(false);
   const [timeLoading, setTimeLoading] = useState(true);
   const [timeError, setTimeError] = useState<string | null>(null);
@@ -112,6 +130,16 @@ export default function EmployeePortalView() {
       setActiveEntry(emp?.activeEntry || ent?.activeEntry || null);
       setEntries(Array.isArray(ent?.entries) ? ent.entries : []);
       setMyWorkOrders(Array.isArray(wos?.workOrders) ? wos.workOrders : []);
+      const day = Array.isArray(wos?.myDay) ? wos.myDay : [];
+      setMyDay(day);
+      /* Pre-selected only when there is exactly one job today. Two jobs is a
+         choice the person has to make — guessing would put somebody's morning
+         on the wrong customer. */
+      setJobForShift((chosen) => {
+        if (chosen) return chosen;
+        const ids: string[] = [...new Set<string>(day.map((a: any) => String(a.workRequestId || '')).filter(Boolean))];
+        return ids.length === 1 ? ids[0] : '';
+      });
     } catch (e: any) {
       setTimeError(e?.message || 'Could not load your time records.');
     } finally {
@@ -125,7 +153,15 @@ export default function EmployeePortalView() {
     setClockBusy(true);
     try {
       const res = await fetch(`${TIME_API}/punch-${direction}`, {
-        method: 'POST', headers: authHeaders(), body: JSON.stringify({ employeeId }),
+        method: 'POST',
+        headers: authHeaders(),
+        /* The job rides along on the way in, so the hours are attached from the
+           first minute rather than reconciled at the end of the week. */
+        body: JSON.stringify(
+          direction === 'in' && jobForShift
+            ? { employeeId, workRequestId: jobForShift }
+            : { employeeId },
+        ),
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok || !j?.success) throw new Error(j?.error || `Could not punch ${direction}.`);
@@ -412,7 +448,7 @@ export default function EmployeePortalView() {
       {/* Header */}
       <header className="bg-[#1a1a1a] border-b border-gray-800 sticky top-16 z-30">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 min-h-16 py-2">
             {/* Logo and Employee Name */}
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 bg-gradient-to-br from-[#ea580c] to-orange-600 rounded-lg flex items-center justify-center">
@@ -441,12 +477,18 @@ export default function EmployeePortalView() {
           </div>
 
           {/* Navigation Tabs */}
-          <nav className="flex gap-1 -mb-px">
+          {/* gap-2 on a phone. The crowding check found these tabs 4px
+              apart, which is the gap deciding the tap rather than the aim. */}
+          <nav className="flex gap-2 sm:gap-1 -mb-px">
             {[
               { id: 'dashboard', label: 'Dashboard', icon: Home },
               { id: 'schedule', label: 'Schedule', icon: Calendar },
               { id: 'tasks', label: 'Tasks', icon: ClipboardList },
               { id: 'timesheet', label: 'Timesheet', icon: Clock },
+              /* Beside the hours, because they are the two things somebody
+                 records from a job: the time they put in and the money they
+                 laid out. Eric: "as well ass add reciepts". */
+              { id: 'receipts', label: 'Receipts', icon: ReceiptIcon },
               { id: 'documents', label: 'Documents', icon: FileText },
               { id: 'plan-tracker', label: 'Hour Banking', icon: BarChart3 },
               { id: 'plan-builder', label: 'Plans & Add-ons', icon: Sparkles },
@@ -516,6 +558,82 @@ export default function EmployeePortalView() {
                 </div>
               )}
 
+              {/* ─── Where you are today ──────────────────────────────────
+                  The booked day, read from the appointments the office made
+                  when it put a crew on the job. Shown before the clock because
+                  it answers the question somebody opens this portal at seven in
+                  the morning to ask. */}
+              {myDay.length > 0 && !activeEntry && (
+                <div className="mb-5 rounded-lg border border-blue-500/25 bg-blue-500/5 p-4">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-blue-300">
+                    On site today
+                  </p>
+                  <div className="mt-3 space-y-2">
+                    {myDay.map((a: any) => {
+                      const job = myWorkOrders.find((w: any) => String(w.id) === String(a.workRequestId));
+                      const picked = jobForShift === String(a.workRequestId);
+                      return (
+                        <button
+                          key={a.appointmentId}
+                          type="button"
+                          onClick={() => setJobForShift(picked ? '' : String(a.workRequestId))}
+                          disabled={!a.workRequestId}
+                          className={`flex w-full items-start justify-between gap-3 rounded-lg border px-4 py-3 text-left transition disabled:cursor-not-allowed ${
+                            picked
+                              ? 'border-green-500/50 bg-green-500/10'
+                              : 'border-gray-700 bg-black/20 hover:border-gray-600'
+                          }`}
+                        >
+                          <span className="min-w-0">
+                            <span className="block truncate text-sm font-semibold text-white">
+                              {job?.title || a.workRequestId || 'A job'}
+                            </span>
+                            <span className="mt-0.5 block truncate text-xs text-gray-400">
+                              {[a.time, a.hours ? `${a.hours}h` : '', a.address, a.crewSize > 1 ? `crew of ${a.crewSize}` : '']
+                                .filter(Boolean).join(' · ')}
+                            </span>
+                          </span>
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${
+                            picked ? 'bg-green-500/20 text-green-300' : 'bg-gray-700/50 text-gray-400'
+                          }`}>
+                            {picked ? 'Clocking on to this' : 'Choose'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {myDay.length > 1 && !jobForShift && (
+                    <p className="mt-3 text-xs text-gray-400">
+                      Two jobs today — pick the one you are starting on. You can clock out and
+                      back in for the second, or split the day on your timesheet afterwards.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Nothing booked for today, but jobs are assigned: still let the
+                  shift be attached to one, rather than silently clocking on to
+                  nothing and leaving the hours to be chased later. */}
+              {myDay.length === 0 && myWorkOrders.length > 0 && !activeEntry && (
+                <div className="mb-5">
+                  <label className="block text-xs font-semibold uppercase tracking-wide text-gray-400">
+                    Clocking on to
+                  </label>
+                  <select
+                    value={jobForShift}
+                    onChange={(e) => setJobForShift(e.target.value)}
+                    className="mt-2 w-full rounded-lg border border-gray-700 bg-black/30 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="">Not sure yet — I will assign the hours later</option>
+                    {myWorkOrders.map((w: any) => (
+                      <option key={w.id} value={String(w.id)}>
+                        {w.title || w.id}{w.customer ? ` — ${w.customer}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-6">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -534,6 +652,22 @@ export default function EmployeePortalView() {
                       <p className="mt-1 text-sm text-gray-400">
                         Started {new Date(activeEntry.punchIn).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
                         {' · '}{elapsed.hours}h so far
+                      </p>
+                      {/* Which job the hours are going to. Said out loud while
+                          the clock runs, because the only cheap time to correct
+                          it is before punching out. */}
+                      <p className="mt-1 text-sm">
+                        {activeEntry.projectId ? (
+                          <span className="text-green-300">
+                            Going to {activeEntry.projectTitle
+                              || myWorkOrders.find((w: any) => String(w.id) === String(activeEntry.projectId))?.title
+                              || activeEntry.projectId}
+                          </span>
+                        ) : (
+                          <span className="text-yellow-300">
+                            Not attached to a job — you will need to split this shift on your timesheet.
+                          </span>
+                        )}
                       </p>
                     </>
                   ) : (
@@ -1156,6 +1290,7 @@ export default function EmployeePortalView() {
         )}
 
         {/* Performance Tab */}
+        {activeTab === 'receipts' && <EmployeeReceipts employeeId={employeeInfo.employeeId} />}
         {activeTab === 'plan-tracker' && <MaintenancePlanTracker portalRole="employee" ownerName={employeeInfo.name} />}
         {activeTab === 'plan-builder' && <PlanBuilderTab portalType="employee" ownerName={employeeInfo.name} />}
         {activeTab === 'investments' && <InvestmentTab portalType="employee" ownerName={employeeInfo.name} />}

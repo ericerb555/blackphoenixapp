@@ -18,6 +18,9 @@ export default function PortalOnboarding() {
   const [applicationId, setApplicationId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [uploadingTask, setUploadingTask] = useState<string | null>(null);
+  /* What this portal is FOR. Sent by the server from one list per portal,
+     each line taken from a tab that exists in that portal's own view. */
+  const [capabilities, setCapabilities] = useState<string[]>([]);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileForm, setProfileForm] = useState({ fullName: '', phone: '', company: '', address: '', planInterest: 'not_selected' });
   // Account setup: when a recipient arrives from an invite link (which carries a
@@ -48,6 +51,7 @@ export default function PortalOnboarding() {
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.error || "Could not load onboarding.");
       setIntake(result.intake);
+      setCapabilities(Array.isArray(result.capabilities) ? result.capabilities : []);
       setApplicationId(result.access?.applicationId || null);
       if (result.intake) setProfileForm({ fullName: result.intake.profile?.fullName || result.intake.applicantName || '', phone: result.intake.profile?.phone || result.intake.applicantPhone || '', company: result.intake.profile?.company || '', address: result.intake.profile?.address || '', planInterest: result.intake.planInterest || 'not_selected' });
     } catch (error: any) {
@@ -268,6 +272,31 @@ export default function PortalOnboarding() {
             <p className="mt-2 text-right text-xs text-gray-500">{complete} of {required.length} required items approved</p>
           </div>
         </header>
+        {/*
+          WHAT THEY GET, beside what they owe.
+
+          Eric: "they should give the new person to get the portal full
+          functioning and offer them what they can do". A checklist alone
+          tells somebody what to hand over and never what it is for, which is
+          a poor first impression of a tool you are asking them to use. Drawn
+          only when the server sent a list, so an unknown portal type shows
+          nothing rather than an empty promise.
+        */}
+        {capabilities.length > 0 && (
+          <section className="mt-8 border border-white/10 bg-white/[0.02] p-6">
+            <h2 className="text-xs font-semibold uppercase tracking-[0.2em] text-gray-400">
+              What you can do in here
+            </h2>
+            <ul className="mt-4 grid gap-3 sm:grid-cols-2">
+              {capabilities.map((line) => (
+                <li key={line} className="flex items-start gap-2.5 text-sm leading-6 text-gray-300">
+                  <span aria-hidden className="mt-2 h-1 w-1 shrink-0 rounded-full bg-orange-400" />
+                  {line}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         <section className="mt-10 grid gap-px overflow-hidden border border-white/10 bg-white/10 md:grid-cols-[1fr_280px]">
           <div className="bg-[#101010] p-5 md:p-8">

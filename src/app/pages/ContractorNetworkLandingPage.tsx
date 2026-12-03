@@ -4,6 +4,7 @@
  */
 
 import { useState } from 'react';
+import { CONTACT_EMAIL } from '../lib/companyContact';
 import { motion } from 'motion/react';
 import {
   Users, ArrowRight, CheckCircle, Star, TrendingUp, DollarSign,
@@ -343,7 +344,7 @@ export default function ContractorNetworkLandingPage({ onNavigate }: Props) {
             <button onClick={() => go(PATHS.find(p => p.id === selectedPath)?.apply || 'subcontractor-application')} className="flex items-center justify-center gap-2 px-8 py-4 bg-orange-600 hover:bg-orange-500 text-white font-bold rounded-xl transition">
               Create Account <ArrowRight className="w-4 h-4" />
             </button>
-            <a href="mailto:info@theblackphoenixcompany.com" className="flex items-center justify-center gap-2 px-8 py-4 bg-white/5 hover:bg-white/10 border border-white/20 text-white font-semibold rounded-xl transition">
+            <a href={`mailto:${CONTACT_EMAIL}`} className="flex items-center justify-center gap-2 px-8 py-4 bg-white/5 hover:bg-white/10 border border-white/20 text-white font-semibold rounded-xl transition">
               Contact Us
             </a>
           </div>

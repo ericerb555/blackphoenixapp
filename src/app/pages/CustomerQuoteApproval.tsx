@@ -112,6 +112,12 @@ export default function CustomerQuoteApproval() {
         // Absent when the server could not resolve one, which means no
         // discount rather than a remembered one.
         setDiscount(data.discount || null);
+        /*
+         * Whether the saving is ITEMISED. The discount above still decides
+         * what is owed either way — hiding the row must never change the
+         * price, or the column stops matching the total.
+         */
+        setItemiseDiscount(data.discountItemised !== false);
         if (data.quote.status === 'approved') setAlreadySigned(true);
         setQuote(readQuote(data.quote));
         setLoading(false);
@@ -162,6 +168,158 @@ export default function CustomerQuoteApproval() {
     canvas.getContext('2d')!.clearRect(0, 0, canvas.width, canvas.height);
     setHasSigned(false);
   };
+
+  /**
+   * Open the deposit checkout. One handler, two buttons.
+   *
+   * Eric, 2026-11-29: "once that is recieved it will be a signed quote". So
+   * this is offered BEFORE approval as the way to accept, and after approval
+   * as the way to get started — the same request either way, because what
+   * makes it an acceptance is the server seeing the money land, not which
+   * button was pressed.
+   *
+   * THE FIGURE IS NOT SENT. The server prices the deposit from the stored
+   * quote through `quoteDepositPrice.ts`, preferring the payment schedule the
+   * customer was shown over a percentage of a total. This page used to post
+   * `depositAmount` and the route charged what arrived, so anyone with the
+   * developer tools open could have paid a one-dollar deposit on a
+   * ten-thousand-dollar job.
+   */
+  /**
+   * ANY DRAW, FROM THE SAME LINK.
+   *
+   * Eric, 2026-11-29: "yes do the link for the final payment too then i can
+   * test it".
+   *
+   * `drawId` names a scheduled payment. Omitted, the behaviour is exactly
+   * what it was — the deposit — so the two buttons above and below the
+   * signature block are unchanged.
+   *
+   * THE FIGURE IS STILL NOT SENT, and neither is the description any more.
+   * The server reads the draw off the stored schedule (`quoteDrawPrice.ts`)
+   * and composes the line the customer sees on the Stripe page itself, so
+   * both the amount and the business name come from the record rather than
+   * from this page.
+   */
+  /**
+   * WHAT IT COSTS, BEFORE THE CARD. Two steps, on purpose.
+   *
+   * Eric, 2026-11-30: "please make sure the customer is agreeing to pay cc
+   * fee if paying with the cards."
+   *
+   * Agreement means they were shown the surcharge and said yes to it, and
+   * both halves have to be true. So this asks the server to PRICE the
+   * payment first — `preview: true`, which creates no payment record and no
+   * Stripe session — shows the figure it comes back with, and only sends a
+   * checkout request once the box is ticked.
+   *
+   * The page never works the 3% out for itself. A browser that computed its
+   * own surcharge could display one number while another was charged, which
+   * is the whole reason pricing lives on the server; the agreement has to be
+   * to the figure that will actually be taken.
+   *
+   * The route refuses a card charge without the tick — `CARD_FEE_NOTAGREED` —
+   * so this is a real gate and not a decoration on one.
+   */
+  const [feeQuote, setFeeQuote] = useState<{
+    drawId: string | null; drawLabel: string | null;
+    amount: number; cardFee: number; chargedTotal: number; feeApplies: boolean;
+    /* The fee in words, from the server — never assembled here, so a rate
+       change cannot leave this page quoting the old one. */
+    cardFeeLabel: string;
+  } | null>(null);
+  const [feeAgreed, setFeeAgreed] = useState(false);
+
+  const tokenFromUrl = () => new URLSearchParams(window.location.search).get('token');
+
+  /** Step one: what will this cost? Nothing is created. */
+  const startPayment = async (drawId?: string | null) => {
+    if (!quote) return;
+    const token = tokenFromUrl();
+    if (!token) {
+      toast.error('This page needs the link from your quote email.');
+      return;
+    }
+    setPayingDeposit(true);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/quotes/by-token/${encodeURIComponent(token)}/pay`,
+        {
+          method: 'POST',
+          headers: await authedHeadersOrAnon(publicAnonKey),
+          body: JSON.stringify({ preview: true, ...(drawId ? { drawId } : {}) }),
+        },
+      );
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.success) {
+        toast.error(data?.error || 'We could not work out that payment just now.');
+        return;
+      }
+      setFeeAgreed(false);
+      setFeeQuote({
+        drawId: data.drawId ?? drawId ?? null,
+        drawLabel: data.drawLabel ?? null,
+        amount: Number(data.amount) || 0,
+        cardFee: Number(data.cardFee) || 0,
+        chargedTotal: Number(data.chargedTotal) || 0,
+        feeApplies: data.feeApplies === true,
+        cardFeeLabel: String(data.cardFeeLabel || ''),
+      });
+    } catch (error: any) {
+      toast.error(error?.message || 'We could not reach the payment service just now.');
+    } finally {
+      setPayingDeposit(false);
+    }
+  };
+
+  /** Step two: they have seen the total and agreed to the fee. */
+  const confirmPayment = async () => {
+    if (!feeQuote) return;
+    const token = tokenFromUrl();
+    if (!token) {
+      toast.error('This page needs the link from your quote email.');
+      return;
+    }
+    if (feeQuote.feeApplies && !feeAgreed) {
+      toast.error('Please confirm you agree to the card processing fee.');
+      return;
+    }
+    setPayingDeposit(true);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/quotes/by-token/${encodeURIComponent(token)}/pay`,
+        {
+          method: 'POST',
+          headers: await authedHeadersOrAnon(publicAnonKey),
+          body: JSON.stringify({
+            ...(feeQuote.drawId ? { drawId: feeQuote.drawId } : {}),
+            /* The agreement, recorded server-side on the payment with the
+               rate and the figure — a tick that lives only in this browser
+               proves nothing later. */
+            ...(feeQuote.feeApplies
+              ? { cardFeeConsent: { agreed: true, shownTotal: feeQuote.chargedTotal } }
+              : {}),
+          }),
+        },
+      );
+      const data = await res.json().catch(() => ({} as any));
+      /* `checkoutUrl` is what the route returns; `url` is kept because an
+         older build answered under that name and a customer mid-payment is
+         the worst moment to find out which. */
+      const nextUrl = data.checkoutUrl || data.url;
+      if (nextUrl) { window.location.href = nextUrl; return; }
+      toast.error(data.error || 'Payment setup in progress — we will send you a payment link shortly');
+    } catch (error: any) {
+      toast.error(error?.message || 'We could not open the secure checkout just now.');
+    } finally {
+      setPayingDeposit(false);
+    }
+  };
+
+  /* The buttons below still call one thing. */
+  const payDraw = startPayment;
+
+  const payDeposit = () => payDraw(null);
 
   const handleSign = async (decision: 'approved' | 'rejected' = 'approved') => {
     const params = new URLSearchParams(window.location.search);
@@ -279,7 +437,15 @@ export default function CustomerQuoteApproval() {
 
   // Sent with the quote by the server. Nothing here decides it.
   const [discount, setDiscount] = useState<ResolvedDiscount | null>(null);
+  const [itemiseDiscount, setItemiseDiscount] = useState(true);
+  const [payingDeposit, setPayingDeposit] = useState(false);
   const discountPct = Number(discount?.percent || 0);
+  /*
+   * What the customer is SHOWN about the saving, as opposed to what they are
+   * charged.  keeps deciding the money below; this only governs
+   * the three places the saving is spelled out.
+   */
+  const showDiscountLine = discountPct > 0 && itemiseDiscount;
   /**
    * THE DISCOUNT COMES OFF LABOUR, AND OFF NOTHING ELSE.
    *
@@ -301,7 +467,16 @@ export default function CustomerQuoteApproval() {
    * the page is the arithmetic hole this whole change set exists to close.
    */
   const discountAmount = labourDiscountAmount(quote?.laborSubtotal, discountPct);
-  const discountedTotal = Math.max(0, (quote?.totalCost || 0) - discountAmount);
+  /*
+   * Hours spent from their maintenance plan come off too, after the
+   * percentage — the order is stated in planHoursOnQuote.ts. Always shown:
+   * the hours left a bank they pay for, and that is their property.
+   */
+  const planHours = (quote as any)?.planHours && Number((quote as any).planHours.amount) > 0
+    ? (quote as any).planHours as { planName: string; hours: number; amount: number }
+    : null;
+  const discountedTotal = Math.max(0,
+    (quote?.totalCost || 0) - discountAmount - (Number(planHours?.amount) || 0));
 
   /**
    * What the customer is asked to pay, and when.
@@ -355,24 +530,83 @@ export default function CustomerQuoteApproval() {
    * trigger nobody wrote down are the two fields that made the old schedule
    * read as a commitment.
    */
-  const paymentSchedule: PaymentScheduleItem[] = [
-    {
-      id: 'deposit',
-      type: 'deposit',
-      description: 'Deposit — secures your materials and your place in the schedule',
-      percentage: Math.round(DEPOSIT_RATE * 100),
-      amount: depositAmount,
-      status: 'pending',
-    },
-    {
-      id: 'balance',
-      type: 'completion',
-      description: 'Balance — due as the work completes',
-      percentage: 100 - Math.round(DEPOSIT_RATE * 100),
-      amount: balanceAmount,
-      status: 'pending',
-    },
-  ];
+  /**
+   * THE QUOTE'S OWN SCHEDULE WHEN IT HAS ONE — 2026-11-21.
+   *
+   * The note above ends "when a quote record carries a real schedule, this
+   * is where it goes", and this is that. The editor builds a deposit and a
+   * draw per phase that sum to the contract total to the cent, and
+   * `customerQuoteView` now passes them down when the quote says the
+   * customer may see them.
+   *
+   * The two-stage deposit and balance below is still the fallback, because
+   * most quotes have no schedule and a customer has to be told something
+   * about when money is due. What it must never do is BOTH: a page showing
+   * the real draws and a synthetic deposit underneath would be two different
+   * answers to the same question.
+   *
+   * The percentage is computed from the amount rather than stored, because
+   * the schedule is built in money — the percentage is a reading aid, and
+   * deriving it keeps it honest when a draw is edited by hand.
+   */
+  /*
+   * `readQuote` carries these now. It did not, and this line read
+   * `(quote as any).paymentSchedule` off an object that never had it — so the
+   * real draws were always empty and the synthetic 30/70 split below always
+   * won, on every quote, however many stages it really had.
+   */
+  const storedDraws = quote?.paymentSchedule ?? [];
+
+  /**
+   * The next payment actually owed, with the id the SERVER knows it by.
+   *
+   * Read off `storedDraws` and not off `paymentSchedule` below, deliberately:
+   * that list renumbers everything `draw-1`, `draw-2` for React keys, and
+   * posting one of those as a `drawId` would be a payment against an id no
+   * schedule holds. The route refuses an unknown id rather than charging the
+   * wrong draw, so this would have failed loudly — but it would have failed.
+   *
+   * Nothing here decides the amount. The figure shown is the stored one and
+   * the figure charged is priced again by `quoteDrawPrice.ts` from the same
+   * record; this only decides which button to offer.
+   */
+  const nextDraw = storedDraws.find((d) =>
+    String(d?.status || 'pending') !== 'paid' && (Number(d?.amount) || 0) > 0 && String(d?.id || '').trim(),
+  );
+  const paidDraws = storedDraws.filter((d) => String(d?.status || '') === 'paid');
+  const allDrawsPaid = storedDraws.length > 0 && paidDraws.length === storedDraws.length;
+
+  const paymentSchedule: PaymentScheduleItem[] = storedDraws.length
+    ? storedDraws.map((draw, i) => ({
+        id: `draw-${i + 1}`,
+        type: i === 0 && /deposit/i.test(String(draw.label || '')) ? 'deposit'
+          : i === storedDraws.length - 1 ? 'completion' : 'progress',
+        description: String(draw.label || 'Payment'),
+        percentage: discountedTotal > 0
+          ? Math.round(((Number(draw.amount) || 0) / discountedTotal) * 100)
+          : 0,
+        amount: Number(draw.amount) || 0,
+        milestone: String(draw.trigger || '') || undefined,
+        status: draw.status === 'paid' ? 'paid' : 'pending',
+      }))
+    : [
+        {
+          id: 'deposit',
+          type: 'deposit',
+          description: 'Deposit — secures your materials and your place in the schedule',
+          percentage: Math.round(DEPOSIT_RATE * 100),
+          amount: depositAmount,
+          status: 'pending',
+        },
+        {
+          id: 'balance',
+          type: 'completion',
+          description: 'Balance — due as the work completes',
+          percentage: 100 - Math.round(DEPOSIT_RATE * 100),
+          amount: balanceAmount,
+          status: 'pending',
+        },
+      ];
 
   const handleApprove = () => {
     if (!quote) return;
@@ -501,7 +735,10 @@ export default function CustomerQuoteApproval() {
             {/* Each block appears only where the record has something to put in
                 it. An empty "Project Location" heading over a blank line is how
                 the old merge advertised that it had nothing. */}
-            <div className="grid grid-cols-2 gap-4">
+            {/* Stacked on a phone: an email address has no space to break
+                at, so in a 140px column it breaks mid-word or runs out of
+                the card. */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {(quote.customerName || quote.customerEmail || quote.customerPhone) && (
                 <div className="flex items-start gap-3">
                   <User className="w-5 h-5 text-[#ea580c] mt-0.5" />
@@ -511,7 +748,7 @@ export default function CustomerQuoteApproval() {
                       <div className="text-white font-medium">{quote.customerName}</div>
                     )}
                     {quote.customerEmail && (
-                      <div className="text-gray-400 text-sm">{quote.customerEmail}</div>
+                      <div className="break-all text-sm text-gray-400">{quote.customerEmail}</div>
                     )}
                     {quote.customerPhone && (
                       <div className="text-gray-400 text-sm">{quote.customerPhone}</div>
@@ -746,7 +983,16 @@ export default function CustomerQuoteApproval() {
                   <span className="font-semibold">−${Number((quote as any).creditsSubtotal).toLocaleString()}</span>
                 </div>
               )}
-              {discountPct > 0 && (
+              {planHours && (
+                <div className="flex justify-between items-center text-sky-400">
+                  <span className="flex items-center gap-2">
+                    <Clock className="w-4 h-4" />
+                    {planHours.hours} hour{planHours.hours === 1 ? '' : 's'} from {planHours.planName}
+                  </span>
+                  <span className="font-semibold">−${Number(planHours.amount).toLocaleString()}</span>
+                </div>
+              )}
+              {showDiscountLine && (
                 <div className="flex justify-between items-center text-green-400">
                   <span className="flex items-center gap-2">
                     <Award className="w-4 h-4" />
@@ -762,13 +1008,13 @@ export default function CustomerQuoteApproval() {
               <div className="pt-3 border-t border-[#2A2A2A] flex justify-between items-center">
                 <span className="text-2xl font-bold text-white">Total Project Cost</span>
                 <div className="text-right">
-                  {discountPct > 0 && (
+                  {showDiscountLine && (
                     <div className="text-lg text-gray-500 line-through">${quote.totalCost.toLocaleString()}</div>
                   )}
                   <span className="text-4xl font-bold text-[#ea580c]">${discountedTotal.toLocaleString()}</span>
                 </div>
               </div>
-              {discountPct > 0 && (
+              {showDiscountLine && (
                 <div className="text-sm text-green-400/80 text-right">
                   You saved ${discountAmount.toLocaleString()} on labour with your subscription
                 </div>
@@ -842,11 +1088,23 @@ export default function CustomerQuoteApproval() {
           </h2>
           <p className="text-gray-400 mb-6">Choose how you'd like to execute this contract</p>
 
-          <div className="grid grid-cols-2 gap-4">
+          {/*
+            ONE COLUMN ON A PHONE.
+
+            Eric, 2026-11-30: "the two contract button are not legablie the
+            coloums are really long and the words go vertical."
+
+            `grid-cols-2` with no breakpoint. At 390px each card has roughly
+            95px of text width once the page padding, the card's own p-6 and
+            the gap come out — so the headings wrap one letter per line and
+            the columns run the height of the screen. This is the screen a
+            CUSTOMER commits on, which makes it the worse of the two copies.
+          */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {/* Standard Contract */}
             <button
               onClick={() => setContractType('standard')}
-              className={`p-6 rounded-xl border-2 transition-all text-left ${
+              className={`rounded-xl border-2 p-5 text-left transition-all sm:p-6 ${
                 contractType === 'standard'
                   ? 'border-[#ea580c] bg-[#ea580c]/10'
                   : 'border-[#2A2A2A] bg-[#0A0A0A] hover:border-[#ea580c]/50'
@@ -1137,62 +1395,115 @@ export default function CustomerQuoteApproval() {
         {approved || alreadySigned ? (
           <div className="bg-green-500/10 border-2 border-green-500/40 rounded-2xl p-8 text-center">
             <CheckCircle className="w-16 h-16 text-green-400 mx-auto mb-4" />
-            <h3 className="text-2xl font-bold text-white mb-2">Quote Approved & Signed!</h3>
-            <p className="text-gray-400 mb-6">Thank you! Secure your project by paying your deposit now.</p>
-          <button
-            onClick={async () => {
-              /**
-               * The same `depositAmount` the schedule above shows.
-               *
-               * This read `quote.totalCost * 0.30` — the total the page crosses
-               * out when a subscription discount applies — so a subscriber was
-               * charged a deposit on a price we had just told them they were
-               * not paying, and the figure on the button disagreed with the
-               * figure in the schedule.
-               */
-              const res = await fetch(
-                `${API_BASE_URL}/make-server-3eae23a6/payments/create-checkout`,
-                {
-                  method: 'POST',
-                  headers: await authedHeadersOrAnon(publicAnonKey),
-                  body: JSON.stringify({
-                    /*
-                     * The FIGURE is no longer sent. The server prices the
-                     * deposit from the stored quote — `quoteDepositPrice.ts`,
-                     * preferring the payment schedule the customer was shown
-                     * over a percentage of a total.
-                     *
-                     * This posted `depositAmount` and the route charged it as
-                     * given, because there was no invoice to check it against.
-                     * The figure on the button is still `depositAmount`, which
-                     * is computed from the same schedule, so the two agree —
-                     * but the server no longer takes anybody's word for it.
-                     */
-                    quoteId: tokenRecord?.quoteId || quote.id,
-                    description: `${Math.round(DEPOSIT_RATE * 100)}% Deposit — ${quote.projectTitle || 'your project'}`,
-                    clientName: quote.customerName,
-                    clientEmail: quote.customerEmail,
-                    clientPhone: quote.customerPhone,
-                    workRequestId: tokenRecord?.workRequestId || quote.id,
-                  }),
-                }
-              );
-              const data = await res.json();
-              if (data.url) window.location.href = data.url;
-              else toast.error(data.error || 'Payment setup in progress — we\'ll send you a payment link shortly');
-            }}
-            className="flex items-center justify-center gap-3 px-8 py-4 bg-gradient-to-r from-green-600 to-emerald-700 hover:from-green-500 hover:to-emerald-600 text-white font-bold text-lg rounded-xl transition shadow-xl shadow-green-500/30"
-          >
-            <CreditCard className="w-6 h-6" />
-            Pay {Math.round(DEPOSIT_RATE * 100)}% Deposit — ${depositAmount.toLocaleString()}
-          </button>
+            <h3 className="text-2xl font-bold text-white mb-2">Quote Approved &amp; Signed!</h3>
+            {/*
+              THE REST OF THE SCHEDULE IS PAYABLE FROM THIS LINK TOO.
+
+              Eric, 2026-11-29: "yes do the link for the final payment too".
+
+              What was here always said "pay your deposit now" and always
+              offered the deposit figure — including to a customer who had
+              already paid it. They would press it, and the route would price
+              the deposit a second time. Now it offers whatever the schedule
+              says is next, by its own id, and says plainly when there is
+              nothing left to pay.
+            */}
+            {allDrawsPaid ? (
+              <p className="text-gray-300 mb-2">
+                Every payment on this quote has been received — thank you. Nothing further is owed.
+              </p>
+            ) : nextDraw ? (
+              <>
+                <p className="text-gray-400 mb-6">
+                  {paidDraws.length > 0
+                    ? `Thank you. Your next payment is ${nextDraw.label || 'due'}.`
+                    : 'Thank you! Secure your project by paying your deposit now.'}
+                </p>
+                <button
+                  onClick={() => payDraw(String(nextDraw.id))}
+                  disabled={payingDeposit}
+                  data-deposit-button
+                  className="mx-auto flex min-h-11 items-center justify-center gap-3 rounded-xl bg-gradient-to-r from-green-600 to-emerald-700 px-8 py-4 text-lg font-bold text-white shadow-xl shadow-green-500/30 transition hover:from-green-500 hover:to-emerald-600 disabled:opacity-60"
+                >
+                  <CreditCard className="w-6 h-6" />
+                  {payingDeposit
+                    ? 'Opening secure checkout…'
+                    : `Pay ${nextDraw.label || 'next payment'} — $${(Number(nextDraw.amount) || 0).toLocaleString()}`}
+                </button>
+                {paidDraws.length > 0 && (
+                  <p className="mt-3 text-xs text-gray-500">
+                    {paidDraws.length} of {storedDraws.length} payments received.
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="text-gray-400 mb-6">Thank you! Secure your project by paying your deposit now.</p>
+                <button
+                  onClick={payDeposit}
+                  disabled={payingDeposit}
+                  data-deposit-button
+                  className="mx-auto flex min-h-11 items-center justify-center gap-3 rounded-xl bg-gradient-to-r from-green-600 to-emerald-700 px-8 py-4 text-lg font-bold text-white shadow-xl shadow-green-500/30 transition hover:from-green-500 hover:to-emerald-600 disabled:opacity-60"
+                >
+                  <CreditCard className="w-6 h-6" />
+                  {payingDeposit
+                    ? 'Opening secure checkout…'
+                    : `Pay ${Math.round(DEPOSIT_RATE * 100)}% Deposit — $${depositAmount.toLocaleString()}`}
+                </button>
+              </>
+            )}
+            <p className="mt-4 text-xs text-gray-500">
+              {CARD_FEE_NOTICE} You will see the exact total before you pay.
+            </p>
           </div>
         ) : (
           <div className="bg-[#1A1A1A] border border-[#2A2A2A] rounded-2xl p-6 space-y-5">
             <h2 className="text-xl font-bold text-white flex items-center gap-2">
               <Shield className="w-5 h-5 text-orange-400" />
-              Sign to Approve This Quote
+              Approve this quote
             </h2>
+
+            {/*
+              PAYING THE DEPOSIT IS THE OTHER WAY TO SAY YES.
+
+              Eric, 2026-11-29: "i would like to send the link if the say they
+              want to do it and once that is recieved it will be a signed
+              quote."
+
+              The deposit button used to appear only AFTER signing, so a
+              customer who had decided — who rang up and said go ahead — still
+              had to draw on a phone screen before they could pay. Paying a
+              deposit against a priced quote is a more deliberate act than a
+              finger-drawn line, and the server treats it as one: `payments/
+              confirm` verifies the session with Stripe and stamps the quote
+              approved, with `signature.method` recording that it was accepted
+              by payment rather than by a signature nobody drew.
+
+              The signature block below stays, because some customers want to
+              sign and pay later, and some jobs need the paperwork first.
+            */}
+            {depositAmount > 0 && (
+              <div className="rounded-xl border border-orange-500/40 bg-orange-500/5 p-4">
+                <p className="text-sm font-semibold text-white">Happy to go ahead?</p>
+                <p className="mt-1 text-sm text-gray-400">
+                  Paying the deposit accepts this quote — there is nothing else to sign.
+                </p>
+                <button
+                  onClick={payDeposit}
+                  disabled={payingDeposit}
+                  className="mt-3 w-full rounded-xl bg-gradient-to-r from-orange-600 to-orange-700 px-6 py-4 font-bold text-white transition hover:from-orange-500 hover:to-orange-600 disabled:opacity-60"
+                >
+                  {payingDeposit
+                    ? 'Opening secure checkout…'
+                    : `Accept and pay ${Math.round(DEPOSIT_RATE * 100)}% deposit — $${depositAmount.toLocaleString()}`}
+                </button>
+                <p className="mt-2 text-center text-xs text-gray-500">
+                  Secure checkout. You will see the exact amount before you pay.
+                </p>
+              </div>
+            )}
+
+            <p className="text-xs uppercase tracking-wider text-gray-600">Or sign it instead</p>
 
             {/* Mode selector */}
             <div className="flex gap-2">
@@ -1273,6 +1584,93 @@ export default function CustomerQuoteApproval() {
           </div>
         )}
       </div>
+
+      {/*
+        THE SURCHARGE, SHOWN AND AGREED TO, before any card is touched.
+
+        Eric, 2026-11-30: "please make sure the customer is agreeing to pay
+        cc fee if paying with the cards."
+
+        Every figure here came from the server a moment ago — the page does
+        not compute the 3%, because a browser that worked out its own
+        surcharge could show one number while another was charged. The tick
+        travels with the checkout request and is recorded on the payment
+        with the rate and the amount, so the agreement can be produced
+        later if the charge is ever disputed.
+
+        The fee-free alternative is named, because the notice on the quote
+        promises it: cash and check carry no fee. A surcharge with no way
+        to avoid it is the thing the card networks object to.
+      */}
+      {feeQuote && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center">
+          <div className="w-full max-w-md rounded-2xl border border-[#2A2A2A] bg-[#121212] p-5 sm:p-6">
+            <h3 className="text-lg font-bold text-white">
+              {feeQuote.drawLabel || 'Payment'}
+            </h3>
+            <p className="mt-1 text-sm text-gray-400">Here is exactly what will be charged.</p>
+
+            <dl className="mt-4 space-y-2 text-sm">
+              <div className="flex items-center justify-between gap-4">
+                <dt className="text-gray-400">{feeQuote.drawLabel || 'Payment'}</dt>
+                <dd className="font-semibold tabular-nums text-white">${feeQuote.amount.toFixed(2)}</dd>
+              </div>
+              {feeQuote.cardFee > 0 && (
+                <div className="flex items-center justify-between gap-4">
+                  <dt className="text-gray-400">Card processing fee ({feeQuote.cardFeeLabel})</dt>
+                  <dd className="font-semibold tabular-nums text-white">${feeQuote.cardFee.toFixed(2)}</dd>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-4 border-t border-[#2A2A2A] pt-2">
+                <dt className="font-bold text-white">Total charged today</dt>
+                <dd className="text-lg font-bold tabular-nums text-[#ea580c]">${feeQuote.chargedTotal.toFixed(2)}</dd>
+              </div>
+            </dl>
+
+            {feeQuote.feeApplies && (
+              <>
+                <label className="mt-4 flex items-start gap-3 rounded-xl border border-[#2A2A2A] bg-[#0A0A0A] p-3">
+                  <input
+                    id="card-fee-consent"
+                    type="checkbox"
+                    checked={feeAgreed}
+                    onChange={(e) => setFeeAgreed(e.target.checked)}
+                    className="mt-0.5 h-5 w-5 flex-shrink-0 accent-[#ea580c]"
+                  />
+                  <span className="text-sm text-gray-300">
+                    I agree to pay the ${feeQuote.cardFee.toFixed(2)} card processing fee ({feeQuote.cardFeeLabel}),
+                    making ${feeQuote.chargedTotal.toFixed(2)} in total.
+                  </span>
+                </label>
+                <p className="mt-2 text-xs text-gray-500">
+                  Paying by cash or check instead carries no fee — just let us know.
+                </p>
+              </>
+            )}
+
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse">
+              <button
+                onClick={confirmPayment}
+                disabled={payingDeposit || (feeQuote.feeApplies && !feeAgreed)}
+                className="min-h-11 flex-1 rounded-xl bg-gradient-to-r from-orange-600 to-orange-700 px-6 py-3 font-bold text-white transition hover:from-orange-500 hover:to-orange-600 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {payingDeposit ? 'Opening secure checkout…' : `Pay $${feeQuote.chargedTotal.toFixed(2)}`}
+              </button>
+              <button
+                onClick={() => { setFeeQuote(null); setFeeAgreed(false); }}
+                disabled={payingDeposit}
+                className="min-h-11 rounded-xl border border-[#2A2A2A] px-5 py-3 font-semibold text-gray-300 transition hover:border-gray-500 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            </div>
+
+            <p className="mt-3 text-center text-xs text-gray-500">
+              Payment is taken by Stripe. We never see your card details.
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

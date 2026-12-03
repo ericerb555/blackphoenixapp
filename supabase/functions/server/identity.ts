@@ -32,8 +32,9 @@
  * the reason set out in that file. Nothing here reads a role the caller can
  * write.
  */
-import { createClient } from "npm:@supabase/supabase-js@2";
-import { trustedRole } from "./trustedRole.ts";
+import { createClient } from "npm:@supabase/supabase-js@2.39.7";
+import { trustedRole, ADMIN_ROLE_SET } from "./trustedRole.ts";
+import { tokenIsStale } from "./tokenRevocation.ts";
 
 /**
  * Created on first use rather than at import.
@@ -53,7 +54,16 @@ function admin() {
   return cached;
 }
 
-export const INTAKE_ADMIN_ROLES = new Set(['owner', 'platform_owner', 'business_owner', 'admin', 'master_admin', 'management']);
+/**
+ * Who may read customer data, under the name 112 call sites already use.
+ *
+ * The membership now lives in `trustedRole.ts` as `ADMIN_ROLE_SET`, beside the
+ * staff tier it has to stay a subset of. This was one of five hand-written
+ * copies of the same list and they had drifted — two omitted `platform_owner`
+ * and `business_owner`. Re-exported rather than renamed: renaming is 112 edits
+ * that change no behaviour.
+ */
+export const INTAKE_ADMIN_ROLES = ADMIN_ROLE_SET;
 
 // Platform owner accounts that are ALWAYS treated as admins, even before any
 // company_members / user_permissions rows exist in the database. This mirrors the
@@ -93,7 +103,25 @@ export async function intakeActor(c: any) {
   const raw = String(c.req.header('Authorization') || '').replace(/^Bearer\s+/i, '');
   if (!raw) return null;
   const { data: { user }, error } = await admin().auth.getUser(raw);
-  return error || !user ? null : user;
+  if (error || !user) return null;
+
+  /*
+   * A REVOKED TOKEN IS NOT AN IDENTITY.
+   *
+   * A JWT is signed and stateless, so it keeps working until it expires even
+   * after the session behind it is revoked. At Supabase's default hour, a
+   * deactivated employee would keep full access for up to an hour after being
+   * switched off. `tokenIsStale` compares the token's own issue time against
+   * the cutoff on the user record — which `getUser` has just returned, so the
+   * check costs no extra round trip.
+   *
+   * Null rather than a distinct error, deliberately: a revoked token now
+   * behaves exactly like no token, so every one of the ~112 call sites refuses
+   * it through the path it already had instead of each needing a new branch.
+   */
+  if (tokenIsStale(raw, user)) return null;
+
+  return user;
 }
 
 export async function intakeIsAdmin(user: any) {

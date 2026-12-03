@@ -19,6 +19,16 @@ import { publicAnonKey } from '../utils/supabase/info';
 import { authedHeaders } from '../utils/authHeaders';
 import { supabase } from '../lib/supabase';
 import { API_BASE_URL } from '../lib/apiConfig';
+/*
+ * The shared precedence, not `quote.total`.
+ *
+ * `total` is a legacy field nothing recalculates: the editor recomputes
+ * `totalCost` on every edit and leaves `total` at whatever the quote was first
+ * drafted as. Michael Saverse's quote reads 57,924.44 under `total` and
+ * 53,545.47 under `totalCost` for exactly that reason, and Eric confirmed the
+ * second is the real one. See the measurements in `quoteTotal.ts`.
+ */
+import { quoteTotalOr } from '../../../supabase/functions/server/quoteTotal.ts';
 
 interface WorkflowItem {
   id: string;
@@ -361,7 +371,7 @@ export default function CodeTracker() {
             recordId: quote.id
           };
           workflow.currentStage = 'quote';
-          workflow.totalValue = quote.total || 0;
+          workflow.totalValue = quoteTotalOr(quote, 0);
           workflow.lastUpdated = quote.updatedAt;
         }
       });
@@ -462,7 +472,7 @@ export default function CodeTracker() {
           recordId: quote.id
         };
         workflow.currentStage = 'quote';
-        workflow.totalValue = quote.total || 0;
+        workflow.totalValue = quoteTotalOr(quote, 0);
         workflow.lastUpdated = quote.updatedAt;
       }
     });

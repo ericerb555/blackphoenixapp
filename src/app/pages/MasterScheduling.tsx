@@ -17,7 +17,7 @@
  * - Weather-based delay tracking
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import ScheduleAssistantPanel from '../components/schedule/ScheduleAssistantPanel';
 import {
   Calendar, ChevronLeft, ChevronRight, Users, Clock, Filter,
@@ -31,7 +31,7 @@ import {
 import { toast } from 'sonner';
 import { PrimaryButton } from '../components/ui/button/PrimaryButton';
 import { Modal, ModalHeader, ModalBody, ModalFooter } from '../components/ui/modal';
-import CalendarScheduleView from '../components/CalendarScheduleView';
+import CalendarScheduleView, { type CalendarEvent } from '../components/CalendarScheduleView';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { API_BASE_URL } from '../lib/apiConfig';
@@ -499,9 +499,61 @@ export default function MasterScheduling() {
     return true;
   });
 
-  const handleAssignEmployee = (jobId: string, employeeId: string, date: string) => {
-    toast.success('Employee assigned to job');
-    // Logic to assign employee
+  /**
+   * Put somebody on a job, in the shared diary, where the crew can see it.
+   *
+   * This was `toast.success('Employee assigned to job')` over the comment
+   * `// Logic to assign employee`, and the Assign button in the job modal did
+   * not even call it — it raised its own toast with the employee's name in it.
+   * So a dispatcher could staff the week, watch the names appear under
+   * "Assigned Employees", close the modal, and have changed nothing. Reopen the
+   * job and the crew list is empty again, because it was only ever the toast.
+   *
+   * The appointment record has always carried `employeeId`: the loader above
+   * reads it to build both this crew list and the shift board. PATCHing it is
+   * therefore all an assignment is, and bumping `appointmentsVersion` makes
+   * the diary, the job and the shift board agree without guessing at the shape
+   * of any of them.
+   *
+   * `employeeId: null` takes the person off the job.
+   */
+  const handleAssignEmployee = async (job: Job, employeeId: string | null, employeeName?: string) => {
+    /*
+     * A locally created job has no appointment behind it, so there is nothing
+     * to write and nobody to tell. Say that instead of succeeding quietly —
+     * the whole reason this function was rewritten is that it used to claim an
+     * assignment that never left the browser.
+     */
+    if (!job.appointmentId) {
+      toast.error('This job is not on the shared diary yet, so a crew cannot be saved to it.');
+      return;
+    }
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) {
+      toast.error('Please sign in to change who is on this job.');
+      return;
+    }
+    try {
+      const response = await fetch(`${API_BASE}/schedule/appointments/${job.appointmentId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ employeeId }),
+      });
+      const result = await response.json().catch(() => ({} as any));
+      if (!response.ok) throw new Error(result.error || 'Unable to change the crew on this job.');
+
+      const assigned = employeeId ? [String(employeeId)] : [];
+      setJobs((current) => current.map((item) => item.appointmentId === job.appointmentId ? { ...item, assignedEmployees: assigned } : item));
+      setSelectedJob((current: Job | null) => current && current.appointmentId === job.appointmentId ? { ...current, assignedEmployees: assigned } : current);
+      // The shift board is built from the diary, so reload it rather than
+      // patching two derived lists by hand and letting them drift.
+      setAppointmentsVersion((version) => version + 1);
+      toast.success(employeeId
+        ? `${employeeName || 'Employee'} is on this job — it is on the shift board now.`
+        : 'Taken off this job.');
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not change who is on this job.');
+    }
   };
 
   const handleCreateJob = () => {
@@ -692,6 +744,45 @@ export default function MasterScheduling() {
       default: return 'bg-gray-500/20 text-gray-400';
     }
   };
+
+  /**
+   * The jobs on this page, in the shape the Calendar View tab reads.
+   *
+   * That tab used to hold five invented events of its own — "Team Stand-up",
+   * a site visit at 456 Elm Drive, every one dated January 2026 — and render
+   * them here, inside the scheduling page, beside the real appointments.
+   *
+   * Both appointment-backed and locally created jobs are passed, because a
+   * dispatcher looking at the calendar wants the week, not the subset that
+   * came from the ledger. The time is read out of the job's description
+   * (`Customer appointment • 9:00 AM`), which is where the loader put it; a
+   * job with no readable time is placed at 08:00 rather than dropped, because
+   * a booking with an unparsed time still has to appear or the calendar is
+   * quietly short.
+   */
+  const calendarEvents: CalendarEvent[] = useMemo(() => jobs.map((job) => {
+    const stamp = /(\d{1,2}):(\d{2})\s*(am|pm)?/i.exec(job.description || '');
+    let hour = stamp ? Number(stamp[1]) : 8;
+    const minute = stamp ? stamp[2] : '00';
+    const meridiem = stamp?.[3]?.toLowerCase();
+    if (meridiem === 'pm' && hour < 12) hour += 12;
+    if (meridiem === 'am' && hour === 12) hour = 0;
+    if (!Number.isFinite(hour) || hour < 0 || hour > 23) hour = 8;
+    const endHour = Math.min(23, hour + Math.max(1, Math.round(job.estimatedHours || 1)));
+    return {
+      id: job.id,
+      title: `${job.title} — ${job.customer}`,
+      startTime: `${String(hour).padStart(2, '0')}:${minute}`,
+      endTime: `${String(endHour).padStart(2, '0')}:${minute}`,
+      date: job.startDate,
+      // 'appointments' when the shared ledger owns it, 'work' when it does not.
+      category: job.appointmentId ? 'appointments' : 'work',
+      color: job.appointmentId ? '#10b981' : job.color || '#ea580c',
+      description: job.description,
+      location: job.location,
+      type: job.appointmentId ? ('appointment' as const) : ('work-order' as const),
+    };
+  }), [jobs]);
 
   const weekDays = getWeekDays();
   const weekStart = weekDays[0];
@@ -1078,7 +1169,16 @@ export default function MasterScheduling() {
             </div>
           </div>
           <div className="h-[600px]">
-            <CalendarScheduleView embedded={true} />
+            {/*
+              The real diary, handed over.
+
+              This calendar used to carry its own five invented events — "Team
+              Stand-up", a site visit at 456 Elm Drive, all dated January 2026
+              — and render them here, inside the scheduling page, beside the
+              actual appointments. Now it is given `jobs`, so the Calendar View
+              tab and the Jobs tab cannot disagree about what is booked.
+            */}
+            <CalendarScheduleView embedded={true} events={calendarEvents} />
           </div>
         </div>
       </div>
@@ -2046,7 +2146,12 @@ function JobDetailsModal({ job, employees, onClose, onAssign, onUpdateAppointmen
                       <div className="text-sm text-gray-400">{emp.positions.join(', ')}</div>
                     </div>
                   </div>
-                  <button className="p-2 hover:bg-[#2A2A2A] rounded-lg transition">
+                  <button
+                    onClick={() => onAssign(job, null)}
+                    title={`Take ${emp.name} off this job`}
+                    aria-label={`Take ${emp.name} off this job`}
+                    className="p-2 hover:bg-[#2A2A2A] rounded-lg transition"
+                  >
                     <X className="w-4 h-4 text-gray-400" />
                   </button>
                 </div>
@@ -2057,7 +2162,18 @@ function JobDetailsModal({ job, employees, onClose, onAssign, onUpdateAppointmen
           {/* Available Employees */}
           {availableEmps.length > 0 && (
             <div>
-              <h3 className="text-sm font-bold text-gray-400 uppercase mb-3">Available Employees</h3>
+              <h3 className="text-sm font-bold text-gray-400 uppercase mb-1">Available Employees</h3>
+              {/* One appointment carries one crew member, which is the shape
+                  the record has always had. Said on screen rather than in a
+                  title attribute, because this screen gets used on a phone and
+                  a hover tooltip does not exist there — and because the
+                  alternative is a dispatcher believing a second name was added
+                  alongside the first. */}
+              {assignedEmps.length > 0 && (
+                <p className="text-xs text-gray-500 mb-3">
+                  A job carries one crew member — assigning replaces {assignedEmps[0]?.name || 'whoever is on it'}.
+                </p>
+              )}
               <div className="space-y-2">
                 {availableEmps.slice(0, 3).map((emp: any) => (
                   <div key={emp.id} className="flex items-center justify-between p-3 bg-[#0F0F0F] rounded-lg">
@@ -2071,7 +2187,7 @@ function JobDetailsModal({ job, employees, onClose, onAssign, onUpdateAppointmen
                       </div>
                     </div>
                     <PrimaryButton
-                      onClick={() => toast.success(`${emp.name} assigned to job`)}
+                      onClick={() => onAssign(job, emp.id, emp.name)}
                       size="sm"
                       className="transition"
                     >

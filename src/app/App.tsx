@@ -386,7 +386,7 @@ function CompanySelector() {
  * engine sent us would land on a blank screen — which is a worse outcome
  * than not being indexed at all.
  */
-const PREFIX_ROUTES = new Set<string>(['work', 'blog', 'architect-review', 'junk-quote', 'shop-item']);
+const PREFIX_ROUTES = new Set<string>(['work', 'blog', 'architect-review', 'junk-quote', 'shop-item', 'my-estimate']);
 
 // Helper function to extract page name from path
 const getPageFromPath = (pathname: string): string => {
@@ -469,6 +469,37 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
     'reset-password',
 
     /**
+     * THE LEGAL PAGES, WHICH WERE BEHIND THE LOGIN WALL.
+     *
+     * Eric, 2026-11-30, setting up the Facebook app: "i need privacy policy url
+     * and terms of service and data deletion instruction url".
+     *
+     * `PrivacyPolicy` and `TermsOfService` had existed and been routed for
+     * months, and neither was public — so the URL handed to a reviewer, an app
+     * store, Stripe or a customer bounced to /login. The person who most needs
+     * to read a privacy policy is precisely the person who has not signed up,
+     * and a review that cannot open the page fails the app.
+     *
+     * It went unnoticed for the reason the note further down gives about
+     * prefix routes: signed-in staff short-circuit this branch entirely, so the
+     * only people who could open these pages were the ones who did not need to.
+     *
+     * Every spelling, because each of these gets pasted off a different review
+     * form and `routes.tsx` answers to all of them.
+     */
+    'privacy',
+    'privacy-policy',
+    'terms',
+    'terms-of-service',
+    'data-deletion',
+    'data-deletion-instructions',
+    'delete-my-data',
+    'refund-policy',
+    'refunds',
+    'return-policy',
+    'security',
+
+    /**
      * The other spellings of "sign up", which are real routes and were not public.
      *
      * `SignUpOptionsModal` sends Customer, Subcontractor and Advertiser to
@@ -486,6 +517,32 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
     'join-us',
     'create-account',
     'get-started',
+
+    /*
+     * The junk pricer, without an account.
+     *
+     * `anonPricer.ts` exists to make anonymous estimates affordable, and says
+     * why: "anyone can try the pricer". The server has allowed it all along.
+     * This list was one of the two things keeping a visitor out of it — the
+     * other being the Junk Removal button, which sent anybody without a
+     * session to sign-up instead.
+     */
+    'junk-pricer',
+
+    /*
+     * The junk estimate portal. The token in the path is the whole
+     * credential, so this has to be reachable with no session at all —
+     * the people it is for have never had one.
+     */
+    'my-estimate',
+
+    /*
+     * The email confirmation link. PUBLIC because it has to be: the person
+     * clicking it is usually on a phone that has never signed in, and the
+     * token in the URL is the credential. Gating it behind a session would
+     * make the link useless exactly where it is most often opened.
+     */
+    'verify-email',
 
     // Pricing page (so visitors can see plans before signing up)
     'pricing',
@@ -704,6 +761,28 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
     'trust',
   ];
 
+  /*
+   * IS THIS PATH PUBLIC? ASKED ONCE, BECAUSE THERE ARE TWO GATES.
+   *
+   * `currentPath` is the whole path — `junk-quote/abc123` — and
+   * `publicRoutes` holds page NAMES, so an exact match never matched a
+   * path carrying a token. Every prefix route therefore shut out visitors
+   * with no account: the pricing link Eric texts, an architect’s submittal,
+   * an indexed product page, the estimate portal.
+   *
+   * That was fixed in the redirect below and NOT in the render gate further
+   * down, which carried its own copy of the same comparison. The link then
+   * stopped redirecting to /login and started rendering "Please log in to
+   * continue..." in place — a different wrong answer, from the half of the
+   * bug that had not been looked for.
+   *
+   * So it is computed once, here, and both gates read it. A duplicated
+   * condition is how one of them gets fixed alone.
+   */
+  const firstSegment = currentPath.split('/')[0];
+  const isPublicPath = publicRoutes.includes(currentPath)
+    || (PREFIX_ROUTES.has(firstSegment) && publicRoutes.includes(firstSegment));
+
   const [redirecting, setRedirecting] = useState(false);
 
   console.log('🔒 [ProtectedRoutes] Rendering - loading:', loading, 'user:', !!user, 'currentPath:', currentPath);
@@ -743,7 +822,7 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
     // Check if user is authenticated
     const isAuthenticated = !!user;
     console.log('🔐 [ProtectedRoutes] Auth check - User:', !!user, 'Authenticated:', isAuthenticated);
-    console.log('📍 [ProtectedRoutes] Current path:', currentPath, 'Is public:', publicRoutes.includes(currentPath));
+    console.log('📍 [ProtectedRoutes] Current path:', currentPath, 'Is public:', isPublicPath);
 
     // An authenticated Platform Owner must never remain on applicant onboarding,
     // including a stale URL left open from an earlier portal session.
@@ -754,7 +833,25 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
     }
 
     // Redirect to login if not authenticated and trying to access protected route
-    if (!loading && !isAuthenticated && !publicRoutes.includes(currentPath)) {
+    /*
+     * A TOKEN IN THE PATH DOES NOT MAKE A PUBLIC PAGE PRIVATE.
+     *
+     * `currentPath` is the whole path — `junk-quote/abc123` — and this list
+     * holds page names. An exact match therefore never matched any of the
+     * prefix routes, so every one of them bounced a signed-out visitor to
+     * the login screen.
+     *
+     * That is the link Eric texts to somebody standing in front of a pile.
+     * It landed on "Welcome Back — Sign in to your account", which is the
+     * precise outcome `junkLinks.ts` was written to avoid and the one the
+     * note beside PREFIX_ROUTES says is handled. Measured on production:
+     * /junk-quote/<token> signed out redirected to /login.
+     *
+     * So the first segment decides for a prefix route. The page is listed
+     * public or it is not; what rides after the slash is the credential, and
+     * the page itself checks that.
+     */
+    if (!loading && !isAuthenticated && !isPublicPath) {
       console.log("🔒 [ProtectedRoutes] REDIRECTING TO LOGIN - user not authenticated");
       // Remember what they were actually trying to open. Without this, Login
       // sends everyone to their role's home page and the requested page is
@@ -839,6 +936,9 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
       'user-management-hub',
       'subscription-hub',
       'cohort-management',
+      'pricing-and-packages',
+      'job-tracking-hub',
+      'job-financial-tracker',
       'investment-management',
       'module-manager',
       'settings',
@@ -979,7 +1079,7 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
     }
 
     // CRITICAL: Platform owner gets full access to admin routes
-    if (isPlatformOwner && !publicRoutes.includes(currentPath) && !portalPages.includes(currentPath)) {
+    if (isPlatformOwner && !isPublicPath && !portalPages.includes(currentPath)) {
       // Platform owner is trying to access a route - allow it (they have full access)
       console.log('👑 [ProtectedRoutes] Platform owner - full access to all routes');
       return;
@@ -989,8 +1089,9 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
     // Non-elevated users will see limited/demo version
     // Removed redirect to portal for unified-dashboard access
 
-    // Skip route checks for public routes
-    if (publicRoutes.includes(currentPath)) {
+    // Skip route checks for public routes. Uses the shared answer so a
+    // tokenised public link is not dragged through the role checks below.
+    if (isPublicPath) {
       console.log('🔒 [ProtectedRoutes] Public route, no restrictions');
       return;
     }
@@ -1074,7 +1175,7 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
   const isAuthenticated = !!user;
 
   // Don't render protected content if not authenticated
-  if (!isAuthenticated && !publicRoutes.includes(currentPath)) {
+  if (!isAuthenticated && !isPublicPath) {
     console.log('🔒 [ProtectedRoutes] Not authenticated, showing login prompt');
     return (
       <div className="min-h-screen bg-[#0A0A0A] flex items-center justify-center">
@@ -1087,17 +1188,51 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-const APPROVED_PORTAL_ROUTES = new Set([
-  "employee-portal", "vendor-portal", "advertiser-portal", "subcontractor-portal",
-  "investor-portal", "territory-portal", "property-manager-portal", "condo-manager-portal", "condo-association-portal", "landlord-portal",
-]);
+/**
+ * The portal each gated page requires, by route.
+ *
+ * WHY THIS IS A MAP AND NOT A LIST
+ *
+ * It was a list, and the guard below asked the server "does this account hold
+ * a portal?" — `canEnterPortal`, true when ANY access row is active — and
+ * then rendered whichever of these pages the browser had asked for. So a
+ * vendor-only account that typed `/landlord-portal` was let in. The sign-in
+ * screen had the matching half right all along: it compares the chosen portal
+ * against the granted set and refuses the rest. The render gate is the half
+ * that runs when somebody navigates straight to a URL, and it did not.
+ *
+ * The server decides what each account holds (`effectivePortalGrants`,
+ * including the landlord/property-manager compatibility path documented in
+ * `rentalAccess.ts`). This map only says which grant a page needs, because
+ * route names are a front-end concept and the server should not learn them.
+ */
+const PORTAL_ROUTE_GRANT: Record<string, string> = {
+  "employee-portal": "employee",
+  "vendor-portal": "vendor",
+  "advertiser-portal": "advertiser",
+  "subcontractor-portal": "subcontractor",
+  "investor-portal": "investor",
+  "territory-portal": "territory_owner",
+  "property-manager-portal": "property_manager",
+  "condo-manager-portal": "condo_manager",
+  "condo-association-portal": "condo_association",
+  "landlord-portal": "landlord",
+};
+
+/* Derived, so a route can never be gated without naming what it requires —
+   nor named here and left ungated. `tests/portalRouteGrants.test.ts` holds
+   both halves. */
+const APPROVED_PORTAL_ROUTES = new Set(Object.keys(PORTAL_ROUTE_GRANT));
 
 /** Keeps an invited or unapproved applicant out of role portals while leaving
  * owner/admin access intact. The server is the source of truth; this is only
  * the user-facing gate before portal components load their data. */
 function PortalAccessGuard({ page, children }: { page: string; children: React.ReactNode }) {
   const { session, isAdmin, isOwner, loading } = useAuth();
-  const [state, setState] = useState<"checking" | "allowed" | "blocked" | "held">("checking");
+  const [state, setState] = useState<"checking" | "allowed" | "blocked" | "held" | "not-granted">("checking");
+  /* What they DO hold, so the refusal can name it instead of sending an
+     approved vendor to an onboarding checklist they finished months ago. */
+  const [heldGrants, setHeldGrants] = useState<string[]>([]);
   /**
    * Why the portal is held, when it is.
    *
@@ -1119,7 +1254,7 @@ function PortalAccessGuard({ page, children }: { page: string; children: React.R
     // already on screen) throws "A component suspended while responding to
     // synchronous input". Marking these state flips as transitions lets React
     // keep the current UI and stream in the lazy chunk instead of erroring.
-    const setStateSafe = (next: "checking" | "allowed" | "blocked" | "held") =>
+    const setStateSafe = (next: "checking" | "allowed" | "blocked" | "held" | "not-granted") =>
       startTransition(() => setState(next));
     if (!needsGate || isAdmin || isOwner || isOwnerRolePreview) { setStateSafe("allowed"); return; }
     if (!session?.access_token) { setStateSafe("blocked"); return; }
@@ -1130,8 +1265,34 @@ function PortalAccessGuard({ page, children }: { page: string; children: React.R
       .then(({ data }) => {
         if (!active) return;
         setStanding(data?.standing || null);
-        const mayEnter = data?.success && (data?.canEnterPortal || data?.access?.active);
-        if (!mayEnter) { setStateSafe("blocked"); return; }
+        /*
+         * THIS portal, not any portal.
+         *
+         * `canEnterPortal` answers "do you hold one", which is the right
+         * question for the sign-in screen and the wrong one here: it let a
+         * vendor-only account open /landlord-portal by typing the URL. The
+         * server now returns `grants` — the portal types this account may
+         * open, compatibility paths included — and the page is allowed only
+         * when its required grant is among them.
+         *
+         * `grants` absent means a server build that predates this. Falling
+         * back to the old any-portal answer would reopen the hole on exactly
+         * the deploy where the front end shipped first, so a missing field is
+         * treated as "not granted" and the page stays shut. The two deploy in
+         * the same push; if this ever blocks a real portal, the server half is
+         * what is missing.
+         */
+        const required = PORTAL_ROUTE_GRANT[page];
+        const grants: string[] = Array.isArray(data?.grants) ? data.grants.map(String) : [];
+        setHeldGrants(grants);
+        const anyPortal = data?.success && (data?.canEnterPortal || data?.access?.active);
+        if (!anyPortal) { setStateSafe("blocked"); return; }
+        /* Holds a portal, just not this one. A different refusal: the
+           onboarding checklist is the wrong answer for an approved vendor
+           standing at the landlord door. */
+        if (data?.admin !== true && !(required && grants.includes(required))) {
+          setStateSafe("not-granted"); return;
+        }
         // Owed money, or switched off. Either way the portal does not open.
         setStateSafe(data?.standing?.blocked ? "held" : "allowed");
       })
@@ -1168,6 +1329,50 @@ function PortalAccessGuard({ page, children }: { page: string; children: React.R
       )}
       <p className="mt-5 text-xs leading-5 text-gray-500">
         Emergencies are never held. If you have one, call it in as usual.
+      </p>
+    </section>;
+  }
+  /**
+   * Approved, but not for this door.
+   *
+   * Separate from "blocked" because the cause is different and so is the way
+   * out: there is nothing to finish and nothing to pay, the portal simply is
+   * not on the account. Only Eric or an admin can add one, so that is what it
+   * says — and it lists the portals they do hold, which is both the useful
+   * information and a link straight back to work.
+   */
+  if (state === "not-granted") {
+    const readable = (type: string) => type.replace(/_/g, " ");
+    const home: Record<string, string> = {
+      employee: "/employee-portal", vendor: "/vendor-portal", advertiser: "/advertiser-portal",
+      subcontractor: "/subcontractor-portal", investor: "/investor-portal",
+      territory_owner: "/territory-portal", property_manager: "/property-manager-portal",
+      condo_manager: "/condo-manager-portal", condo_association: "/condo-association-portal",
+      landlord: "/landlord-portal", customer: "/customer-portal-app", tenant: "/tenant-portal",
+    };
+    const mine = heldGrants.filter((g) => home[g]);
+    return <section className="mx-auto my-12 max-w-xl border border-orange-400/20 bg-[#151515] p-7 text-center text-white shadow-2xl">
+      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-orange-300">Not on this account</p>
+      <h1 className="mt-3 text-2xl font-semibold">This portal has not been granted to you.</h1>
+      <p className="mt-3 text-sm leading-6 text-gray-400">
+        Your account is approved and in good standing — it just does not include this portal.
+        Black Phoenix adds portals on request; nobody can switch into one on their own.
+      </p>
+      {mine.length > 0 && (
+        <div className="mt-6">
+          <p className="text-xs uppercase tracking-[0.14em] text-gray-500">Your portals</p>
+          <div className="mt-3 flex flex-wrap justify-center gap-2">
+            {mine.map((g) => (
+              <button key={g} type="button" onClick={() => { window.location.href = home[g]; }}
+                className="border border-orange-400/60 px-4 py-2 text-sm font-semibold capitalize text-orange-200 transition hover:bg-orange-500 hover:text-black">
+                {readable(g)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <p className="mt-6 text-xs leading-5 text-gray-500">
+        Need this one as well? Ask Black Phoenix to add it to your account.
       </p>
     </section>;
   }
