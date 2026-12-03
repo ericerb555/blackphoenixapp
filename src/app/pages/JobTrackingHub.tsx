@@ -6,6 +6,7 @@
  */
 
 import { useState, useEffect } from 'react';
+import JobTrackerPanel from '../components/JobTrackerPanel';
 import {
   ArrowLeft, Briefcase, Building2, DollarSign, Calendar, Clock,
   Edit2, Cloud, Plus, Search, Filter, TrendingUp, AlertTriangle,
@@ -377,6 +378,13 @@ export default function JobTrackingHub() {
 
         {activeTab === 'job-financial' && (
           <div className="space-y-4">
+            {/*
+              Above the summary cards deliberately: those totals are a summary
+              OF this, and a number with no way to ask where it came from is
+              how a report ends up trusted and wrong.
+            */}
+            <JobTrackerPanel />
+
             <div className="flex items-center justify-between">
               <h2 className="text-2xl font-bold">Job Financials</h2>
               <button className="px-4 py-2 bg-[#1A1A1A] border border-zinc-700 hover:border-orange-500/50 text-white rounded-lg font-semibold flex items-center gap-2">
