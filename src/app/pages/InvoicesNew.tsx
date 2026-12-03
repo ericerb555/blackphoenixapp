@@ -8,6 +8,7 @@ import { DataTable, type DataTableColumn } from '../components/ui/table';
 import DeleteConfirmationModal from '../components/ui/DeleteConfirmationModal';
 import CreateInvoiceModal from '../components/invoices/CreateInvoiceModal';
 import InvoicePreviewModal from '../components/invoices/InvoicePreviewModal';
+import InvoiceActionsMenu from '../components/invoices/InvoiceActionsMenu';
 import { InvoiceService, type Invoice } from '../lib/services/invoiceService';
 import { toast } from 'sonner';
 import { useAuth } from '../contexts/AuthContext';
@@ -805,6 +806,27 @@ export default function InvoicesNew() {
 
                 {/* Actions */}
                 <div className="grid grid-cols-2 gap-2">
+                  {/*
+                    One place that always holds everything, beside the buttons
+                    that change shape by role. Eric: "add a button on the
+                    invoice for all the options".
+                  */}
+                  <div className="col-span-2">
+                    <InvoiceActionsMenu
+                      onView={() => handleViewInvoice(invoice, { stopPropagation: () => {} } as React.MouseEvent)}
+                      onEdit={isOwner ? () => { setInvoiceToEdit(invoice); setShowCreateModal(true); } : undefined}
+                      onPayCard={hasOutstanding(invoice)
+                        ? () => handlePayInvoice(invoice, { stopPropagation: () => {} } as React.MouseEvent, 'card')
+                        : undefined}
+                      onPayBank={hasOutstanding(invoice)
+                        ? () => handlePayInvoice(invoice, { stopPropagation: () => {} } as React.MouseEvent, 'us_bank_account')
+                        : undefined}
+                      onRecordPayment={isOwner && hasOutstanding(invoice)
+                        ? () => openRecordPayment(invoice, { stopPropagation: () => {} } as React.MouseEvent)
+                        : undefined}
+                      onDelete={isOwner ? () => handleDeleteClick(invoice, { stopPropagation: () => {} } as React.MouseEvent) : undefined}
+                    />
+                  </div>
                   <button onClick={(e) => handleViewInvoice(invoice, e)} className="flex items-center justify-center gap-2 px-3 py-2 bg-orange-600/10 hover:bg-orange-600/20 rounded-lg text-orange-400 text-sm font-semibold transition border border-orange-500/20"><Eye className="w-4 h-4" /> View</button>
                   {isOwner ? <button onClick={(e) => { e.stopPropagation(); setInvoiceToEdit(invoice); setShowCreateModal(true); }} className="flex items-center justify-center gap-2 px-3 py-2 bg-blue-600/10 hover:bg-blue-600/20 rounded-lg text-blue-400 text-sm font-semibold transition border border-blue-500/20"><Edit2 className="w-4 h-4" /> Edit</button> : hasOutstanding(invoice) ? <div className="grid grid-cols-2 gap-2"><button onClick={(e) => handlePayInvoice(invoice, e, 'card')} className="flex items-center justify-center gap-1 px-2 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-white text-xs font-bold transition"><CreditCard className="w-4 h-4" /> Card</button><button onClick={(e) => handlePayInvoice(invoice, e, 'us_bank_account')} className="rounded-lg border border-emerald-500/40 px-2 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/10">ACH bank</button></div> : <span className="flex items-center justify-center rounded-lg border border-white/10 text-sm text-gray-400">{invoice.status === 'paid' ? 'Paid' : 'No payment due'}</span>}
                   {/*
@@ -931,6 +953,21 @@ export default function InvoicesNew() {
               header: 'Actions',
               render: (invoice: Invoice) => (
                 <div className="flex items-center gap-2">
+                  <InvoiceActionsMenu
+                    compact
+                    onView={() => handleViewInvoice(invoice, { stopPropagation: () => {} } as React.MouseEvent)}
+                    onEdit={isOwner ? () => { setInvoiceToEdit(invoice); setShowCreateModal(true); } : undefined}
+                    onPayCard={hasOutstanding(invoice)
+                      ? () => handlePayInvoice(invoice, { stopPropagation: () => {} } as React.MouseEvent, 'card')
+                      : undefined}
+                    onPayBank={hasOutstanding(invoice)
+                      ? () => handlePayInvoice(invoice, { stopPropagation: () => {} } as React.MouseEvent, 'us_bank_account')
+                      : undefined}
+                    onRecordPayment={isOwner && hasOutstanding(invoice)
+                      ? () => openRecordPayment(invoice, { stopPropagation: () => {} } as React.MouseEvent)
+                      : undefined}
+                    onDelete={isOwner ? () => handleDeleteClick(invoice, { stopPropagation: () => {} } as React.MouseEvent) : undefined}
+                  />
                   <button
                     onClick={(e) => handleViewInvoice(invoice, e)}
                     className="p-2 hover:bg-orange-600/10 rounded-lg transition border border-transparent hover:border-orange-500/20"

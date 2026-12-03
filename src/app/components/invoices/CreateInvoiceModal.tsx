@@ -66,7 +66,13 @@ export default function CreateInvoiceModal({
     service_address: '',
     recipient_portal: 'customer' as NonNullable<InvoiceFormData['recipient_portal']>,
     payment_rail: 'services' as NonNullable<InvoiceFormData['payment_rail']>,
-    status: 'draft' as 'draft' | 'pending' | 'paid' | 'partial' | 'overdue' | 'cancelled',
+    /*
+     * 'pending' now, not 'draft'. This is what the invoice BECOMES; whether
+     * it is issued at all is the `is_draft` below. It had to start at
+     * 'draft' while the select offered that option, and that placeholder is
+     * exactly what the old promotion existed to undo.
+     */
+    status: 'pending' as 'draft' | 'pending' | 'paid' | 'partial' | 'overdue' | 'cancelled',
     /*
      * Starts CLEAR, and used to start ticked.
      *
@@ -117,7 +123,10 @@ export default function CreateInvoiceModal({
         service_address: invoice.service_address || '',
         recipient_portal: invoice.recipient_portal || 'customer',
         payment_rail: invoice.payment_rail || 'services',
-        status: invoice.status || 'draft',
+        // An invoice already saved as a draft loads with the box ticked and
+        // the select on 'pending' — 'draft' is no longer one of its options,
+        // and leaving it selected would render an empty control.
+        status: invoice.status === 'draft' ? 'pending' : (invoice.status || 'pending'),
         is_draft: invoice.is_draft ?? false,
         tax_rate: invoice.tax_rate || 0,
         discount_amount: invoice.discount_amount || 0,
@@ -477,10 +486,19 @@ export default function CreateInvoiceModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    // Validation: Only require customer for non-draft invoices
+    /*
+     * Only a draft may be addressed to nobody.
+     *
+     * The test was `formData.status !== 'draft'`, which worked only because
+     * 'draft' was also the placeholder every invoice started on — so this
+     * never actually fired on the path it was written for, and would now
+     * fire on every ordinary one, 'pending' being the placeholder today.
+     * The checkbox is the thing that says "not issued yet", so it is the
+     * thing to ask.
+     */
     const hasRecipient = Boolean(formData.customer_id || (formData.customer_name.trim() && formData.customer_email.trim()));
-    if (!hasRecipient && formData.status !== 'draft') {
-      toast.error('Choose a saved customer, enter a portal recipient, or save this invoice as a draft');
+    if (!hasRecipient && !formData.is_draft) {
+      toast.error('Choose a saved customer, enter a recipient, or tick Save as Draft');
       return;
     }
 
@@ -507,15 +525,17 @@ export default function CreateInvoiceModal({
      * The checkbox is now the answer. `!hasRecipient` still forces a draft on
      * top of it: an invoice addressed to nobody cannot be anything else.
      *
-     * The draft → pending promotion below stays, and applies only when the
-     * person did NOT ask for a draft. It exists because `status` starts at
-     * 'draft' as a placeholder rather than as a choice, so a saved invoice
-     * with a real recipient becomes pending. A Status of Draft chosen by hand
-     * while leaving this box clear still promotes — the box is the control
-     * that decides, and it is the one named after the outcome.
+     * THE SECOND CONTROL IS GONE. There used to be a draft → pending
+     * promotion here, because `status` started at 'draft' as a placeholder
+     * rather than as a choice and a real invoice had to escape it. That left
+     * the Status select able to read "Draft" while the invoice saved as
+     * pending — the same lie in a second place. The select no longer offers
+     * Draft at all; the checkbox owns whether this is issued, the select says
+     * what it is once it is, and `finalStatus` can now just be what the
+     * screen shows.
      */
     const isDraft = !hasRecipient || formData.is_draft;
-    const finalStatus = isDraft ? 'draft' : (formData.status === 'draft' ? 'pending' : formData.status);
+    const finalStatus = isDraft ? 'draft' : formData.status;
 
     setLoading(true);
     try {
@@ -612,7 +632,7 @@ export default function CreateInvoiceModal({
       service_address: '',
       recipient_portal: 'customer',
       payment_rail: 'services',
-      status: 'draft',
+      status: 'pending',
       // Matches the initial state above — the next invoice opened from this
       // modal must start the same way whether or not one was closed first.
       is_draft: false,
@@ -780,7 +800,7 @@ export default function CreateInvoiceModal({
                   {/* `shrink-0` on both: the row is a flex with a `flex-1`
                       search box, and without it the buttons were compressed
                       into and behind the input at the modal's own width. */}
-                  <button type="button" onClick={() => { setShowCustomerSearch(false); setFormData({ ...formData, is_draft: true, status: 'draft' }); }} className="ml-3 shrink-0 px-4 py-3 bg-[#2A2A2A] hover:bg-[#3A3A3A] text-gray-300 rounded-xl text-sm font-semibold transition">Draft</button>
+                  <button type="button" onClick={() => { setShowCustomerSearch(false); setFormData({ ...formData, is_draft: true, status: 'pending' }); }} className="ml-3 shrink-0 px-4 py-3 bg-[#2A2A2A] hover:bg-[#3A3A3A] text-gray-300 rounded-xl text-sm font-semibold transition">Draft</button>
                 </div>
 
                 <div className="max-h-60 overflow-y-auto space-y-2">
@@ -851,12 +871,20 @@ export default function CreateInvoiceModal({
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-300 mb-2">Status</label>
+                {/*
+                  NO "Draft" OPTION, and that is the whole repair.
+                  Draft-ness had two controls — this select and the checkbox
+                  beside it — which is how they came to disagree. Now the
+                  checkbox owns whether the invoice is issued at all, and this
+                  says what it is once it is. Disabled while it is a draft,
+                  because a draft has no status to pick.
+                */}
                 <select
                   value={formData.status}
+                  disabled={formData.is_draft}
                   onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
-                  className="w-full px-4 py-3 bg-[#0A0A0A] border border-[#2A2A2A] rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-orange-500/50"
+                  className="w-full px-4 py-3 bg-[#0A0A0A] border border-[#2A2A2A] rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-orange-500/50 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  <option value="draft">Draft</option>
                   <option value="pending">Pending</option>
                   <option value="paid">Paid</option>
                   <option value="partial">Partial</option>
