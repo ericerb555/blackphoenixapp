@@ -5,6 +5,7 @@
 
 import { Hono } from "npm:hono@4.13.19";
 import { mayUseJob } from "./jobAccess.ts";
+import { splitByWorkerType, contractorNote } from "./contractorPay.ts";
 import { normaliseTrades, sanitiseTrades } from "./employeeTrades.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
@@ -1614,6 +1615,49 @@ timeTrackingRouter.get("/payroll-report", async (c) => {
       };
     });
     
+    /**
+     * W-2 AND 1099, TOLD APART.
+     *
+     * Eric, 2026-12-03: "hr keeps track of 1099 eymployees" — "as well".
+     *
+     * This report computed gross per person and never read `workerType`, so a
+     * contractor and an employee came out of it indistinguishable and there was
+     * nothing to total at year end. `workerType` lives on the HR ROSTER, not
+     * on the `time_employee:` record read above — Codey Parsons is w9 on the
+     * roster and his timesheet row carries no worker type at all — so the
+     * roster is joined in here.
+     *
+     * The split TAKES the figures computed above rather than recomputing them.
+     * There is one gross-pay calculation in this system and it is the one a few
+     * lines up; a second would be two answers to "what were they paid".
+     *
+     * A worker the roster does not classify is counted in NEITHER total and
+     * named, because defaulting them to W-2 would quietly drop a contractor out
+     * of the 1099 list. See the note in contractorPay.ts.
+     *
+     * Best effort: the roster read failing must not fail payroll. Without it
+     * everybody reads as unclassified, which is visibly incomplete rather than
+     * silently wrong.
+     */
+    let byWorkerType: any = null;
+    try {
+      const rosterRows = ((await kv.getByPrefix("hr_employees_").catch(() => [])) as any[] || [])
+        .flatMap((r: any) => (Array.isArray(r) ? r : [r]))
+        .filter(Boolean);
+      const split = splitByWorkerType(payrollByEmployee, rosterRows, employees);
+      byWorkerType = {
+        contractorGross: split.contractorGross,
+        employeeGross: split.employeeGross,
+        unclassifiedGross: split.unclassifiedGross,
+        contractors: split.contractors,
+        unclassified: split.unclassified,
+        needing1099: split.needing1099,
+        note: contractorNote(split),
+      };
+    } catch (err: any) {
+      console.log("[payroll] could not split by worker type:", err?.message || err);
+    }
+
     // Calculate totals
     const totals = {
       totalHours: payrollByEmployee.reduce((sum, e) => sum + e.totalHours, 0),
@@ -1630,7 +1674,13 @@ timeTrackingRouter.get("/payroll-report", async (c) => {
       startDate,
       endDate,
       payrollByEmployee,
-      totals
+      totals,
+      /*
+       * The W-2 / 1099 split, and null when the roster could not be read — so
+       * a screen can tell "no contractors" from "we could not find out",
+       * rather than drawing a zero for both.
+       */
+      byWorkerType,
     });
   } catch (error) {
     console.error("Error generating payroll report:", error);
