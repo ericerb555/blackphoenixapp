@@ -68,6 +68,7 @@ import {
 } from "./anonPricer.ts";
 import { isTrustedAdmin } from "./trustedRole.ts";
 import { pricerOutcome, outcomeTotals } from "./pricerOutcome.ts";
+import { pipelineItemFrom } from "./pipelineHandoff.ts";
 import { persistWorkRequest } from "./workRequests.ts";
 import { workRequestFromEstimate, draftFromEstimate, contactFromEstimate, reachable } from "./estimateToRequest.ts";
 import { readZip, travelFor } from "./junkTravel.ts";
@@ -1206,6 +1207,35 @@ async function openJobForEstimate(estimate: any): Promise<string | null> {
     const draft = draftFromEstimate(estimate, wrId, now);
     if (draft) await kv.set(`quote_draft:${wrId}`, draft);
 
+    /**
+     * AND THE PIPELINE RECORD, or the job is invisible where Eric works.
+     *
+     * The board and the quote editor both read `pipeline_<workRequestId>` —
+     * the standing note is `quote-editor-reads-the-pipeline-record`. On the
+     * ordinary intake path that record is written by `autoDraftQuote`, which
+     * runs off `POST /work-requests` through `afterResponse`. This converts by
+     * calling `persistWorkRequest` directly, so `autoDraftQuote` never runs
+     * and nothing created the record: the job existed, was in the
+     * work-request store, and was on neither the board nor the editor until
+     * somebody pressed Generate.
+     *
+     * NOT fixed by routing through `/work-requests` instead. That would spend
+     * a fresh `quote-generator` takeoff to re-estimate a job that already has
+     * a photo-read price, and produce a construction-shaped estimate that
+     * ignores the junk draft. Building the item from the draft we already hold
+     * costs nothing and keeps the figure the customer was shown.
+     *
+     * `existing` is read rather than assumed null: a second confirmation on a
+     * job somebody has already moved must not drag it backwards, which is the
+     * rule `pipelineItemFrom` enforces with `quoteIsSomebodysWork`.
+     */
+    try {
+      const existing = (await kv.get(`pipeline_${wrId}`).catch(() => null)) as any;
+      await kv.set(`pipeline_${wrId}`, pipelineItemFrom(record, draft, existing, now));
+    } catch (err: any) {
+      console.log(`[junk] job ${wrId} has no pipeline record yet:`, err?.message || err);
+    }
+
     /* Linked both ways, so neither record is an orphan and the needs-you
        panel can stop counting this one as unanswered. */
     await kv.set(`estimate:${estimate.id}`, {
@@ -1701,6 +1731,25 @@ async function bookJunkJob(
     estimatedHours: hours,
     // Both ends of the link, so neither record is an orphan.
     estimateId: record.id,
+    /**
+     * AND THE JOB, or the crew cannot clock on to what they are booked for.
+     *
+     * `bookedJobIds` reads `a.workRequestId || a.estimateId`, so with only the
+     * estimate id on it the crew's booked set held an ESTIMATE id. Punch-in
+     * validates the JOB id against that set, so it never matched and the
+     * answer was "That job is not yours to clock on to. Ask the office to put
+     * you on it first" — to somebody standing at the address they were booked
+     * to.
+     *
+     * The estimate carries `workRequestId` as of the conversion built today,
+     * so there is finally something to put here. Absent on an estimate from
+     * before that, and left out rather than guessed: the fallback to
+     * `estimateId` is then the same behaviour as before, which is wrong in the
+     * same old way rather than newly wrong.
+     */
+    ...(String(record.workRequestId || "").trim()
+      ? { workRequestId: String(record.workRequestId).trim() }
+      : {}),
     customerEmail: String(record.customerEmail || "").toLowerCase(),
     address: record.address || record.serviceAddress || "",
     notes: opts.note.slice(0, 1000),
