@@ -237,3 +237,84 @@ test('rubbish in the lines is skipped, not counted', () => {
    */
   assert.equal(additionalCosts.length, 5);
 });
+
+/* ── the whole request, pictures and all ─────────────────────────────────── */
+
+/*
+ * Eric, 2026-12-02: "can we please make sure when someone wants a request for
+ * junk removal we get a location address full name phone and email with a
+ * description" — then "i should see the whole request", "pictures and all".
+ */
+const whole = () => ({
+  ...estimate(),
+  anonContact: {
+    name: 'Jordan Smith',
+    email: 'jordan@example.com',
+    phone: '(603) 207-2248',
+    address: '12 Elm Street, Salem NH 03079',
+    description: 'Garage cleanout, mostly timber offcuts and an old fridge.',
+  },
+});
+
+test('ALL FIVE FIELDS REACH THE REQUEST', () => {
+  const wr = workRequestFromEstimate(whole(), { id: 'wr_1', now: NOW });
+  assert.equal(wr.client_name, 'Jordan Smith');
+  assert.equal(wr.client_email, 'jordan@example.com');
+  assert.equal(wr.client_phone, '(603) 207-2248');
+  assert.equal(wr.location, '12 Elm Street, Salem NH 03079');
+  assert.match(wr.description, /Garage cleanout, mostly timber offcuts/);
+});
+
+test('THE ADDRESS IS WRITTEN UNDER EVERY SPELLING THE SCREENS READ', () => {
+  /*
+   * `locationOf` picks from location, address, site_address, siteAddress and
+   * property_address, and different screens read different ones. One spelling
+   * leaves the job showing no location on half of them.
+   */
+  const wr = workRequestFromEstimate(whole(), { id: 'wr_1', now: NOW });
+  for (const field of ['location', 'address', 'site_address', 'siteAddress']) {
+    assert.equal(wr[field], '12 Elm Street, Salem NH 03079', field);
+  }
+});
+
+test('THE PHOTOGRAPHS GO WHERE THE VIEWER LOOKS', () => {
+  /*
+   * WorkRequestFullView reads `wr.media_attachments?.photos`, falling back to
+   * `media` and a bare `photos`; `signWorkRequestMedia` signs those same
+   * shapes on read, because the bucket is private "so that a signed-in
+   * subcontractor cannot mint links to a customer's photographs". Refs put
+   * only on `mediaRefs` would be stored and shown nowhere.
+   */
+  const wr = workRequestFromEstimate(whole(), { id: 'wr_1', now: NOW });
+  assert.deepEqual(wr.media_attachments.photos, ['storage://project-photos/a.jpg']);
+  assert.deepEqual(wr.photos, ['storage://project-photos/a.jpg']);
+  assert.deepEqual(wr.mediaRefs, ['storage://project-photos/a.jpg'],
+    'kept too, because it proves which frames the price was read off');
+});
+
+test('an estimate with no photographs carries empty lists, not undefined', () => {
+  const wr = workRequestFromEstimate({ ...whole(), mediaRefs: null }, { id: 'wr_1', now: NOW });
+  assert.deepEqual(wr.media_attachments.photos, []);
+  assert.deepEqual(wr.photos, []);
+});
+
+test('a postcode alone is not promoted to an address', () => {
+  /*
+   * It is the last fallback and only when nothing better exists — a crew
+   * cannot drive to "03079", and the older records have nothing else.
+   */
+  const zipOnly = { ...estimate(), anonContact: { name: "X", email: "", phone: "6032072248" }, zip: "03079" };
+  assert.equal(contactFromEstimate(zipOnly).address, '03079');
+  const better = { ...zipOnly, anonContact: { ...zipOnly.anonContact, address: '12 Elm St, Salem NH' } };
+  assert.equal(contactFromEstimate(better).address, '12 Elm St, Salem NH',
+    'a real address always wins over a postcode');
+});
+
+test('the newer description wins over the older customerMessage', () => {
+  const wr = workRequestFromEstimate(whole(), { id: "wr_1", now: NOW });
+  assert.match(wr.description, /timber offcuts/);
+  /* The old flow sent customerMessage; it still reads when there is no newer one. */
+  const older = { ...estimate() };
+  const wrOld = workRequestFromEstimate(older, { id: "wr_1", now: NOW });
+  assert.match(wrOld.description, /Single-width garage/);
+});

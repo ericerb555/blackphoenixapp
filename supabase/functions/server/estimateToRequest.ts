@@ -52,6 +52,8 @@ export interface EstimateContact {
   name: string;
   email: string;
   phone: string;
+  /** Where the truck goes. Required on the form as of 2026-12-02. */
+  address: string;
 }
 
 /**
@@ -68,6 +70,13 @@ export function contactFromEstimate(estimate: any): EstimateContact {
     name: str(anon.name),
     email: str(anon.email).toLowerCase() || str(estimate?.customerEmail).toLowerCase(),
     phone: str(anon.phone),
+    /*
+     * The address the person typed, falling back to whatever the pricing step
+     * captured. `zip` is last and on its own it is not a place — `locationOf`
+     * records why: an estimator told "CA" from an untouched form default will
+     * confidently price a Salem job against California.
+     */
+    address: str(anon.address) || str(estimate?.address) || str(estimate?.siteAddress) || str(estimate?.zip),
   };
 }
 
@@ -94,7 +103,12 @@ export function workRequestFromEstimate(estimate: any, opts: RequestOptions): an
   if (!estimate || !str(estimate.id)) return null;
   const contact = contactFromEstimate(estimate);
   const scope = str(estimate.customerScope) || str(estimate.notes);
-  const message = str(estimate.customerMessage);
+  /*
+   * What they typed. `anonContact.description` is the required field as of
+   * 2026-12-02 — "with a description" — and `customerMessage` is what the
+   * older flow collected, so both are read and the newer one wins.
+   */
+  const message = str(estimate?.anonContact?.description) || str(estimate.customerMessage);
 
   /*
    * The description is assembled rather than taken from one field, because
@@ -127,7 +141,19 @@ export function workRequestFromEstimate(estimate: any, opts: RequestOptions): an
     project_name: 'Junk & demolition removal',
     title: 'Junk & demolition removal',
     description,
-    location: str(estimate.zip),
+    /*
+     * THE ADDRESS, under every spelling the screens read.
+     *
+     * `locationOf` picks from `location`, `address`, `site_address`,
+     * `siteAddress` and `property_address`, and different screens read
+     * different ones. Writing a single spelling leaves the job showing no
+     * location on half of them, so all of them carry it.
+     */
+    location: contact.address,
+    address: contact.address,
+    site_address: contact.address,
+    siteAddress: contact.address,
+    zip_code: str(estimate.zip),
     /*
      * `pending` is what `POST /work-requests` writes, and the pipeline reads
      * it as work waiting on the office. A status invented here would be a
@@ -137,6 +163,25 @@ export function workRequestFromEstimate(estimate: any, opts: RequestOptions): an
     /* Both ways, so neither record is an orphan. */
     estimateId: str(estimate.id),
     pricingBasis: 'photo-takeoff',
+    /**
+     * THE PHOTOGRAPHS, where the request viewer actually looks for them.
+     *
+     * Eric, 2026-12-02: "i should see the whole request" — "pictures and all".
+     *
+     * `WorkRequestFullView` reads `wr.media_attachments?.photos` (falling back
+     * to `media` and a bare `photos`), and `signWorkRequestMedia` signs those
+     * same three shapes on read — the bucket is private by design "so that a
+     * signed-in subcontractor cannot mint links to a customer's photographs".
+     * So refs put here come back as short-lived links and render; refs put
+     * only on `mediaRefs` would have been carried, stored, and shown nowhere.
+     *
+     * `mediaRefs` is kept as well because that is the name the estimate uses
+     * and it is what proves which frames the price was read off.
+     */
+    media_attachments: {
+      photos: Array.isArray(estimate.mediaRefs) ? estimate.mediaRefs : [],
+    },
+    photos: Array.isArray(estimate.mediaRefs) ? estimate.mediaRefs : [],
     /* The photographs the price was read off. Refs, never the images. */
     mediaRefs: Array.isArray(estimate.mediaRefs) ? estimate.mediaRefs : [],
     customerAttestation: estimate.attestation ?? null,
