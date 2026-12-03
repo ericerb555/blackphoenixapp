@@ -67,7 +67,17 @@ export default function CreateInvoiceModal({
     recipient_portal: 'customer' as NonNullable<InvoiceFormData['recipient_portal']>,
     payment_rail: 'services' as NonNullable<InvoiceFormData['payment_rail']>,
     status: 'draft' as 'draft' | 'pending' | 'paid' | 'partial' | 'overdue' | 'cancelled',
-    is_draft: true,
+    /*
+     * Starts CLEAR, and used to start ticked.
+     *
+     * While the checkbox was being ignored, starting ticked cost nothing — the
+     * invoice went out as pending whatever it showed. Now that the box
+     * decides, starting it ticked would silently turn every ordinary invoice
+     * into a draft that never reaches anybody. Clear means the outcome a
+     * person gets without touching anything is the one they got yesterday:
+     * pick a customer, save, the invoice is pending.
+     */
+    is_draft: false,
     tax_rate: 0,
     discount_amount: 0,
     due_date: '',
@@ -479,8 +489,32 @@ export default function CreateInvoiceModal({
       return;
     }
 
-    // Auto-set to draft if no customer selected
-    const isDraft = !hasRecipient;
+    /*
+     * WHAT "SAVE AS DRAFT" MEANT: nothing, as soon as the invoice had a
+     * customer on it.
+     *
+     * This was `const isDraft = !hasRecipient` — the only question asked was
+     * whether a recipient existed, and the checkbox the person had just ticked
+     * was never read. `handleCustomerSelect` does not touch `is_draft`
+     * either, so the ordinary path — open the modal, pick a saved customer,
+     * save — showed "Save as Draft" TICKED and posted
+     * `status: "pending", is_draft: false`. Captured from the wire on
+     * 2026-12-03 with the box ticked, to be sure it was not a misreading.
+     *
+     * On a live app that is a customer being billed by a screen that said it
+     * was saving a draft.
+     *
+     * The checkbox is now the answer. `!hasRecipient` still forces a draft on
+     * top of it: an invoice addressed to nobody cannot be anything else.
+     *
+     * The draft → pending promotion below stays, and applies only when the
+     * person did NOT ask for a draft. It exists because `status` starts at
+     * 'draft' as a placeholder rather than as a choice, so a saved invoice
+     * with a real recipient becomes pending. A Status of Draft chosen by hand
+     * while leaving this box clear still promotes — the box is the control
+     * that decides, and it is the one named after the outcome.
+     */
+    const isDraft = !hasRecipient || formData.is_draft;
     const finalStatus = isDraft ? 'draft' : (formData.status === 'draft' ? 'pending' : formData.status);
 
     setLoading(true);
@@ -579,7 +613,9 @@ export default function CreateInvoiceModal({
       recipient_portal: 'customer',
       payment_rail: 'services',
       status: 'draft',
-      is_draft: true,
+      // Matches the initial state above — the next invoice opened from this
+      // modal must start the same way whether or not one was closed first.
+      is_draft: false,
       tax_rate: 0,
       discount_amount: 0,
       due_date: '',
