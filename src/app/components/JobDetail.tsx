@@ -1,0 +1,378 @@
+/**
+ * ONE JOB, EVERYTHING ABOUT IT.
+ *
+ * Eric, 2026-12-02: *"when i look at the active jobs i should be able to see
+ * the job tracker page and i can click on it and open it to add in notes
+ * photos ajust time and enter in reciepts and add in anything else"*.
+ *
+ * WHY A DETAIL VIEW AND NOT FOUR MORE TABS
+ *
+ * The hub is tab-first: pick Job Financials, then pick a job from a dropdown.
+ * That is the wrong way round for somebody standing on site, who has one job in
+ * mind and wants everything about it. "View Details" already existed on every
+ * job card with no `onClick` at all — the button promised this screen and
+ * nothing was behind it.
+ *
+ * WHAT IT CAN DO THAT NOTHING COULD BEFORE
+ *
+ *   notes      a person's own words, with a photo — new, see `JobNote`
+ *   photos     through `/images/upload`, the same route the rest of the app
+ *              uses, which sniffs the type from the bytes rather than trusting
+ *              a filename (an iPhone sends HEIC)
+ *   adjust     `updateTimeEntry` and `deleteTimeEntry` — the service could only
+ *              ever ADD, so a mistyped 8 that should have been 0.8 was for ever
+ *   receipts   `addPurchase` had existed with zero callers since it was written
+ *
+ * EVERY WRITE GOES THROUGH THE SERVICE, which mirrors to
+ * `/job-financials/kv` and recomputes the job's totals. A screen that kept its
+ * own copy would show hours the budget beside them did not include.
+ */
+
+import { useEffect, useState } from 'react';
+import {
+  ArrowLeft, Clock, Receipt as ReceiptIcon, StickyNote, Trash2, Camera, Plus, Check, X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { API_BASE_URL } from '../lib/apiConfig';
+import { authedHeaders } from '../utils/authHeaders';
+import {
+  jobFinancialService,
+  type TimeEntry,
+  type PurchaseEntry,
+  type JobNote,
+} from '../lib/services/jobFinancialService';
+
+const API = `${API_BASE_URL}/make-server-3eae23a6`;
+
+export interface JobDetailProps {
+  jobId: string;
+  jobName: string;
+  status: string;
+  onBack: () => void;
+}
+
+const money = (n: number) => `$${(Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const today = () => new Date().toISOString().slice(0, 10);
+
+const INPUT = 'bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white w-full';
+const CARD = 'bg-[#111] border border-zinc-800 rounded-xl p-4';
+
+/**
+ * A photo, from a phone, to a permanent URL.
+ *
+ * `/images/upload` takes a base64 data URL and decides the type from the bytes.
+ * It is staff-only, which is right: these are the company's own job records.
+ */
+async function uploadPhoto(file: File, folder: string): Promise<string | null> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('could not read the file'));
+    reader.readAsDataURL(file);
+  });
+  const res = await fetch(`${API}/images/upload`, {
+    method: 'POST',
+    headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dataUrl, folder }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data?.url) {
+    toast.error(data?.error || 'That photo could not be uploaded.');
+    return null;
+  }
+  return String(data.url);
+}
+
+export default function JobDetail({ jobId, jobName, status, onBack }: JobDetailProps) {
+  const [entries, setEntries] = useState<TimeEntry[]>([]);
+  const [purchases, setPurchases] = useState<PurchaseEntry[]>([]);
+  const [notes, setNotes] = useState<JobNote[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const reload = () => {
+    setEntries(jobFinancialService.getTimeEntries(jobId));
+    setPurchases(jobFinancialService.getPurchases(jobId));
+    setNotes(jobFinancialService.getNotes(jobId));
+  };
+  useEffect(reload, [jobId]);
+
+  /* ── hours ─────────────────────────────────────────────────────────────── */
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editHours, setEditHours] = useState('');
+  const [editRate, setEditRate] = useState('');
+
+  const startEdit = (e: TimeEntry) => {
+    setEditing(e.id);
+    setEditHours(String(e.hours ?? ''));
+    setEditRate(String(e.rate ?? ''));
+  };
+  const saveEdit = (id: string) => {
+    const hours = Number(editHours) || 0;
+    if (hours <= 0) { toast.error('Hours must be more than zero.'); return; }
+    jobFinancialService.updateTimeEntry(jobId, id, { hours, rate: Number(editRate) || 0 });
+    setEditing(null);
+    reload();
+    toast.success('Adjusted.');
+  };
+  const removeEntry = (id: string) => {
+    jobFinancialService.deleteTimeEntry(jobId, id);
+    reload();
+    toast.success('Entry removed.');
+  };
+
+  /* ── receipts ──────────────────────────────────────────────────────────── */
+  const EMPTY_RECEIPT = { vendor: '', description: '', totalCost: '', date: today(), paidBy: '', photoUrl: '' };
+  const [receipt, setReceipt] = useState({ ...EMPTY_RECEIPT });
+  const [showReceipt, setShowReceipt] = useState(false);
+
+  const saveReceipt = () => {
+    const cost = Number(receipt.totalCost) || 0;
+    if (!receipt.vendor.trim()) { toast.error('Say who it was bought from.'); return; }
+    if (cost <= 0) { toast.error('A receipt needs an amount.'); return; }
+    jobFinancialService.addPurchase({
+      jobId,
+      date: receipt.date,
+      vendor: receipt.vendor.trim(),
+      category: 'Materials',
+      description: receipt.description.trim(),
+      quantity: 1,
+      unitCost: cost,
+      totalCost: cost,
+      receiptUrl: receipt.photoUrl || undefined,
+      paymentMethod: '',
+      paidBy: receipt.paidBy.trim(),
+    } as Omit<PurchaseEntry, 'id'>);
+    setReceipt({ ...EMPTY_RECEIPT });
+    setShowReceipt(false);
+    reload();
+    toast.success('Receipt recorded.');
+  };
+
+  /* ── notes ─────────────────────────────────────────────────────────────── */
+  const [noteText, setNoteText] = useState('');
+  const [notePhoto, setNotePhoto] = useState('');
+
+  const saveNote = () => {
+    if (!noteText.trim()) { toast.error('A note needs something in it.'); return; }
+    jobFinancialService.addNote(jobId, {
+      jobId,
+      text: noteText.trim(),
+      by: 'Office',
+      ...(notePhoto ? { photoUrl: notePhoto } : {}),
+    });
+    setNoteText('');
+    setNotePhoto('');
+    reload();
+    toast.success('Note saved.');
+  };
+
+  const pickPhoto = async (file: File | undefined, onDone: (url: string) => void, folder: string) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const url = await uploadPhoto(file, folder);
+      if (url) { onDone(url); toast.success('Photo attached.'); }
+    } catch (err: any) {
+      toast.error(err?.message || 'That photo could not be read.');
+    } finally { setBusy(false); }
+  };
+
+  const loggedHours = entries.reduce((n, e) => n + (Number(e.hours) || 0), 0);
+  const labourCost = entries.reduce((n, e) => n + (Number(e.total) || 0), 0);
+  const spentOnParts = purchases.reduce((n, p) => n + (Number(p.totalCost) || 0), 0);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3 flex-wrap">
+        <button
+          onClick={onBack}
+          className="flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-sm"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          All jobs
+        </button>
+        <div className="min-w-0">
+          <h2 className="text-xl font-bold text-white truncate">{jobName}</h2>
+          <p className="text-xs text-zinc-400">{status || 'no stage'}</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className={CARD}>
+          <p className="text-xs text-zinc-400">Hours logged</p>
+          <p className="text-xl font-bold text-white">{loggedHours}</p>
+        </div>
+        <div className={CARD}>
+          <p className="text-xs text-zinc-400">Labour</p>
+          <p className="text-xl font-bold text-white">{money(labourCost)}</p>
+        </div>
+        <div className={CARD}>
+          <p className="text-xs text-zinc-400">Receipts</p>
+          <p className="text-xl font-bold text-white">{money(spentOnParts)}</p>
+        </div>
+      </div>
+
+      {/* ── Hours ── */}
+      <div className={CARD}>
+        <h3 className="flex items-center gap-2 text-white font-semibold mb-3">
+          <Clock className="w-4 h-4 text-blue-400" />
+          Hours ({entries.length})
+        </h3>
+        {entries.length === 0 && <p className="text-sm text-zinc-500">Nothing logged yet.</p>}
+        <div className="space-y-2">
+          {entries.map((e) => (
+            <div key={e.id} className="bg-[#0A0A0A] border border-zinc-800 rounded-lg p-3">
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                  <p className="text-sm text-white font-medium truncate">{e.employeeName}</p>
+                  <p className="text-xs text-zinc-500">{e.date} · {e.category}{e.description ? ` · ${e.description}` : ''}</p>
+                </div>
+                {editing === e.id ? (
+                  <div className="flex items-center gap-2">
+                    <input value={editHours} onChange={(ev) => setEditHours(ev.target.value)}
+                      type="number" step="0.25" min="0" className={`${INPUT} w-20`} />
+                    <input value={editRate} onChange={(ev) => setEditRate(ev.target.value)}
+                      type="number" step="0.01" min="0" className={`${INPUT} w-24`} />
+                    <button onClick={() => saveEdit(e.id)} title="Save"
+                      className="p-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">
+                      <Check className="w-4 h-4" />
+                    </button>
+                    <button onClick={() => setEditing(null)} title="Cancel"
+                      className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300">
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-sm text-white">{e.hours}h · {money(e.total)}</span>
+                    <button onClick={() => startEdit(e)}
+                      className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300">
+                      Adjust
+                    </button>
+                    <button onClick={() => removeEntry(e.id)} title="Remove"
+                      className="p-2 rounded-lg bg-zinc-800 hover:bg-red-600/30 text-zinc-400 hover:text-red-300">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* ── Receipts ── */}
+      <div className={CARD}>
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <h3 className="flex items-center gap-2 text-white font-semibold">
+            <ReceiptIcon className="w-4 h-4 text-green-400" />
+            Receipts ({purchases.length})
+          </h3>
+          <button onClick={() => setShowReceipt((v) => !v)}
+            className="px-3 py-1.5 rounded-lg bg-[#ea580c] hover:bg-[#f97316] text-white text-sm font-medium flex items-center gap-1">
+            <Plus className="w-4 h-4" />
+            {showReceipt ? 'Cancel' : 'Add receipt'}
+          </button>
+        </div>
+
+        {showReceipt && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+            <input className={INPUT} placeholder="Bought from"
+              value={receipt.vendor} onChange={(e) => setReceipt({ ...receipt, vendor: e.target.value })} />
+            <input className={INPUT} type="date"
+              value={receipt.date} onChange={(e) => setReceipt({ ...receipt, date: e.target.value })} />
+            <input className={INPUT} placeholder="What it was"
+              value={receipt.description} onChange={(e) => setReceipt({ ...receipt, description: e.target.value })} />
+            <input className={INPUT} type="number" min="0" step="0.01" placeholder="Amount"
+              value={receipt.totalCost} onChange={(e) => setReceipt({ ...receipt, totalCost: e.target.value })} />
+            <input className={INPUT} placeholder="Paid by"
+              value={receipt.paidBy} onChange={(e) => setReceipt({ ...receipt, paidBy: e.target.value })} />
+            <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer">
+              <Camera className="w-4 h-4" />
+              {receipt.photoUrl ? 'Photo attached' : busy ? 'Uploading…' : 'Photo of the receipt'}
+              <input type="file" accept="image/*" capture="environment" className="hidden"
+                onChange={(e) => pickPhoto(e.target.files?.[0], (url) => setReceipt((r) => ({ ...r, photoUrl: url })), 'job-receipts')} />
+            </label>
+            <div className="sm:col-span-2 flex justify-end">
+              <button onClick={saveReceipt} disabled={busy}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold">
+                Save receipt
+              </button>
+            </div>
+          </div>
+        )}
+
+        {purchases.length === 0 && !showReceipt && <p className="text-sm text-zinc-500">No receipts yet.</p>}
+        <div className="space-y-2">
+          {purchases.map((p) => (
+            <div key={p.id} className="bg-[#0A0A0A] border border-zinc-800 rounded-lg p-3 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm text-white font-medium truncate">{p.vendor}</p>
+                <p className="text-xs text-zinc-500">{p.date}{p.description ? ` · ${p.description}` : ''}{p.paidBy ? ` · paid by ${p.paidBy}` : ''}</p>
+                {p.receiptUrl && (
+                  <a href={p.receiptUrl} target="_blank" rel="noreferrer"
+                    className="text-xs text-[#ea580c] hover:underline">View photo</a>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-sm text-white">{money(p.totalCost)}</span>
+                <button onClick={() => { jobFinancialService.deletePurchase(jobId, p.id); reload(); }}
+                  title="Remove"
+                  className="p-2 rounded-lg bg-zinc-800 hover:bg-red-600/30 text-zinc-400 hover:text-red-300">
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* ── Notes ── */}
+      <div className={CARD}>
+        <h3 className="flex items-center gap-2 text-white font-semibold mb-3">
+          <StickyNote className="w-4 h-4 text-amber-400" />
+          Notes ({notes.length})
+        </h3>
+        <div className="space-y-2 mb-3">
+          <textarea className={`${INPUT} min-h-20`} placeholder="What happened on the job"
+            value={noteText} onChange={(e) => setNoteText(e.target.value)} />
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer">
+              <Camera className="w-4 h-4" />
+              {notePhoto ? 'Photo attached' : busy ? 'Uploading…' : 'Add a photo'}
+              <input type="file" accept="image/*" capture="environment" className="hidden"
+                onChange={(e) => pickPhoto(e.target.files?.[0], setNotePhoto, 'job-notes')} />
+            </label>
+            <button onClick={saveNote} disabled={busy}
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold">
+              Save note
+            </button>
+          </div>
+        </div>
+        {notes.length === 0 && <p className="text-sm text-zinc-500">Nothing recorded yet.</p>}
+        <div className="space-y-2">
+          {notes.map((n) => (
+            <div key={n.id} className="bg-[#0A0A0A] border border-zinc-800 rounded-lg p-3">
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-sm text-zinc-200 whitespace-pre-wrap min-w-0">{n.text}</p>
+                <button onClick={() => { jobFinancialService.deleteNote(jobId, n.id); reload(); }}
+                  title="Remove"
+                  className="p-2 rounded-lg bg-zinc-800 hover:bg-red-600/30 text-zinc-400 hover:text-red-300 shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-zinc-500 mt-1">
+                {n.by} · {new Date(n.at).toLocaleString()}
+              </p>
+              {n.photoUrl && (
+                <a href={n.photoUrl} target="_blank" rel="noreferrer">
+                  <img src={n.photoUrl} alt="" className="mt-2 max-h-48 rounded-lg border border-zinc-800" />
+                </a>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

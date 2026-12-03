@@ -46,6 +46,16 @@ export interface TimeEntry {
   approvedAt?: string;
 }
 
+export interface JobNote {
+  id: string;
+  jobId: string;
+  text: string;
+  by: string;
+  at: string;
+  /** A photo taken on site, already uploaded. */
+  photoUrl?: string;
+}
+
 export interface PurchaseEntry {
   id: string;
   jobId: string;
@@ -325,6 +335,78 @@ class JobFinancialService {
   getTimeEntries(jobId: string): TimeEntry[] {
     const data = localStorage.getItem(`time_entries_${jobId}`);
     return data ? JSON.parse(data) : [];
+  }
+
+  /**
+   * ADJUSTING AN ENTRY, which could not be done at all.
+   *
+   * Eric, 2026-12-02: *"ajust time"*. The service could only ever ADD — there
+   * was no update and no delete for anything — so a mistyped 8 that should
+   * have been 0.8 was permanent, and the job's cost carried it for ever.
+   *
+   * The total is recomputed here rather than trusted from the caller: hours
+   * and rate are what somebody edits, and a total that disagreed with them
+   * would be a third number nobody could explain.
+   */
+  updateTimeEntry(jobId: string, id: string, patch: Partial<TimeEntry>): void {
+    const entries = this.getTimeEntries(jobId);
+    const i = entries.findIndex((e) => e.id === id);
+    if (i < 0) return;
+    const next = { ...entries[i], ...patch, id, jobId };
+    next.total = Math.round((Number(next.hours) || 0) * (Number(next.rate) || 0) * 100) / 100;
+    entries[i] = next;
+    this.write(`time_entries_${jobId}`, entries);
+    this.recalculateJobFinancials(jobId);
+    this.logActivity(jobId, 'Time entry adjusted', 'labor',
+      `${next.hours} hours by ${next.employeeName}`, next.total);
+  }
+
+  deleteTimeEntry(jobId: string, id: string): void {
+    const entries = this.getTimeEntries(jobId);
+    const gone = entries.find((e) => e.id === id);
+    if (!gone) return;
+    this.write(`time_entries_${jobId}`, entries.filter((e) => e.id !== id));
+    this.recalculateJobFinancials(jobId);
+    this.logActivity(jobId, 'Time entry removed', 'labor',
+      `${gone.hours} hours by ${gone.employeeName}`, gone.total);
+  }
+
+  deletePurchase(jobId: string, id: string): void {
+    const purchases = this.getPurchases(jobId);
+    const gone = purchases.find((p) => p.id === id);
+    if (!gone) return;
+    this.write(`purchases_${jobId}`, purchases.filter((p) => p.id !== id));
+    this.recalculateJobFinancials(jobId);
+    this.logActivity(jobId, 'Receipt removed', 'material', gone.description, gone.totalCost);
+  }
+
+  /**
+   * NOTES — what happened on the job, in somebody's own words.
+   *
+   * Deliberately NOT the activity log. That is written by the system and reads
+   * as an audit trail; a note is a person saying "the slab was wet so we moved
+   * the pour to Thursday", and burying one in the other loses it.
+   *
+   * A note may carry a photo URL, uploaded through `/images/upload` the same
+   * way a receipt is, because most of what a crew wants to record from a site
+   * is a picture with a sentence attached.
+   */
+  getNotes(jobId: string): JobNote[] {
+    const data = localStorage.getItem(`notes_${jobId}`);
+    return data ? JSON.parse(data) : [];
+  }
+
+  addNote(jobId: string, note: Omit<JobNote, 'id' | 'at'>): void {
+    const notes = this.getNotes(jobId);
+    notes.unshift({ ...note, id: `note_${Date.now()}_${Math.random()}`, at: new Date().toISOString() });
+    this.write(`notes_${jobId}`, notes);
+    this.logActivity(jobId, 'Note added', 'status', note.text.slice(0, 120));
+  }
+
+  deleteNote(jobId: string, id: string): void {
+    const notes = this.getNotes(jobId);
+    if (!notes.some((n) => n.id === id)) return;
+    this.write(`notes_${jobId}`, notes.filter((n) => n.id !== id));
   }
 
   // Purchase entries

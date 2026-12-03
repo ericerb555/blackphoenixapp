@@ -12,6 +12,7 @@ import {
   CheckCircle, XCircle, RefreshCw, Download, Eye, MapPin, Receipt, FileText
 } from 'lucide-react';
 import { toast } from 'sonner';
+import JobDetail from '../components/JobDetail';
 import { PageHeader } from '../components/PageHeader';
 import { authedHeaders } from '../utils/authHeaders';
 import { API_BASE_URL } from '../lib/apiConfig';
@@ -81,6 +82,7 @@ export default function JobTrackingHub() {
   }, []);
 
   const [stageFilter, setStageFilter] = useState<string>('all');
+  const [openJobId, setOpenJobId] = useState<string>('');
   const [showHoursForm, setShowHoursForm] = useState(false);
   const EMPTY_HOURS = {
     employeeName: '', date: new Date().toISOString().slice(0, 10),
@@ -244,7 +246,22 @@ export default function JobTrackingHub() {
         </div>
 
         {/* Tab Content */}
-        {activeTab === 'active-jobs' && (
+        {/*
+          ONE JOB, OPENED. Eric: "i can click on it and open it to add in notes
+          photos ajust time and enter in reciepts". The detail view replaces the
+          jobs list rather than sitting beside it, because the question changes:
+          the list asks "which job", the detail asks "what about this one".
+        */}
+        {activeTab === 'active-jobs' && openJobId && (
+          <JobDetail
+            jobId={openJobId}
+            jobName={jobs.find((j) => j.id === openJobId)?.name || 'Job'}
+            status={jobs.find((j) => j.id === openJobId)?.status || ''}
+            onBack={() => { setOpenJobId(''); loadFinancialData(openJobId); }}
+          />
+        )}
+
+        {activeTab === 'active-jobs' && !openJobId && (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-4 flex-wrap">
               <h2 className="text-2xl font-bold">Active Jobs</h2>
@@ -302,7 +319,10 @@ export default function JobTrackingHub() {
                         </span>
                       </div>
                     </div>
-                    <button className="px-3 py-1.5 bg-[#2A2A2A] hover:bg-[#3A3A3A] text-white rounded-lg text-sm font-semibold flex items-center gap-2">
+                    <button
+                      onClick={() => setOpenJobId(job.id)}
+                      className="px-3 py-1.5 bg-[#2A2A2A] hover:bg-[#3A3A3A] text-white rounded-lg text-sm font-semibold flex items-center gap-2"
+                    >
                       <Eye className="w-4 h-4" />
                       View Details
                     </button>

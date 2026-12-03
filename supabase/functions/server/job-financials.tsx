@@ -73,7 +73,16 @@ async function isStaff(c: any): Promise<boolean> {
  */
 const ALLOWED_KEY = new RegExp(
   '^(job_financials|job_activity_logs'
-  + '|(?:time_entries|purchases|materials|job_folders|job_activity_logs)_[A-Za-z0-9_-]{1,64})$',
+  /*
+   * `notes` joined the families on 2026-12-02, with the job detail view.
+   *
+   * Eric: *"i can click on it and open it to add in notes photos ajust time
+   * and enter in reciepts"*. A note is written by a person and a log line is
+   * written by the system, so they are separate families rather than one —
+   * mixing them would mean somebody's note disappearing into an audit trail
+   * nothing displays.
+   */
+  + '|(?:time_entries|purchases|materials|job_folders|job_activity_logs|notes)_[A-Za-z0-9_-]{1,64})$',
 );
 
 router.get("/make-server-3eae23a6/job-financials/snapshot", async (c) => {
