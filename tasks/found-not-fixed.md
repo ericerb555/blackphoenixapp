@@ -2021,3 +2021,50 @@ report deletions, and each is a live list. Doing them all at once with nobody
 to test them is how a quiet bug gets several times bigger. `hr_payroll` is the
 one to do next of the three, because it is payroll and it is empty today — the
 cheapest moment to change how it is written is before it holds anything.
+
+---
+
+## Supabase Auth cannot send email, so nobody can reset a password
+
+Found 2026-12-03, chasing why one person could not sign in. It is not about
+that person.
+
+    POST /auth/v1/recover   jneilparsons@gmail.com  → 500 "Error sending recovery email"
+    POST /auth/v1/recover   ericerb555@proton.me    → 500 "Error sending recovery email"
+    POST /auth/v1/recover   nobody@example.test     → 200 {}
+
+The 200 on the last one is the tell, not a pass: Supabase answers 200 for an
+address it does not know, to stop people enumerating accounts, and never
+attempts a send. Every address that IS a real user returns 500. So the failure
+is in sending, and it is total.
+
+**What it costs.** Password reset is dead for every account, including Eric's.
+Anyone locked out stays locked out. It also explains the invite that started
+this: `owner_provision:OWNER-INVITE-90a33f8a-…` records
+`inviteStatus: "sent"` with `provider: null` and there is no `email_log:` row
+for the address anywhere — nothing was ever dispatched, and the record claims
+otherwise. That is the same "announces success, did nothing" shape already
+written up above for the delivery webhook.
+
+**Note this is a different path from the app's own mail.** The app sends
+through Resend from the edge function and logs to `email_log:`. This is
+Supabase Auth's own SMTP, configured in the dashboard, which no code in this
+repo touches — which is exactly why it has gone unnoticed: nothing here logs
+it and nothing here can see it fail.
+
+**Not fixed because it is not in this repo.** It is
+Dashboard → Authentication → Emails / SMTP Settings. Two likely causes, in
+order: the sender domain is not verified with the provider (the same single
+unverified from-address that has taken out sends before), or the SMTP
+credentials are wrong or expired. The `error_id` on each 500 is real and
+Supabase support can resolve it to the underlying SMTP error —
+`01a23dcc-cf9f-76a3-9f3d-86556dc8e4b6` was one.
+
+**To unblock one person now, without waiting for the fix:** set their password
+directly in Dashboard → Authentication → Users, and have them change it after
+they are in. Deleting and re-inviting does NOT work — the new invite goes out
+through this same dead path.
+
+**Worth a probe that runs.** A check that POSTs `/auth/v1/recover` for a known
+address and fails on anything but 200 would have caught this the day it broke,
+and would catch it breaking again.
