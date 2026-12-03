@@ -38,6 +38,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { API_BASE_URL } from '../lib/apiConfig';
 import { ACTION_GO_SM, ACTION_QUIET_SM } from '../lib/actionButtons';
+import TimeEntriesPanel from '../components/TimeEntriesPanel';
 
 const API = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -460,6 +461,14 @@ export default function WorkBoard({ onNavigate }: { onNavigate?: (page: string) 
               </section>
             )}
           </div>
+
+          {/*
+            THE PUNCH CLOCK, under Everybody — the same people, the other
+            half of the question. This board answers "who is going where";
+            without this it could not answer "and whose hours are nobody's".
+            Eric asked for it here: *"can we put this in the work board?"*
+          */}
+          <TimeEntriesPanel />
 
           {/* ── everybody ────────────────────────────────────────────── */}
           <div>
