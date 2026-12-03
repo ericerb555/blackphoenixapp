@@ -24,6 +24,7 @@ import { useUserProfile } from '../lib/hooks/useUserProfile';
 import { useAuth } from '../contexts/AuthContext';
 import { API_BASE_URL } from '../lib/apiConfig';
 import { supabase } from '../lib/supabase';
+import { signInMessage } from '../lib/signInMessage';
 
 type UserRole = 'subcontractor' | 'investor' | 'vendor' | 'employee' | null;
 
@@ -163,7 +164,17 @@ export default function PortalAccess() {
     setLoading(true);
     try {
       const { error } = await signIn(email, password);
-      if (error) throw error;
+      /*
+       * This screen used to throw Supabase's own error straight at the toast,
+       * so an invited person who had never set a password was shown the raw
+       * string "Invalid login credentials". This is the portal door — it is
+       * the one invitees actually arrive at — which makes it the screen that
+       * most needed to mention the invitation. See signInMessage.ts.
+       *
+       * Only the SIGN-IN failure is reworded; the portal-access errors raised
+       * below say exactly what they mean already.
+       */
+      if (error) throw new Error(signInMessage(error));
       if (rememberMe) { localStorage.setItem('rememberMe', 'true'); localStorage.setItem('lastEmail', email); }
       else { localStorage.removeItem('rememberMe'); localStorage.removeItem('lastEmail'); }
       const { data: { session } } = await supabase.auth.getSession();

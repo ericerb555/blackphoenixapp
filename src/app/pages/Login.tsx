@@ -11,6 +11,7 @@ import { toast } from 'sonner';
 import { useAuth } from '../contexts/AuthContext';
 import { autoSyncBranding } from '../utils/autoSyncBranding';
 import { supabase } from '../lib/supabase';
+import { signInMessage } from '../lib/signInMessage';
 import SignUpOptionsModal from '../components/SignUpOptionsModal';
 import phoenixLogo from '../../imports/BPB_phoenix_full_color_logo.png';
 import { consumeReturnTo } from '../lib/returnTo';
@@ -109,16 +110,16 @@ export default function Login({ onNavigate }: LoginProps) {
       const { error } = await signIn(email, password);
 
       if (error) {
-        const msg = error.message?.toLowerCase() || '';
-        if (msg.includes('invalid login credentials') || msg.includes('invalid credentials')) {
-          toast.error('Incorrect email or password. Please try again or reset your password.');
-        } else if (msg.includes('email not confirmed')) {
-          toast.error('Please confirm your email before signing in.');
-        } else if (msg.includes('too many requests')) {
-          toast.error('Too many attempts. Please wait a few minutes and try again.');
-        } else {
-          toast.error(error.message || 'Login failed. Please try again.');
-        }
+        /*
+         * One wording for both sign-in screens, in signInMessage.ts.
+         *
+         * What stood here said "Incorrect email or password" to somebody who
+         * had never had a password — which is how Josh spent days guessing at
+         * one that did not exist. It also said "Please confirm your email" to
+         * an unconfirmed account without saying how, when the reset link is
+         * the thing that confirms it.
+         */
+        toast.error(signInMessage(error));
         setIsLoading(false);
         return;
       }
