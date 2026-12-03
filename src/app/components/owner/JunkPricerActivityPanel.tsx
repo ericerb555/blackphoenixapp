@@ -77,6 +77,12 @@ interface Activity {
     cuYd: number; likelyValue: number; requestedValue: number;
     unverified: number; avgLikely: number; avgCuYd: number;
     withZip: number; travelCharged: number; travelMiles: number; outsideArea: number;
+    /*
+     * The three-way split, counted once each so it adds up to `priced`.
+     * `confirmationRequested` above counts a booked job as a request too,
+     * which is right for "how many asked" and wrong for this.
+     */
+    outcomes?: { checked: number; submitted: number; scheduled: number };
   };
   byDay: { day: string; priced: number; anonymous: number; value: number }[];
   anonDays: { day: string; count: number }[];
@@ -101,11 +107,33 @@ interface Activity {
     cuYd: number; loads: number; labourHours: number; images: number;
     verified: boolean; needsSiteVisit: boolean;
     confirmationRequestedAt: string | null;
+    /** How far they got, decided server-side by `pricerOutcome.ts`. */
+    outcome?: 'checked' | 'submitted' | 'scheduled';
     scheduledFor: { date: string; time: string; who: string } | null;
     itemCount: number; materials: string[]; topItems: string[];
     refused: string[]; scope: string | null; notes: string | null;
   }[];
 }
+
+/**
+ * Just looked, or asked us to do it.
+ *
+ * Eric, 2026-12-02: "can we please mork in the activity pricer traker if some
+ * one checked and submitted or just checked".
+ *
+ * Two of the three states were already clear on a row — "booked" and "wants us
+ * to confirm". The third printed the raw internal status, so somebody who
+ * priced a job and wandered off showed up as "needs-visit" or "priced", which
+ * says nothing about whether anybody asked for the work.
+ *
+ * The server decides which (`pricerOutcome.ts`, tested) and this only draws
+ * it, so a tile and a row cannot disagree about the same week.
+ */
+const OUTCOME = {
+  checked: { badge: 'just checked', cls: 'bpjp-pill-flat' },
+  submitted: { badge: 'checked and submitted', cls: 'bpjp-pill-warn' },
+  scheduled: { badge: 'booked in', cls: 'bpjp-pill-ok' },
+} as const;
 
 const money = (n: number) => '$' + Math.round(Number(n) || 0).toLocaleString();
 
@@ -388,6 +416,25 @@ export default function JunkPricerActivityPanel() {
               <div className="bpjp-tile-k">Prices produced</div>
               <div className="bpjp-tile-v">{t.priced}</div>
               <div className="bpjp-sub">{t.anonymous} without an account · {t.signedIn} signed in</div>
+              {/*
+                THE SPLIT, on the tile that owns the denominator.
+
+                Eric: "mork in the activity pricer traker if some one checked
+                and submitted or just checked". These three are counted once
+                each and add up to the figure above them, which is the point —
+                "asked us to confirm" beside it counts a booked job as a
+                request too, so the two tiles cannot be subtracted from each
+                other.
+
+                Absent on a reply from an older build, so it draws nothing
+                rather than three zeros that would read as a dead week.
+              */}
+              {t.outcomes && (
+                <div className="bpjp-sub">
+                  {t.outcomes.checked} just checked · {t.outcomes.submitted} submitted
+                  {t.outcomes.scheduled ? ` · ${t.outcomes.scheduled} booked` : ''}
+                </div>
+              )}
             </div>
             <div className="bpjp-tile">
               <div className="bpjp-tile-k">Asked us to confirm</div>
@@ -744,11 +791,27 @@ export default function JunkPricerActivityPanel() {
                       </div>
                       <div className="bpjp-pills">
                         {r.anonymous && <span className="bpjp-pill bpjp-pill-live">no account</span>}
-                        {r.scheduledFor
-                          ? <span className="bpjp-pill bpjp-pill-ok">booked {r.scheduledFor.date}</span>
-                          : r.confirmationRequestedAt
-                            ? <span className="bpjp-pill bpjp-pill-warn">wants us to confirm</span>
-                            : <span className="bpjp-pill bpjp-pill-flat">{r.status || 'issued'}</span>}
+                        {/*
+                          HOW FAR THEY GOT, in one phrase.
+
+                          The last branch used to print `r.status` — so a
+                          visitor who priced a garage and left read as
+                          "needs-visit", which is a fact about the estimate and
+                          not an answer to "did anybody ask us to do it".
+
+                          The fallback chain repeats the server's rule for a
+                          row served by an older build, rather than showing
+                          nothing while the deploy catches up.
+                        */}
+                        {(() => {
+                          const which = r.outcome
+                            || (r.scheduledFor?.date ? 'scheduled' : r.confirmationRequestedAt ? 'submitted' : 'checked');
+                          const o = OUTCOME[which] || OUTCOME.checked;
+                          const label = which === 'scheduled' && r.scheduledFor?.date
+                            ? `booked in ${r.scheduledFor.date}`
+                            : o.badge;
+                          return <span className={`bpjp-pill ${o.cls}`}>{label}</span>;
+                        })()}
                         {r.outsideServiceArea && <span className="bpjp-pill bpjp-pill-warn">outside the area</span>}
                         {r.needsSiteVisit && <span className="bpjp-pill bpjp-pill-warn">site visit</span>}
                         {!r.verified && <span className="bpjp-pill bpjp-pill-stop">unchecked read</span>}

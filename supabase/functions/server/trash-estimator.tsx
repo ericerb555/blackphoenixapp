@@ -67,6 +67,7 @@ import {
   ANON_PER_IP_DAILY, ANON_GLOBAL_DAILY,
 } from "./anonPricer.ts";
 import { isTrustedAdmin } from "./trustedRole.ts";
+import { pricerOutcome, outcomeTotals } from "./pricerOutcome.ts";
 import { persistWorkRequest } from "./workRequests.ts";
 import { workRequestFromEstimate, draftFromEstimate, contactFromEstimate, reachable } from "./estimateToRequest.ts";
 import { readZip, travelFor } from "./junkTravel.ts";
@@ -2608,6 +2609,13 @@ trashEstimatorRouter.get("/pricer-activity", async (c: any) => {
         verified: Boolean(r?.evidence?.verifiedPass),
         needsSiteVisit: Boolean(r.needsSiteVisit),
         confirmationRequestedAt: r.confirmationRequestedAt || null,
+        /*
+         * How far they got, in one word. Eric: "mork in the activity pricer
+         * traker if some one checked and submitted or just checked". The
+         * timestamp above was the only hint and the screen printed it as a
+         * date, so every row read alike.
+         */
+        outcome: pricerOutcome(r),
         scheduledFor: r.scheduledFor?.date
           ? {
             date: String(r.scheduledFor.date),
@@ -2662,6 +2670,13 @@ trashEstimatorRouter.get("/pricer-activity", async (c: any) => {
       ...totals,
       avgLikely: totals.priced ? totals.likelyValue / totals.priced : 0,
       avgCuYd: totals.priced ? totals.cuYd / totals.priced : 0,
+      /*
+       * The three-way split, which ADDS UP to the number of prices given —
+       * unlike `confirmationRequested` beside it, which counts a booked job as
+       * a request too. Both are here because they answer different questions:
+       * "how many asked" and "what happened to each one".
+       */
+      outcomes: outcomeTotals(inWindow),
     },
     byDay: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)),
     anonDays,
