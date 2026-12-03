@@ -40,7 +40,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search, X, TrendingUp, AlertTriangle, DollarSign, Briefcase,
   Users, HardHat, FileWarning, Pin, PinOff, ArrowRight, Loader2, ChevronRight,
-  ClipboardList, UserPlus, CheckCircle2, WifiOff, FileText,
+  ClipboardList, UserPlus, CheckCircle2, WifiOff, FileText, Receipt,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { API_BASE_URL } from '../lib/apiConfig';
@@ -480,6 +480,30 @@ export default function CommandCenterHome({
           >
             <TrendingUp className="h-5 w-5 shrink-0 text-gray-400" />
             <span className="text-sm">Quotes in progress</span>
+          </button>
+          {/*
+            Raising an invoice without first finding the job it belongs to.
+
+            The invoices screen already opens its create modal on
+            `?createNew=true` — the pipeline's "Create Invoice" hand-off uses
+            exactly that, and the `pendingInvoiceData` it also leaves in
+            sessionStorage is only what prefills the customer and the lines.
+            Coming from here there is no job, so nothing is prefilled and the
+            modal opens empty, which is what billing something ad hoc needs.
+
+            Who may actually keep it is decided twice behind this: the invoices
+            screen offers management only to an owner or administrator, and
+            every write goes through the server's `financialActor`. So this is a
+            way in, not a permission — same as the "Owed to you" card, which
+            has always sent anyone who clicked it to the same screen.
+          */}
+          <button
+            type="button" onClick={() => onNavigate('/invoices-new?createNew=true')}
+            className="flex items-center gap-2 rounded-xl border border-[#2A2A2A] bg-[#141414] text-left font-semibold text-gray-300 transition hover:border-orange-500/40 hover:text-white"
+            style={{ padding: '10px 14px' }}
+          >
+            <Receipt className="h-5 w-5 shrink-0 text-gray-400" />
+            <span className="text-sm">Create an invoice</span>
           </button>
         </div>
 
