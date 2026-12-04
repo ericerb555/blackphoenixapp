@@ -185,3 +185,31 @@ export function pipelineRowsWithoutQuote(
   }
   return out;
 }
+
+/**
+ * The rows to REMOVE outright, when the caller asked for that.
+ *
+ * Eric told me both things, a day apart, and both were right about different
+ * deletions:
+ *
+ *   2026-12-02, on four rows left behind: *"denise can be closed out and the
+ *   other three are open"* — a dead price on a live opportunity.
+ *
+ *   2026-12-03: *"when i delete them i expect them to delete"* — a job that
+ *   should not be on the board at all.
+ *
+ * So it is asked, not assumed: `pipelineRowsWithoutQuote` is still the default
+ * and keeps the opportunity, and this is used only when the delete request
+ * carries the flag. A checkbox on the last confirmation, where somebody is
+ * already looking at what they are about to destroy.
+ */
+export function pipelineRowsToRemove(
+  rows: Array<{ key: string; row: any }>,
+  quoteId: string,
+): string[] {
+  const id = String(quoteId || '');
+  if (!id) return [];
+  return rows
+    .filter(({ row }) => row && String(row?.quote?.id || '') === id)
+    .map(({ key }) => key);
+}

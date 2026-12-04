@@ -516,7 +516,7 @@ import {
 } from "./cspReports.ts";
 import {
   deletionBlockers, acknowledgementsFrom, unacknowledged, deletionTombstone,
-  pipelineRowsWithoutQuote,
+  pipelineRowsWithoutQuote, pipelineRowsToRemove,
 } from "./quoteDeletion.ts";
 import stripeConnectRouter from "./stripe-connect.tsx";
 import {
@@ -22181,28 +22181,34 @@ app.delete('/make-server-3eae23a6/quotes/:id', async (c) => {
     await kv.del(`quote_bids:${id}`).catch(() => {});
 
     /*
-     * The pipeline copy goes too — see `pipelineRowsWithoutQuote`.
+     * The pipeline copy: stripped by default, removed only if asked.
      *
      * Deleting a quote used to leave `pipeline_<id>.quote` intact, so the row
      * still showed the price, the stage and the customer, and the editor —
      * which reads the pipeline copy — opened a quote that no longer existed.
-     * Found 2026-12-02 after four deletions left four such rows.
      *
-     * The opportunity is kept and only the quote is taken off it, because a
-     * deleted quote is a dead PRICE and not a dead job.
+     * Whether the OPPORTUNITY goes with the price is the caller's to say, and
+     * Eric has wanted it both ways a day apart: a dead price on a live lead,
+     * and a job that should not be on the board at all. `removeFromPipeline`
+     * comes from a checkbox on the last confirmation.
      */
+    const removeFromPipeline = (askBody as any)?.removeFromPipeline === true;
     let pipelineCleared = 0;
+    let pipelineRemoved = 0;
     try {
       const keys = await kv.getKeysByPrefix('pipeline_');
       if (keys.length) {
         const rows = await kv.mget(keys);
-        const updates = pipelineRowsWithoutQuote(
-          keys.map((key: string, i: number) => ({ key, row: rows[i] })),
-          id,
-          new Date().toISOString(),
-        );
-        for (const u of updates) await kv.set(u.key, u.row);
-        pipelineCleared = updates.length;
+        const pairs = keys.map((key: string, i: number) => ({ key, row: rows[i] }));
+        if (removeFromPipeline) {
+          const doomed = pipelineRowsToRemove(pairs, id);
+          for (const key of doomed) await kv.del(key);
+          pipelineRemoved = doomed.length;
+        } else {
+          const updates = pipelineRowsWithoutQuote(pairs, id, new Date().toISOString());
+          for (const u of updates) await kv.set(u.key, u.row);
+          pipelineCleared = updates.length;
+        }
       }
     } catch (err) {
       /* The quote is already gone by here; a stale row is visible and fixable,
@@ -22211,7 +22217,7 @@ app.delete('/make-server-3eae23a6/quotes/:id', async (c) => {
     }
 
     console.log(`[quotes] ${user.email} deleted quote ${id} (${quote.number || quote.quoteNumber || 'no number'}), ${tokensRevoked} token(s) revoked`);
-    return c.json({ success: true, deleted: id, tokensRevoked, pipelineCleared });
+    return c.json({ success: true, deleted: id, tokensRevoked, pipelineCleared, pipelineRemoved });
   } catch (error: any) {
     return c.json({ success: false, error: error.message || 'Unable to delete quote.' }, 500);
   }
