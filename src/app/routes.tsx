@@ -37,6 +37,7 @@ import ResetPassword from "./pages/ResetPassword";
 
 // App Pages
 const UnifiedDashboard = lazy(() => import("./pages/UnifiedDashboard"));
+const PolicyLinks = lazy(() => import("./pages/PolicyLinks"));
 const ArchitectReview = lazy(() => import("./pages/ArchitectReview"));
 const JunkQuoteLink = lazy(() => import("./pages/JunkQuoteLink"));
 const JunkPricer = lazy(() => import("./pages/JunkPricer"));
@@ -819,6 +820,11 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
   "maintenance-subscriptions":      SubscriptionMaintenancePlans,
   "maintenance-admin":              MaintenancePlanAdmin,
   "maintenance-plan-admin":         MaintenancePlanAdmin,
+
+  // Every policy URL in one place, for sending to an insurer or a
+  // procurement questionnaire. Reached from the Systems card.
+  "policy-links":      PolicyLinks,
+  "policies":          PolicyLinks,
 
   // Legal
   "privacy":           PrivacyPolicy,
