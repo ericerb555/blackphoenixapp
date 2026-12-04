@@ -13000,9 +13000,21 @@ makes a job look profitable and the only remedy is to retype the lot.
 
 *Add `updatePurchase` matching `deletePurchase`'s shape and recalculating
 totals the way `addPurchase` does; an Edit button reopening the same form
-pre-filled, photos intact. One open question for Eric: whether editing an
-amount should stay allowed after the job is invoiced. Recommendation is yes,
-with who-changed-it and what-it-was recorded, rather than blocking it.*
+pre-filled, photos intact.*
+
+**ANSWERED — Eric, 2026-12-03:** *"they can be edited anytime to make sure of
+correct accounting"*. A receipt stays editable at every stage, invoiced or
+not: no lock, no approval gate, no after-the-fact freeze.
+
+That is the opposite of the price rule above, deliberately. A quote total is
+something a CUSTOMER AGREED TO, so it locks at deposit and only a signature
+moves it. A receipt is a RECORD OF WHAT HAPPENED, and a record that is wrong
+should be correctable the moment somebody notices — freezing it only means
+the books stay wrong while somebody carries the correction in their head.
+
+Still record who changed it and what it was. That is not a brake on editing;
+it is what makes editing freely safe to allow, because a figure that moved
+can be explained afterwards.
 
 ## Status
 
