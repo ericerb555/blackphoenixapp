@@ -26,6 +26,7 @@ import {
   unacknowledged,
   deletionTombstone,
   pipelineRowsWithoutQuote,
+  pipelineRowsToRemove,
 } from '../supabase/functions/server/quoteDeletion.ts';
 
 const draft = { id: 'q1', status: 'draft', totalCost: 4000 };
@@ -215,4 +216,24 @@ test('A ROW WITH NO WORK REQUEST IS NOT AN ORPHAN', () => {
 
 test('a row with no quote on it is untouched', () => {
   assert.equal(pipelineRowsWithoutQuote([rowFor(null)], 'qt-1', NOW).length, 0);
+});
+
+test('ASKED, NOT ASSUMED: the row is only removed when the caller says so', () => {
+  // Eric said both, a day apart, and both were right about different
+  // deletions: "denise can be closed out and the other three are open", then
+  // "when i delete them i expect them to delete". So the default keeps the
+  // opportunity and a checkbox on the last confirmation removes it.
+  const rows = [rowFor('qt-1'), rowFor('qt-2')];
+  assert.deepEqual(pipelineRowsToRemove(rows, 'qt-1'), ['pipeline_wr-qt-1']);
+  // and the default is still the one that keeps it
+  const kept = pipelineRowsWithoutQuote(rows, 'qt-1', NOW);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].row.stage, 'quote-draft');
+});
+
+test('removal names only the rows about that quote', () => {
+  const rows = [rowFor('qt-1'), rowFor('qt-2'), rowFor(null)];
+  assert.deepEqual(pipelineRowsToRemove(rows, 'qt-2'), ['pipeline_wr-qt-2']);
+  assert.deepEqual(pipelineRowsToRemove(rows, 'qt-absent'), []);
+  assert.deepEqual(pipelineRowsToRemove(rows, ''), []);
 });

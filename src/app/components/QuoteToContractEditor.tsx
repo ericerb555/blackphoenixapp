@@ -2999,6 +2999,7 @@ export function QuoteToContractEditor({
    * place that says how far through somebody is and no way to be half-armed.
    */
   const [deleteStep, setDeleteStep] = useState(0);
+  const [alsoRemoveJob, setAlsoRemoveJob] = useState(false);
   /** What the server told us must be accepted by name. */
   const [deleteBlockers, setDeleteBlockers] = useState<Array<{ reason: string; detail: string }>>([]);
 
@@ -3033,7 +3034,19 @@ export function QuoteToContractEditor({
   const [deleting, setDeleting] = useState(false);
 
   const handleDeleteQuote = async () => {
-    const quoteId = workRequest.quote?.id;
+    /*
+     * THE SAME ID EVERY OTHER ACTION USES.
+     *
+     * This read only workRequest.quote?.id, so a quote saved in this session
+     * — where the id lives on currentQuote until the parent resyncs — had no
+     * delete at all: the button was not rendered and the handler would have
+     * refused anyway. Convert, send and price all resolve it as
+     * currentQuote?.id || workRequest.quote?.id; so does this now.
+     *
+     * Eric, 2026-12-03: "make sure that any quote in the quote editor can be
+     * deleted".
+     */
+    const quoteId = (currentQuote as any)?.id || workRequest.quote?.id;
     if (!quoteId) { toast.error('This work request has no saved quote to delete.'); return; }
 
     // Two confirmations before anything is sent at all.
@@ -3053,7 +3066,10 @@ export function QuoteToContractEditor({
            * requires the word "signed" to have been shown to somebody and
            * sent back deliberately.
            */
-          body: JSON.stringify({ acknowledge: deleteBlockers.map((b) => b.reason) }),
+          body: JSON.stringify({
+            acknowledge: deleteBlockers.map((b) => b.reason),
+            removeFromPipeline: alsoRemoveJob,
+          }),
         },
       );
       const data = await response.json().catch(() => ({}));
@@ -3075,11 +3091,13 @@ export function QuoteToContractEditor({
         setDeleteBlockers([]);
         return;
       }
-      toast.success('Quote deleted.', {
-        description: data?.tokensRevoked
-          ? `${data.tokensRevoked} share link${data.tokensRevoked === 1 ? '' : 's'} revoked with it.`
-          : undefined,
-      });
+      /* Say what actually happened to the job, because the two outcomes
+         look identical from the editor once it closes. */
+      const bits = [];
+      if (data?.tokensRevoked) bits.push(`${data.tokensRevoked} share link${data.tokensRevoked === 1 ? '' : 's'} revoked`);
+      if (data?.pipelineRemoved) bits.push('the job was removed from the pipeline');
+      else if (data?.pipelineCleared) bits.push('the job stays on the pipeline, without a quote');
+      toast.success('Quote deleted.', { description: bits.length ? bits.join(' · ') : undefined });
       onClose();
     } catch (error: any) {
       toast.error(`Could not delete the quote: ${error?.message || error}`);
@@ -4913,10 +4931,35 @@ export function QuoteToContractEditor({
               to hit: it still takes three deliberate clicks, and a fourth on a
               sent or signed quote.
             */}
-            {workRequest.quote?.id && (
+            {/*
+              ALSO REMOVE THE JOB? ASKED, NOT ASSUMED.
+
+              Eric wanted it both ways a day apart, and both were right about
+              different deletions: *"denise can be closed out and the other
+              three are open"* — a dead price on a live lead — then *"when i
+              delete them i expect them to delete"*.
+
+              So the quote always goes and the opportunity only goes if this is
+              ticked. It appears once the first confirmation is pressed, which
+              is when somebody is already looking at what they are destroying,
+              and it is off by default: the safer of the two, and the one that
+              cannot lose work nobody meant to lose.
+            */}
+            {((currentQuote as any)?.id || workRequest.quote?.id) && deleteStep > 0 && (
+              <label className="flex items-center gap-2 text-xs text-gray-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={alsoRemoveJob}
+                  onChange={(e) => setAlsoRemoveJob(e.target.checked)}
+                  className="h-4 w-4 accent-red-500"
+                />
+                Remove the job from the pipeline too
+              </label>
+            )}
+            {((currentQuote as any)?.id || workRequest.quote?.id) && (
               <span className="ml-auto h-7 w-px shrink-0 bg-[#2A2A2A]" aria-hidden="true" />
             )}
-            {workRequest.quote?.id && (
+            {((currentQuote as any)?.id || workRequest.quote?.id) && (
               <button
                 onClick={handleDeleteQuote}
                 disabled={deleting}
