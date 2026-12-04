@@ -979,17 +979,33 @@ export default function MasterScheduling() {
         <div className="w-80 bg-[#0F0F0F] border-r border-[#2A2A2A] flex flex-col overflow-hidden">
           {/* Action Buttons */}
           <div className="p-4 space-y-2 border-b border-[#2A2A2A]">
+            {/*
+              WAS A FORM THAT SAVED NOTHING. `handleSubmit` was
+              `preventDefault()`, a success toast and `onClose()` — title,
+              customer, dates, hours, crew and value all discarded while the
+              user was told the job had been created and scheduled. Worse than
+              a missing feature, because it answers "can I create a job here"
+              with yes.
+
+              Deleted rather than wired, because the real path already exists
+              and is used: a job starts as a work request and gets a crew
+              through `POST /work-requests/:id/crew`, which is what the work
+              board does. Building a second way in would be the duplication
+              this audit is removing.
+            */}
             <button
-              onClick={handleCreateJob}
+              onClick={() => { window.location.href = '/work-board'; }}
               className="w-full px-4 py-3 bg-gradient-to-r from-orange-600 to-orange-700 hover:from-orange-700 hover:to-orange-800 text-white rounded-lg font-medium transition flex items-center justify-center gap-2 shadow-lg shadow-orange-500/20"
             >
               <Plus className="w-4 h-4" />
-              Schedule New Job
+              Put somebody on a job
             </button>
-            <button className="w-full px-4 py-3 bg-green-600 hover:bg-green-700 text-white rounded-lg font-medium transition flex items-center justify-center gap-2">
-              <Bell className="w-4 h-4" />
-              Publish & Notify
-            </button>
+            {/*
+              "Publish & Notify" stood here with no onClick whatsoever —
+              inert, and styled like the live control beside it. Removed
+              rather than guessed at: nothing in the server answers to it, so
+              wiring it would mean inventing what it was supposed to mean.
+            */}
           </div>
 
           {/* Search */}

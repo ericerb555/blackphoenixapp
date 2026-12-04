@@ -12921,3 +12921,213 @@ before they are subtracted is a number that will not be in the bank.
 
 PLAN ONLY — not started. Step 1 changes what customers are charged, so it
 wants Eric's explicit go-ahead and a before-and-after on a real quote.
+
+---
+
+# A signed change order is the only key to a locked price — plan, 2026-12-03
+
+Eric: *"i should be able to do change order so once the deposit is take it
+should lock but i can add and delete with change orders"*.
+
+## Two of the three pieces already exist
+
+**The lock is built and enforced.** `quotePriceLock.ts` came out of Eric's own
+sentence on 2026-11-30 — "once a deposit is taken that is the figure" — after
+Michael's quote was found carrying three totals at once: `agreedTotal`
+51,269.18 stamped at deposit, `totalCost` 53,545.47 still being repriced, and
+draws summing to 52,031.47. `priceLockOf` locks as soon as `agreedTotal > 0`
+or a draw has arrived, `PRICE_FIELDS` names the twenty-odd fields that may not
+move, and `pricePatchConflicts` is enforced on the quote-save path.
+
+**Change orders are built.** Real `change_order:` records, a customer share
+token, a signed approve/decline that records the signer's name and note, and
+staff notified on the decision.
+
+**They are not connected, and that is the whole job.** Approving a change
+order sets its status and sends an email. It never touches `agreedTotal`,
+never touches `paymentSchedule`, and the `estimatedCost` on the change order
+goes nowhere. So scope gets added, the customer signs for it, and the job
+still bills the original figure — the extra work is free unless somebody
+remembers to raise a separate invoice by hand.
+
+That is the lock working exactly as designed and holding a number that is now
+wrong, with nothing able to legitimately move it. The failure the lock exists
+to prevent, arriving from the other side.
+
+## Steps
+
+**1. An approved change order moves the agreed figure, and nothing else can.**
+`agreedTotal` becomes the original plus the sum of SIGNED change-order deltas
+— never a free-form rewrite, so the lock stays absolute and a signature is the
+only key that turns it. Arithmetic in `quotePriceLock.ts` beside the lock it
+belongs to, where the tests already are.
+*Server. Test: an unsigned change order moves nothing; a signed one moves it
+by exactly its delta; two signed ones compose.*
+
+**2. Deletions are negative change orders.** Removing scope gives money back
+through the identical path and the identical signature. No separate "reduce
+the quote" route — one mechanism, one audit trail, and a credit a customer
+agreed to rather than a quiet edit.
+*Server. Test: a negative delta lowers the agreed total and cannot take it
+below what has already been paid.*
+
+**3. The payment schedule follows the total.** This is where Michael's job
+already went wrong — draws summing to something the job was not agreed at. A
+change order that moves the total and leaves the draws alone recreates that
+bug exactly. Unpaid draws absorb the delta; paid draws are untouchable.
+*Server, and the riskiest of the three. Test the invariant directly:
+sum(draws) === agreedTotal after any signed change.*
+
+**4. An audit line per movement.** Who signed, when, what the figure was
+before, which change order did it. The lock's value is that the number has a
+provenance — "they have paid $17,000 of it" ends an argument in a way "the
+price is locked" does not.
+
+**5. Show it on the quote.** The agreed figure, the signed changes that moved
+it, and what it is now. Until this exists the correct total lives only in the
+records.
+
+## Related, same area, smaller — receipts cannot be edited
+
+Eric, same session: *"how can i edit the reciepts i add in?"* They cannot be.
+`jobFinancialService` has `addPurchase` and `deletePurchase` and no update, and
+Job Detail offers only a delete per row. Fixing a typo means deleting the
+receipt and re-keying it, losing the attached photos with it.
+
+It matters more than it looks: those amounts are the material-cost side of the
+quoted-against-actual tracker, so a receipt entered as $186 instead of $1,860
+makes a job look profitable and the only remedy is to retype the lot.
+
+*Add `updatePurchase` matching `deletePurchase`'s shape and recalculating
+totals the way `addPurchase` does; an Edit button reopening the same form
+pre-filled, photos intact.*
+
+**ANSWERED — Eric, 2026-12-03:** *"they can be edited anytime to make sure of
+correct accounting"*. A receipt stays editable at every stage, invoiced or
+not: no lock, no approval gate, no after-the-fact freeze.
+
+That is the opposite of the price rule above, deliberately. A quote total is
+something a CUSTOMER AGREED TO, so it locks at deposit and only a signature
+moves it. A receipt is a RECORD OF WHAT HAPPENED, and a record that is wrong
+should be correctable the moment somebody notices — freezing it only means
+the books stay wrong while somebody carries the correction in their head.
+
+Still record who changed it and what it was. That is not a brake on editing;
+it is what makes editing freely safe to allow, because a figure that moved
+can be explained afterwards.
+
+## Status
+
+PLAN ONLY — not started. Blocked on disk: the machine has ~150MB free of
+223GB and both `tsc` and the smoke sweep are being killed for low memory. The
+Policies page is already committed-but-unpushed for the same reason.
+
+---
+
+# Job costing: the five gaps between what we track and what pays — plan, 2026-12-03
+
+Eric: *"see if what we are building for the job tracker portion of the jobs i
+want to make sure we track everything to get be results down the line"*.
+Checked against construction job-costing practice; sources at the end.
+
+## Where we already are, measured
+
+The standard loop is **Estimate → Freeze → Perform → Record → Compare →
+Diagnose → Update.** Six of the seven exist:
+
+| step | state |
+| --- | --- |
+| Estimate | AI quote generator |
+| Freeze | `quotePriceLock` at deposit — most contractors never build this |
+| Perform | punch clock |
+| Record | partial — the five gaps below |
+| Compare | `jobOutcome` and the job tracker |
+| Diagnose | `varianceByTask` |
+| Update | **missing** — `proposeRate` exists, nothing applies it |
+
+Two things the sources name as the usual killers are already right here:
+labour costed at BURDENED cost rather than base wage, and the estimate frozen
+so the comparison is against what was actually agreed.
+
+## G1 — Committed costs are indistinguishable from spent ones
+
+`materialsOnJob` counts every purchase order that is not cancelled or draft, at
+its full total. So an order merely ISSUED counts exactly like one received and
+paid. PO status is free-form — `String(body.status)` with no vocabulary — so
+nothing can tell the two apart even in principle.
+
+The sources are blunt about the consequence: without separating committed from
+actual, percent-complete is overstated and the report tells a more optimistic
+story than the job supports.
+
+*Define the status vocabulary first (draft → issued → received → invoiced →
+paid → cancelled), then report two columns: committed and actual. Changing
+what a status MEANS on existing orders is a data decision, so the vocabulary
+has to be agreed before any of it is written.*
+
+## G2 — The estimate has phases; the actuals do not
+
+`quotePhasePlan.ts` already says "every priced line answers to a phase of the
+job". Time allocations carry only `workOrderId`. So the quote knows it priced
+Back Porch Rebuild and the clock only knows somebody worked on the job — and
+quoted against actual cannot be compared at the level where the lesson is.
+
+This is the gap that most directly blocks what Eric asked for: PRODUCTION
+RATES. "Deck framing runs this many hours per square foot" needs actuals
+tagged the way the estimate was.
+
+*Add the phase to a time allocation, chosen from the phases that quote
+actually has. `varianceByTask` already groups by trade and would group by
+phase with the same shape.*
+
+## G3 — No cost to complete
+
+Actual against quoted is reported; nothing forecasts the finish. So an overrun
+is learned AFTER it has happened rather than at 40% complete while there is
+still something to do about it.
+
+*Simplest honest version: hours to date against quoted hours for the phases
+already started, and nothing claimed for phases not begun. Resist a
+percent-complete that is really percent-of-budget-spent — that is the number
+that flatters a job right up until it does not.*
+
+## G4 — Subcontractor cost is an estimate wearing an actual's clothes
+
+`jobOutcome` reads `request.subcontractorCost ?? request.subCost` — whatever
+somebody typed on the work request. It sits in the actual column next to
+labour that is genuinely measured.
+
+*Either derive it from real subcontractor invoices, or label it `estimated`
+with the vocabulary jobOutcome already has. The second is an hour's work and
+stops a typed number passing as a measurement.*
+
+## G5 — No periodic WIP review
+
+The sources recommend running the report monthly, at the close of each billing
+cycle, and reviewing it with whoever runs the jobs. Nothing here produces a
+periodic anything.
+
+*Last, and only once G1–G3 make the figures worth reviewing.*
+
+## Order, and the one that decides whether any of it matters
+
+1. **G2 phases on actuals** — unlocks production rates, which is the stated goal.
+2. **G1 committed vs actual** — until then every percent-complete is optimistic.
+3. **Close the Update step** (already in the plan above): `proposeRate` into the
+   quote generator. Without it this is a REPORTING system, not a learning one —
+   every variance visible and the next quote no better.
+4. **G3 cost to complete.**
+5. **G4 label the subcontractor figure** — cheap, do it whenever.
+6. **G5 WIP review.**
+
+## Sources
+
+- https://www.mastt.com/guide/construction-job-costing
+- https://www.jobtread.com/blog/what-is-a-wip-report-in-construction
+- https://www.tcli.com/blog/how-historical-cost-data-improves-future-construction-estimates
+- https://www.cotneyconsulting.com/post/roofing-job-cost-feedback-loop
+- https://constructioncfo.net/estimating-errors-that-kill-margin
+
+## Status
+
+PLAN ONLY — not started.

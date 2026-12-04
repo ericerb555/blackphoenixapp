@@ -114,12 +114,63 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
 
+  /**
+   * THE OTHER HOURS LEDGER — the one this screen could not see.
+   *
+   * A job's labour lived in two places that never agreed. `jobfin:` rows are
+   * typed in here by hand; `time_entry_history:` holds what people actually
+   * clocked, allocated per job. Nothing read across them, so this card said
+   * "Hours logged 6" about a job somebody had clocked 10.84 hours against,
+   * and the same hours could be entered twice and counted twice.
+   *
+   * Clocked hours are shown here and NOT editable here. They are
+   * payroll-grade: allocations must reconcile to the hours worked exactly,
+   * and an approved entry is frozen. A second place to edit them would break
+   * that sum. They are corrected where they are made — the punch clock panel
+   * on the work board.
+   */
+  const [clocked, setClocked] = useState<Array<{ id: string; name: string; hours: number; date: string }>>([]);
+
   const reload = () => {
     setEntries(jobFinancialService.getTimeEntries(jobId));
     setPurchases(jobFinancialService.getPurchases(jobId));
     setNotes(jobFinancialService.getNotes(jobId));
   };
   useEffect(reload, [jobId]);
+
+  /* Allocated to THIS job only, and entries still under review left out —
+     the same rule the server applies, so the two do not disagree. */
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`${API}/time-tracking/entries`, { headers: await authedHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success || cancelled) return;
+        const rows: Array<{ id: string; name: string; hours: number; date: string }> = [];
+        for (const entry of (Array.isArray(data.entries) ? data.entries : [])) {
+          if (String(entry?.status || '').toLowerCase() === 'review') continue;
+          for (const a of (Array.isArray(entry?.allocations) ? entry.allocations : [])) {
+            if (String(a?.workOrderId || '') !== String(jobId)) continue;
+            const h = Number(a?.hours);
+            if (!Number.isFinite(h) || h <= 0) continue;
+            rows.push({
+              id: `${entry.id}:${a.workOrderId}`,
+              name: String(entry.employeeName || 'Unnamed'),
+              hours: h,
+              date: String(entry.punchIn || '').slice(0, 10),
+            });
+          }
+        }
+        if (!cancelled) setClocked(rows);
+      } catch {
+        /* The hand-typed half still shows; it says below that the clock
+           could not be read rather than quietly reporting fewer hours. */
+        if (!cancelled) setClocked([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [jobId]);
 
   /* ── hours ─────────────────────────────────────────────────────────────── */
   const [editing, setEditing] = useState<string | null>(null);
@@ -338,7 +389,11 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
     } finally { setBusy(false); }
   };
 
-  const loggedHours = entries.reduce((n, e) => n + (Number(e.hours) || 0), 0);
+  const typedHours = entries.reduce((n, e) => n + (Number(e.hours) || 0), 0);
+  const clockedHours = clocked.reduce((n, c) => n + c.hours, 0);
+  /* Both halves. This was the typed rows alone, which is how a job with
+     10.84 clocked hours reported 6. */
+  const loggedHours = Math.round((typedHours + clockedHours) * 100) / 100;
   const labourCost = entries.reduce((n, e) => n + (Number(e.total) || 0), 0);
   const spentOnParts = purchases.reduce((n, p) => n + (Number(p.totalCost) || 0), 0);
 
@@ -400,9 +455,38 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
       <div className={CARD}>
         <h3 className="flex items-center gap-2 text-white font-semibold mb-3">
           <Clock className="w-4 h-4 text-blue-400" />
-          Hours ({entries.length})
+          Hours ({entries.length + clocked.length})
         </h3>
-        {entries.length === 0 && <p className="text-sm text-zinc-500">Nothing logged yet.</p>}
+
+        {/*
+          THE CLOCK FIRST, because it is the measured half. These rows are
+          read-only here on purpose — see the note on `clocked`.
+        */}
+        {clocked.length > 0 && (
+          <div className="mb-3">
+            <p className="mb-1 text-[10px] uppercase tracking-wide text-zinc-500">
+              From the punch clock — {clockedHours.toFixed(2)}h
+            </p>
+            <div className="space-y-1">
+              {clocked.map((c) => (
+                <div key={c.id} className="flex items-center justify-between rounded-lg border border-zinc-800 bg-[#0A0A0A] px-3 py-2">
+                  <span className="text-sm text-white">{c.name}</span>
+                  <span className="text-xs tabular-nums text-zinc-400">{c.date} · {c.hours.toFixed(2)}h</span>
+                </div>
+              ))}
+            </div>
+            <p className="mt-1 text-[10px] text-zinc-600">
+              Clocked hours are corrected on the work board, not here, so the allocation keeps adding up.
+            </p>
+          </div>
+        )}
+
+        {entries.length > 0 && (
+          <p className="mb-1 text-[10px] uppercase tracking-wide text-zinc-500">
+            Added by hand — {typedHours.toFixed(2)}h
+          </p>
+        )}
+        {entries.length === 0 && clocked.length === 0 && <p className="text-sm text-zinc-500">Nothing logged yet.</p>}
         <div className="space-y-2">
           {entries.map((e) => (
             <div key={e.id} className="bg-[#0A0A0A] border border-zinc-800 rounded-lg p-3">

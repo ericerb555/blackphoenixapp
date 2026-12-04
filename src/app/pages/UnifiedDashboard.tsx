@@ -748,6 +748,7 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
         { label: 'Cohort Management', path: 'cohort-management', icon: Layers, color: 'purple', description: 'Advanced cohort & subscription management', badge: 'DIRECT' },
         { label: 'Pricing & Packages', path: 'pricing-and-packages', icon: DollarSign, color: 'orange', description: 'Every price, and the packages they are built from' },
         { label: 'User Management', path: 'user-management', icon: Users, color: 'cyan', description: 'User accounts' },
+        { label: 'Policy & Security Links', path: '/policy-links', icon: Shield, color: 'emerald', description: 'Every policy URL, ready to paste into somebody else’s form', badge: 'NEW' },
         { label: 'Role Management', path: 'role-management', icon: Shield, color: 'red', description: 'Access control' },
         { label: 'Module Manager', path: '/module-manager', icon: Layers, color: 'purple', description: 'System modules' },
         { label: 'Module Access', path: '/module-access-control', icon: UserCheck, color: 'green', description: 'Module permissions' },
