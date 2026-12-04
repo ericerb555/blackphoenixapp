@@ -13021,3 +13021,113 @@ can be explained afterwards.
 PLAN ONLY — not started. Blocked on disk: the machine has ~150MB free of
 223GB and both `tsc` and the smoke sweep are being killed for low memory. The
 Policies page is already committed-but-unpushed for the same reason.
+
+---
+
+# Job costing: the five gaps between what we track and what pays — plan, 2026-12-03
+
+Eric: *"see if what we are building for the job tracker portion of the jobs i
+want to make sure we track everything to get be results down the line"*.
+Checked against construction job-costing practice; sources at the end.
+
+## Where we already are, measured
+
+The standard loop is **Estimate → Freeze → Perform → Record → Compare →
+Diagnose → Update.** Six of the seven exist:
+
+| step | state |
+| --- | --- |
+| Estimate | AI quote generator |
+| Freeze | `quotePriceLock` at deposit — most contractors never build this |
+| Perform | punch clock |
+| Record | partial — the five gaps below |
+| Compare | `jobOutcome` and the job tracker |
+| Diagnose | `varianceByTask` |
+| Update | **missing** — `proposeRate` exists, nothing applies it |
+
+Two things the sources name as the usual killers are already right here:
+labour costed at BURDENED cost rather than base wage, and the estimate frozen
+so the comparison is against what was actually agreed.
+
+## G1 — Committed costs are indistinguishable from spent ones
+
+`materialsOnJob` counts every purchase order that is not cancelled or draft, at
+its full total. So an order merely ISSUED counts exactly like one received and
+paid. PO status is free-form — `String(body.status)` with no vocabulary — so
+nothing can tell the two apart even in principle.
+
+The sources are blunt about the consequence: without separating committed from
+actual, percent-complete is overstated and the report tells a more optimistic
+story than the job supports.
+
+*Define the status vocabulary first (draft → issued → received → invoiced →
+paid → cancelled), then report two columns: committed and actual. Changing
+what a status MEANS on existing orders is a data decision, so the vocabulary
+has to be agreed before any of it is written.*
+
+## G2 — The estimate has phases; the actuals do not
+
+`quotePhasePlan.ts` already says "every priced line answers to a phase of the
+job". Time allocations carry only `workOrderId`. So the quote knows it priced
+Back Porch Rebuild and the clock only knows somebody worked on the job — and
+quoted against actual cannot be compared at the level where the lesson is.
+
+This is the gap that most directly blocks what Eric asked for: PRODUCTION
+RATES. "Deck framing runs this many hours per square foot" needs actuals
+tagged the way the estimate was.
+
+*Add the phase to a time allocation, chosen from the phases that quote
+actually has. `varianceByTask` already groups by trade and would group by
+phase with the same shape.*
+
+## G3 — No cost to complete
+
+Actual against quoted is reported; nothing forecasts the finish. So an overrun
+is learned AFTER it has happened rather than at 40% complete while there is
+still something to do about it.
+
+*Simplest honest version: hours to date against quoted hours for the phases
+already started, and nothing claimed for phases not begun. Resist a
+percent-complete that is really percent-of-budget-spent — that is the number
+that flatters a job right up until it does not.*
+
+## G4 — Subcontractor cost is an estimate wearing an actual's clothes
+
+`jobOutcome` reads `request.subcontractorCost ?? request.subCost` — whatever
+somebody typed on the work request. It sits in the actual column next to
+labour that is genuinely measured.
+
+*Either derive it from real subcontractor invoices, or label it `estimated`
+with the vocabulary jobOutcome already has. The second is an hour's work and
+stops a typed number passing as a measurement.*
+
+## G5 — No periodic WIP review
+
+The sources recommend running the report monthly, at the close of each billing
+cycle, and reviewing it with whoever runs the jobs. Nothing here produces a
+periodic anything.
+
+*Last, and only once G1–G3 make the figures worth reviewing.*
+
+## Order, and the one that decides whether any of it matters
+
+1. **G2 phases on actuals** — unlocks production rates, which is the stated goal.
+2. **G1 committed vs actual** — until then every percent-complete is optimistic.
+3. **Close the Update step** (already in the plan above): `proposeRate` into the
+   quote generator. Without it this is a REPORTING system, not a learning one —
+   every variance visible and the next quote no better.
+4. **G3 cost to complete.**
+5. **G4 label the subcontractor figure** — cheap, do it whenever.
+6. **G5 WIP review.**
+
+## Sources
+
+- https://www.mastt.com/guide/construction-job-costing
+- https://www.jobtread.com/blog/what-is-a-wip-report-in-construction
+- https://www.tcli.com/blog/how-historical-cost-data-improves-future-construction-estimates
+- https://www.cotneyconsulting.com/post/roofing-job-cost-feedback-loop
+- https://constructioncfo.net/estimating-errors-that-kill-margin
+
+## Status
+
+PLAN ONLY — not started.
