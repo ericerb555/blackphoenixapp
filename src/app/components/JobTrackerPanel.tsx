@@ -24,16 +24,21 @@
  * how the report this replaces came to call every job 100% profitable.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, AlertTriangle, TrendingUp, TrendingDown, Minus } from 'lucide-react';
+import { RefreshCw, AlertTriangle, TrendingUp, TrendingDown, Minus, Plus } from 'lucide-react';
+import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
 import { API_BASE_URL } from '../lib/apiConfig';
 
 const API = `${API_BASE_URL}/make-server-3eae23a6`;
+const TIME_API = `${API}/time-tracking`;
 
 interface Person {
   employeeId: string; name: string; hours: number;
   wage: number | null; costRate: number | null; billRate: number | null;
   cost: number | null; bill: number | null;
+}
+interface RosterPerson {
+  id: string; name: string; wage: number | null; billRate: number | null;
 }
 interface Unassigned {
   hours: number; entries: number;
@@ -58,9 +63,238 @@ const money = (n: number | null | undefined) =>
 const hrs = (n: number | null | undefined) =>
   n === null || n === undefined ? '—' : `${Number(n).toFixed(2)}h`;
 
+/** Today, local. UTC would offer tomorrow all evening. */
+const todayLocal = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const NOT_ON_ROSTER = '__not_on_roster__';
+
+/**
+ * PUT HOURS ON THIS JOB — a person from the roster, or a name typed in.
+ *
+ * Eric, 2026-12-03: "i can add my employee and me in a drop down so all the
+ * rate and billed rate are already there but i do need to add a name if i need
+ * to."
+ *
+ * WHY THIS IS NOT A NEW WAY TO RECORD HOURS
+ *
+ * It posts to `/time-tracking/entries/manual`, which already existed, is
+ * admin-only, validates the job, handles an overnight shift and refuses a day
+ * that has not happened yet. It had no user interface at all — correct and
+ * unreachable, the same fault as `quoteDeletion.ts` earlier today.
+ *
+ * So hours still arrive exactly one way: a `time_entry_history:` record with
+ * an allocation to a job. The tracker reads what it already read. A second
+ * path for costing labour is how the quote ended up with three copies of
+ * itself, and nothing here invents one.
+ *
+ * A NAME THAT IS NOT ON THE ROSTER GETS A ROSTER ROW FIRST. `/entries/manual`
+ * refuses an unknown person — "that person has no timesheet" — and it is right
+ * to: everything that costs an hour keys off the roster. `workerKindOf` reads
+ * it to tell a 1099 from a W-2; `hourlyCostRate` reads it to turn pay into
+ * cost; the tracker reads it for a bill rate. Someone with no row shows up as
+ * unclassified in payroll and unpriced here. So the day labourer is added
+ * properly, with their rates, and then their hours go on.
+ *
+ * THE BROWSER NEVER SENDS MONEY FOR AN EXISTING PERSON. The dropdown SHOWS
+ * rates so Eric can see what he is choosing; the entry carries only an id, and
+ * the server reads the rates itself. Rates are typed only when creating
+ * somebody who does not have any yet.
+ */
+function AddHours({ job, roster, onAdded }: {
+  job: Job;
+  roster: RosterPerson[];
+  onAdded: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [who, setWho] = useState('');
+  const [name, setName] = useState('');
+  const [payRate, setPayRate] = useState('');
+  const [billRate, setBillRate] = useState('');
+  const [date, setDate] = useState(todayLocal());
+  const [start, setStart] = useState('08:00');
+  const [finish, setFinish] = useState('16:00');
+  const [breakMinutes, setBreakMinutes] = useState('0');
+  const [busy, setBusy] = useState(false);
+
+  const isNew = who === NOT_ON_ROSTER;
+  const chosen = roster.find((p) => p.id === who) || null;
+
+  const headers = async () => {
+    const { data: { session } } = await supabase.auth.getSession();
+    return {
+      'Content-Type': 'application/json',
+      ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+    };
+  };
+
+  const submit = async () => {
+    if (!who) { toast.error('Pick who worked it.'); return; }
+    if (isNew && !name.trim()) { toast.error('A name is needed for somebody new.'); return; }
+
+    setBusy(true);
+    try {
+      const h = await headers();
+      let employeeId = who;
+
+      if (isNew) {
+        /* The roster row first, or the hours have nowhere to be costed from. */
+        employeeId = `EMP-${crypto.randomUUID()}`;
+        const made = await fetch(`${TIME_API}/employees`, {
+          method: 'POST',
+          headers: h,
+          body: JSON.stringify({
+            id: employeeId,
+            name: name.trim(),
+            payRate: Number(payRate) || 0,
+            payType: 'hourly',
+            billRate: billRate === '' ? undefined : Number(billRate),
+          }),
+        });
+        const madeData = await made.json().catch(() => ({}));
+        if (!made.ok || madeData?.success === false) {
+          throw new Error(madeData?.error || `Could not add ${name.trim()} to the roster.`);
+        }
+      }
+
+      const res = await fetch(`${TIME_API}/entries/manual`, {
+        method: 'POST',
+        headers: h,
+        body: JSON.stringify({
+          employeeId,
+          workRequestId: job.workRequestId,
+          date,
+          start,
+          finish,
+          breakMinutes: Number(breakMinutes) || 0,
+          note: 'Entered on the job tracker',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) {
+        throw new Error(data?.error || `Could not add those hours (HTTP ${res.status}).`);
+      }
+
+      toast.success(`Hours added to ${job.title}.`);
+      setOpen(false);
+      setWho(''); setName(''); setPayRate(''); setBillRate('');
+      onAdded();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not add those hours.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="mt-4 flex h-9 items-center gap-1.5 rounded-lg border border-zinc-700 px-3 text-xs font-bold text-zinc-300 transition hover:border-orange-500/50 hover:text-white"
+      >
+        <Plus className="h-3.5 w-3.5" />
+        Put hours on this job
+      </button>
+    );
+  }
+
+  const field = 'w-full rounded border border-zinc-700 bg-[#0A0A0A] px-2 py-1.5 text-xs text-white outline-none focus:border-orange-500';
+
+  return (
+    <div className="mt-4 rounded-lg border border-zinc-700 bg-[#0A0A0A] p-3">
+      <p className="mb-2 text-[10px] uppercase tracking-wide text-zinc-500">Put hours on this job</p>
+
+      <label className="block text-xs text-zinc-400">
+        Who worked it
+        <select value={who} onChange={(e) => setWho(e.target.value)} className={`mt-1 ${field}`}>
+          <option value="">Choose…</option>
+          {roster.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+              {p.wage === null ? ' — no pay rate' : ` — $${p.wage}/hr`}
+              {p.billRate === null ? ' · no bill rate' : ` · bills $${p.billRate}/hr`}
+            </option>
+          ))}
+          <option value={NOT_ON_ROSTER}>+ Someone not on the roster…</option>
+        </select>
+      </label>
+
+      {/* Their rates, repeated where the eye is, so the choice is visible. */}
+      {chosen && (
+        <p className="mt-1.5 text-[11px] text-zinc-500">
+          {chosen.wage === null
+            ? <span className="text-red-400">No pay rate set — these hours will cost nothing until one is.</span>
+            : <>Paid <span className="text-zinc-300">${chosen.wage}/hr</span></>}
+          {chosen.billRate === null
+            ? <span className="text-red-400">{' · no bill rate set'}</span>
+            : <>{' · bills '}<span className="text-emerald-300">${chosen.billRate}/hr</span></>}
+        </p>
+      )}
+
+      {isNew && (
+        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          <label className="block text-xs text-zinc-400">
+            Name
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Day labourer" className={`mt-1 ${field}`} />
+          </label>
+          <label className="block text-xs text-zinc-400">
+            Paid $/hr
+            <input value={payRate} onChange={(e) => setPayRate(e.target.value)} inputMode="decimal" placeholder="25" className={`mt-1 ${field}`} />
+          </label>
+          <label className="block text-xs text-zinc-400">
+            Billed $/hr
+            <input value={billRate} onChange={(e) => setBillRate(e.target.value)} inputMode="decimal" placeholder="65" className={`mt-1 ${field}`} />
+          </label>
+        </div>
+      )}
+
+      <div className="mt-2 grid gap-2 sm:grid-cols-4">
+        <label className="block text-xs text-zinc-400">
+          Day
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={`mt-1 ${field}`} />
+        </label>
+        <label className="block text-xs text-zinc-400">
+          Start
+          <input type="time" value={start} onChange={(e) => setStart(e.target.value)} className={`mt-1 ${field}`} />
+        </label>
+        <label className="block text-xs text-zinc-400">
+          Finish
+          <input type="time" value={finish} onChange={(e) => setFinish(e.target.value)} className={`mt-1 ${field}`} />
+        </label>
+        <label className="block text-xs text-zinc-400">
+          Break (min)
+          <input value={breakMinutes} onChange={(e) => setBreakMinutes(e.target.value)} inputMode="numeric" className={`mt-1 ${field}`} />
+        </label>
+      </div>
+
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void submit()}
+          className="flex h-9 items-center gap-1.5 rounded-lg bg-orange-600 px-4 text-xs font-bold text-white transition hover:bg-orange-500 disabled:opacity-50"
+        >
+          {busy ? 'Adding…' : 'Add the hours'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          className="flex h-9 items-center rounded-lg border border-zinc-700 px-3 text-xs font-bold text-zinc-400 transition hover:text-white"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function JobTrackerPanel() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [unassigned, setUnassigned] = useState<Unassigned | null>(null);
+  const [roster, setRoster] = useState<RosterPerson[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string>('');
@@ -77,6 +311,7 @@ export default function JobTrackerPanel() {
       if (!res.ok || !data?.success) throw new Error(data?.error || 'Could not load the job tracker.');
       setJobs(Array.isArray(data.jobs) ? data.jobs : []);
       setUnassigned(data.unassigned && typeof data.unassigned === 'object' ? data.unassigned : null);
+      setRoster(Array.isArray(data.roster) ? data.roster : []);
     } catch (err: any) {
       setError(err?.message || 'Could not load the job tracker.');
     } finally {
@@ -231,6 +466,8 @@ export default function JobTrackerPanel() {
                       </div>
                     </div>
                   )}
+
+                  <AddHours job={job} roster={roster} onAdded={() => void load()} />
 
                   {job.gaps.length > 0 && (
                     <div className="mt-4 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3">

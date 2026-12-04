@@ -337,3 +337,99 @@ test('THE TRACKER RETURNS THE LOOSE HOURS, or nobody would ever see them', () =>
   assert.match(panel, /unassigned\.longestEntryHours > 24/,
     'a single entry longer than a day is called out as a missed punch-out');
 });
+
+/* ── putting hours on a job from the tracker ─────────────────────────────── */
+
+test('THE RATES COME FROM THE SERVER, not worked out in the browser', () => {
+  /*
+   * Eric, 2026-12-03: "i can add my employee and me in a drop down so all the
+   * rate and billed rate are already there."
+   *
+   * `hourlyCostRate` is what knows a salary divides by 2,080 and an hourly
+   * rate does not. A browser computing somebody's hourly pay for itself would
+   * be the second answer to what a person costs — the fault this codebase
+   * keeps finding.
+   */
+  const index = readFileSync('supabase/functions/server/index.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  const block = index.slice(index.indexOf('const roster = [...employeeById.entries()]'),
+    index.indexOf('return c.json({ success: true, jobs, burdenConfigured'));
+  assert.ok(block.length > 0, 'the roster block moved — re-read this file');
+  assert.match(block, /wage: e\.wage/, 'resolved by employeeRates, not by the client');
+  assert.match(block, /billRate: e\.billRate/);
+  assert.match(index, /burdenConfigured: burden\.configured, unassigned, roster/,
+    'and the response has to carry it');
+});
+
+test('HOURS STILL ARRIVE ONE WAY — the manual route that already existed', () => {
+  /*
+   * `/time-tracking/entries/manual` is admin-only, validates the job, handles
+   * an overnight shift and refuses a future day. It had no interface at all.
+   * Building a second way to record hours is how the quote ended up with three
+   * copies of itself.
+   */
+  const panel = readFileSync('src/app/components/JobTrackerPanel.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(panel, /\$\{TIME_API\}\/entries\/manual/);
+  assert.match(panel, /workRequestId: job\.workRequestId/,
+    'the hours are allocated to the job being looked at');
+
+  /*
+   * It must not write a record by itself. Matched on the CALLS rather than the
+   * words: the comment above this code names `time_entry_history:` to explain
+   * what the route writes, and a test that cannot tell a quotation from a
+   * fetch would forbid recording why the change was made.
+   */
+  assert.ok(!/\/kv\/set/.test(panel), 'no writing straight to the store');
+  const posts = [...panel.matchAll(/fetch\(`\$\{(?:TIME_)?API\}([^`]*)`/g)].map((m) => m[1]);
+  assert.deepEqual(
+    posts.filter((p) => !p.startsWith('/work-orders/job-tracker')).sort(),
+    ['/employees', '/entries/manual'],
+    'exactly two writes, both existing routes',
+  );
+});
+
+test('A NAME NOT ON THE ROSTER GETS A ROSTER ROW FIRST', () => {
+  /*
+   * "but i do need to add a name if i need to." `/entries/manual` refuses an
+   * unknown person and is right to: `workerKindOf` reads the roster to tell a
+   * 1099 from a W-2, `hourlyCostRate` to turn pay into cost, the tracker for a
+   * bill rate. Hours with no roster row are unclassified and unpriced.
+   */
+  const panel = readFileSync('src/app/components/JobTrackerPanel.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(panel, /\$\{TIME_API\}\/employees/, 'the roster row is created');
+  assert.ok(panel.indexOf('${TIME_API}/employees') < panel.indexOf('${TIME_API}/entries/manual'),
+    'and created BEFORE the hours, or they have nowhere to be costed from');
+  assert.match(panel, /payType: 'hourly'/, 'a typed rate is hourly, never a salary');
+});
+
+test('rates are typed ONLY for somebody who has none yet', () => {
+  /*
+   * For an existing person the entry carries an id and nothing else; the
+   * server reads what they are paid. The dropdown shows the rates so the
+   * choice is visible, which is not the same as sending them.
+   */
+  const panel = readFileSync('src/app/components/JobTrackerPanel.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  const manualCall = panel.slice(panel.indexOf('${TIME_API}/entries/manual'),
+    panel.indexOf('const data = await res.json()'));
+  assert.ok(!/payRate|billRate/.test(manualCall),
+    'the hours entry must not carry money for an existing person');
+  assert.match(panel, /employeeId,/, 'only the id');
+});
+
+test('a missing pay rate is SAID, not left to read as free labour', () => {
+  /* Eric has no bill rate; this is the live case, not a hypothetical. */
+  const panel = readFileSync('src/app/components/JobTrackerPanel.tsx', 'utf8');
+  assert.match(panel, /no pay rate/i);
+  assert.match(panel, /No pay rate set — these hours will cost nothing until one is\./);
+});
+
+test('the form is reachable from a job, and refreshes the figures after', () => {
+  /* Built and unreachable is the fault; the panel has to actually mount it. */
+  const panel = readFileSync('src/app/components/JobTrackerPanel.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(panel, /<AddHours job=\{job\} roster=\{roster\} onAdded=\{\(\) => void load\(\)\} \/>/);
+  assert.match(panel, /setRoster\(Array\.isArray\(data\.roster\) \? data\.roster : \[\]\)/);
+});

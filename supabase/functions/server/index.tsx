@@ -15149,7 +15149,32 @@ app.get('/make-server-3eae23a6/work-orders/job-tracker', async (c) => {
      */
     const unassigned = unassignedHours((timeEntries as any[]) || []);
 
-    return c.json({ success: true, jobs, burdenConfigured: burden.configured, unassigned });
+    /**
+     * THE ROSTER, SO THE SCREEN CAN OFFER A PERSON AND THEIR RATES.
+     *
+     * Eric, 2026-12-03: "i can add my employee and me in a drop down so all
+     * the rate and billed rate are already there".
+     *
+     * Sent from here rather than fetched separately because `employeeRates`
+     * has already resolved it — `hourlyCostRate` is what knows that a salary
+     * divides by 2,080 and an hourly rate does not. A browser that worked out
+     * somebody's hourly pay for itself would be the second answer to what a
+     * person costs, and this file has spent the day removing those.
+     *
+     * Rates travel so the dropdown can SHOW them. Nothing is costed from what
+     * the browser sends back: `/entries/manual` takes an employee id and reads
+     * the rates itself.
+     */
+    const roster = [...employeeById.entries()]
+      .map(([id, e]) => ({
+        id,
+        name: String(e.name || id),
+        wage: e.wage,
+        billRate: e.billRate,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return c.json({ success: true, jobs, burdenConfigured: burden.configured, unassigned, roster });
   } catch (error: any) {
     return c.json({ success: false, error: error?.message || 'Unable to build the job tracker.' }, 500);
   }
