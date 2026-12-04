@@ -12921,3 +12921,91 @@ before they are subtracted is a number that will not be in the bank.
 
 PLAN ONLY — not started. Step 1 changes what customers are charged, so it
 wants Eric's explicit go-ahead and a before-and-after on a real quote.
+
+---
+
+# A signed change order is the only key to a locked price — plan, 2026-12-03
+
+Eric: *"i should be able to do change order so once the deposit is take it
+should lock but i can add and delete with change orders"*.
+
+## Two of the three pieces already exist
+
+**The lock is built and enforced.** `quotePriceLock.ts` came out of Eric's own
+sentence on 2026-11-30 — "once a deposit is taken that is the figure" — after
+Michael's quote was found carrying three totals at once: `agreedTotal`
+51,269.18 stamped at deposit, `totalCost` 53,545.47 still being repriced, and
+draws summing to 52,031.47. `priceLockOf` locks as soon as `agreedTotal > 0`
+or a draw has arrived, `PRICE_FIELDS` names the twenty-odd fields that may not
+move, and `pricePatchConflicts` is enforced on the quote-save path.
+
+**Change orders are built.** Real `change_order:` records, a customer share
+token, a signed approve/decline that records the signer's name and note, and
+staff notified on the decision.
+
+**They are not connected, and that is the whole job.** Approving a change
+order sets its status and sends an email. It never touches `agreedTotal`,
+never touches `paymentSchedule`, and the `estimatedCost` on the change order
+goes nowhere. So scope gets added, the customer signs for it, and the job
+still bills the original figure — the extra work is free unless somebody
+remembers to raise a separate invoice by hand.
+
+That is the lock working exactly as designed and holding a number that is now
+wrong, with nothing able to legitimately move it. The failure the lock exists
+to prevent, arriving from the other side.
+
+## Steps
+
+**1. An approved change order moves the agreed figure, and nothing else can.**
+`agreedTotal` becomes the original plus the sum of SIGNED change-order deltas
+— never a free-form rewrite, so the lock stays absolute and a signature is the
+only key that turns it. Arithmetic in `quotePriceLock.ts` beside the lock it
+belongs to, where the tests already are.
+*Server. Test: an unsigned change order moves nothing; a signed one moves it
+by exactly its delta; two signed ones compose.*
+
+**2. Deletions are negative change orders.** Removing scope gives money back
+through the identical path and the identical signature. No separate "reduce
+the quote" route — one mechanism, one audit trail, and a credit a customer
+agreed to rather than a quiet edit.
+*Server. Test: a negative delta lowers the agreed total and cannot take it
+below what has already been paid.*
+
+**3. The payment schedule follows the total.** This is where Michael's job
+already went wrong — draws summing to something the job was not agreed at. A
+change order that moves the total and leaves the draws alone recreates that
+bug exactly. Unpaid draws absorb the delta; paid draws are untouchable.
+*Server, and the riskiest of the three. Test the invariant directly:
+sum(draws) === agreedTotal after any signed change.*
+
+**4. An audit line per movement.** Who signed, when, what the figure was
+before, which change order did it. The lock's value is that the number has a
+provenance — "they have paid $17,000 of it" ends an argument in a way "the
+price is locked" does not.
+
+**5. Show it on the quote.** The agreed figure, the signed changes that moved
+it, and what it is now. Until this exists the correct total lives only in the
+records.
+
+## Related, same area, smaller — receipts cannot be edited
+
+Eric, same session: *"how can i edit the reciepts i add in?"* They cannot be.
+`jobFinancialService` has `addPurchase` and `deletePurchase` and no update, and
+Job Detail offers only a delete per row. Fixing a typo means deleting the
+receipt and re-keying it, losing the attached photos with it.
+
+It matters more than it looks: those amounts are the material-cost side of the
+quoted-against-actual tracker, so a receipt entered as $186 instead of $1,860
+makes a job look profitable and the only remedy is to retype the lot.
+
+*Add `updatePurchase` matching `deletePurchase`'s shape and recalculating
+totals the way `addPurchase` does; an Edit button reopening the same form
+pre-filled, photos intact. One open question for Eric: whether editing an
+amount should stay allowed after the job is invoiced. Recommendation is yes,
+with who-changed-it and what-it-was recorded, rather than blocking it.*
+
+## Status
+
+PLAN ONLY — not started. Blocked on disk: the machine has ~150MB free of
+223GB and both `tsc` and the smoke sweep are being killed for low memory. The
+Policies page is already committed-but-unpushed for the same reason.
