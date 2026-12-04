@@ -1711,7 +1711,35 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
 
         {/* Tab Navigation */}
         <div className="bg-[#0F0F0F] border-b border-[#2A2A2A] px-6">
-          <div className="flex gap-1">
+          {/*
+            TEN TABS, 1,148px, ON A 390px SCREEN.
+
+            Eric, 2026-12-03: *"the owner control center is still a mess on the
+            mobile devices"* — this screen, not the owners dashboard, which was
+            fixed the day before and measures 390px now.
+
+            This row had neither `overflow-x-auto` nor `shrink-0`, so the ten
+            categories squeezed until their labels wrapped inside the buttons:
+            the same shape as the employee portal's eleven tabs and the contract
+            buttons before it. Measured at 390x844 it reached 1,148px.
+
+            A native select on a phone — one tap, the iOS wheel — and from `sm:`
+            up the row scrolls properly instead of squeezing, which it never did
+            before: `shrink-0` is what lets `overflow-x-auto` engage at all.
+          */}
+          <select
+            value={activeTab}
+            onChange={(e) => setActiveTab(e.target.value)}
+            aria-label="Command Center section"
+            className="sm:hidden w-full my-2 bg-[#0A0A0A] border border-[#2A2A2A] text-white rounded-lg px-3 py-3 text-base"
+          >
+            {tabCategories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {category.label} ({category.modules.length})
+              </option>
+            ))}
+          </select>
+          <div className="hidden sm:flex gap-1 overflow-x-auto">
             {tabCategories.map((category) => {
               const Icon = category.icon;
               const isActive = activeTab === category.id;
@@ -1720,7 +1748,7 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
                 <button
                   key={category.id}
                   onClick={() => setActiveTab(category.id)}
-                  className={`px-6 py-3 flex items-center gap-2 border-b-2 transition-all duration-200 ${
+                  className={`shrink-0 whitespace-nowrap px-6 py-3 flex items-center gap-2 border-b-2 transition-all duration-200 ${
                     isActive
                       ? 'border-orange-500 text-orange-400 bg-orange-500/5'
                       : 'border-transparent text-gray-400 hover:text-gray-300 hover:bg-[#1A1A1A]'
