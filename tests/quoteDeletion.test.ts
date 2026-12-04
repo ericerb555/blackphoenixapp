@@ -237,3 +237,89 @@ test('removal names only the rows about that quote', () => {
   assert.deepEqual(pipelineRowsToRemove(rows, 'qt-absent'), []);
   assert.deepEqual(pipelineRowsToRemove(rows, ''), []);
 });
+
+/* ── and the route finally calls all of it ───────────────────────────────── */
+
+import { readFileSync } from 'node:fs';
+
+/** The delete handler, as it actually ships. */
+const deleteRoute = () => {
+  const src = readFileSync('supabase/functions/server/quotes.tsx', 'utf8').split('\r\n').join('\n');
+  const at = src.indexOf('quotesRouter.delete("/make-server-3eae23a6/quotes/:id"');
+  assert.ok(at > 0, 'the delete route moved — re-read this file');
+  return src.slice(at, src.indexOf('quotesRouter.', at + 10) > at ? src.indexOf('\n});', at) + 4 : src.length);
+};
+
+test('THE WHOLE ROUTE USED TO BE ONE kv.del, AND LEFT THE COPY ON SCREEN', () => {
+  /*
+   * Eric, 2026-12-03: "they are still there i want them gone."
+   *
+   * A quote lives in three places. `kv.del('quote:<id>')` removed the one
+   * nothing displays, and `pipeline_<wr>.quote` — the copy the editor reads —
+   * stayed exactly where it was.
+   */
+  const route = deleteRoute();
+  assert.match(route, /pipelineRowsWithoutQuote\(/, 'the editor-visible copy has to be cleared');
+  assert.match(route, /kv\.entriesByPrefix\("pipeline_"\)/,
+    'and finding it needs the KEYS, not just the values');
+});
+
+test('THE DRAFT CACHE GOES TOO, or the quote rebuilds itself', () => {
+  /*
+   * `pipelineItemFrom` fills an empty quote slot from `quote_draft:<wr>`, so
+   * clearing the pipeline copy without dropping the cache means the next open
+   * puts the deleted quote straight back. That is the loop Eric was in.
+   */
+  const route = deleteRoute();
+  assert.match(route, /quote_draft:\$\{wrId\}/, 'the cache is keyed by work request');
+  assert.match(route, /for \(const key of draftKeys\) await kv\.del\(key\);/,
+    'and it is deleted on both paths, not only when the row is removed');
+});
+
+test('THE FAILSAFE IS ENFORCED BY THE ROUTE, not just available to it', () => {
+  /* A signed quote or one with a contract must be named before it will go. */
+  const route = deleteRoute();
+  assert.match(route, /deletionBlockers\(/);
+  assert.match(route, /acknowledgementsFrom\(body, c\.req\.query\("acknowledge"\)\)/,
+    'read from body or query, so a bodyless DELETE still works');
+  assert.match(route, /unacknowledged\(/);
+  assert.match(route, /\}, 409\);/, 'an unacknowledged blocker refuses the delete');
+});
+
+test('a deletion is written down before the record goes', () => {
+  const route = deleteRoute();
+  assert.match(route, /deletionTombstone\(/);
+  assert.ok(route.indexOf('deletionTombstone(') < route.indexOf('await kv.del(`quote:${id}`)'),
+    'the tombstone is written first, or a failure loses both');
+});
+
+test('A MISSING quote: ROW STILL CLEANS UP THE COPIES', () => {
+  /*
+   * That is exactly the state the old route left behind — record gone,
+   * tombstone written, pipeline copy still on screen. A 404 there would make
+   * the mess permanent, which is the mess Eric reported.
+   */
+  const route = deleteRoute();
+  assert.ok(!/Quote \$\{id\} not found/.test(route), 'no 404 on a missing record');
+  assert.match(route, /if \(quote\) \{/, 'the tombstone is conditional on there being one');
+  /* The pipeline cleanup sits outside that branch. */
+  const afterBranch = route.slice(route.indexOf('const pipelineEntries'));
+  assert.match(afterBranch, /pipelineRowsWithoutQuote|pipelineRowsToRemove/,
+    'the copies are cleaned regardless');
+});
+
+test('the opportunity survives unless removal is ASKED for', () => {
+  /*
+   * Eric, 2026-12-02: "denise can be closed out and the other three are open."
+   * Deleting a quote decides this price is dead, not that the job is.
+   */
+  const route = deleteRoute();
+  assert.match(route, /body\?\.removePipelineRow === true/);
+  assert.match(route, /if \(removeRow\) \{/);
+  assert.ok(route.indexOf('pipelineRowsWithoutQuote') > route.indexOf('if (removeRow) {'),
+    'clearing is the else branch — the default keeps the row');
+});
+
+test('staff only, unchanged', () => {
+  assert.match(deleteRoute(), /requireQuoteStaff\(c\)/);
+});

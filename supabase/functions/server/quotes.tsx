@@ -15,6 +15,10 @@ import * as kv from "./kv_store.tsx";
 import { ensureJobId } from "./jobs.tsx";
 import { customerQuoteSummary } from "./customerQuoteView.ts";
 import { ADMIN_ROLE_SET } from "./trustedRole.ts";
+import {
+  acknowledgementsFrom, deletionBlockers, deletionTombstone,
+  pipelineRowsToRemove, pipelineRowsWithoutQuote, unacknowledged,
+} from "./quoteDeletion.ts";
 
 const quotesRouter = new Hono();
 
@@ -414,16 +418,130 @@ quotesRouter.post("/make-server-3eae23a6/quotes/:id/assign", async (c) => {
   }
 });
 
-// ── Delete a quote ────────────────────────────────────────────────────────────
+/**
+ * ── Delete a quote, and mean it ──────────────────────────────────────────────
+ *
+ * Eric, 2026-12-03: "i just deleted all the quotes i want gone from editor and
+ * they are not there" — then, when they came back: "they are still there i want
+ * them gone". And a day earlier: "when i delete them i expect them to delete".
+ *
+ * THE WHOLE ROUTE WAS `await kv.del(\`quote:${id}\`)`.
+ *
+ * A quote lives in THREE places in this system and that line removed one of
+ * them — the one nothing displays:
+ *
+ *   quote:<id>            the record. What the old line deleted.
+ *   pipeline_<wr>.quote   a FULL COPY, and the one the editor reads.
+ *   quote_draft:<wr>      the AI's cached pricing, keyed by work request.
+ *
+ * So a deleted quote stayed on the screen the office works from. Worse, it
+ * came BACK after being cleared: `pipelineItemFrom` fills an empty quote slot
+ * from `quote_draft:<wr>`, so the cache rebuilt the thing that had just been
+ * deleted. Three copies, one delete, and the two that mattered survived.
+ *
+ * NONE OF THIS NEEDED DESIGNING. `quoteDeletion.ts` was written for exactly
+ * this, tested, and never called by anything — its own comment says it:
+ * "`pipeline_<id>.quote` is a full copy, and it is the one the editor reads.
+ * Leaving it would mean a quote that is deleted everywhere except the screen
+ * the office works from." The module was right and unreachable, which is this
+ * codebase's commonest fault and the reason for CLAUDE.md §13.
+ *
+ * THE FAILSAFE IS THE MODULE'S, NOT A NEW ONE. A signed quote or one with a
+ * contract behind it must be NAMED in `acknowledge` before it will go — two
+ * clicks in a browser cannot satisfy that by accident. A tombstone records
+ * who, what it was worth, and what they accepted in order to.
+ *
+ * A MISSING `quote:` ROW IS NOT A 404. That is precisely the state the old
+ * route left behind — tombstone written, record gone, copies still showing.
+ * Refusing there would make the mess permanent, so the cleanup runs anyway.
+ *
+ * The opportunity SURVIVES by default: the pipeline row stays at
+ * `quote-draft`, because deleting a quote decides this price is dead, not that
+ * the job is. `removePipelineRow` takes the row off the board as well, and is
+ * asked for rather than assumed.
+ */
 quotesRouter.delete("/make-server-3eae23a6/quotes/:id", async (c) => {
   const refused = await requireQuoteStaff(c);
   if (refused) return refused;
 
   try {
     const id = c.req.param("id");
-    await kv.del(`quote:${id}`);
-    console.log(`[Quotes] Deleted quote ${id}`);
-    return c.json({ success: true });
+    const body = await c.req.json().catch(() => ({}));
+    const quote = await kv.get(`quote:${id}`);
+
+    const acknowledged = acknowledgementsFrom(body, c.req.query("acknowledge"));
+    const removeRow = body?.removePipelineRow === true
+      || String(c.req.query("removePipelineRow") || "") === "true";
+
+    /* Only a real record can carry blockers; there is nothing to sign on a
+       row that is already gone. */
+    const contracts = quote ? ((await kv.getByPrefix("contract:")) as any[]) || [] : [];
+    const blockers = quote ? deletionBlockers(quote, id, contracts) : [];
+    const outstanding = unacknowledged(blockers, acknowledged);
+    if (outstanding.length > 0) {
+      return c.json({
+        success: false,
+        error: "This quote needs to be acknowledged before it can be deleted.",
+        blockers: outstanding,
+      }, 409);
+    }
+
+    const now = new Date().toISOString();
+    const actor = String(c.get("actor")?.email || c.get("actor")?.id || "unknown");
+
+    if (quote) {
+      await kv.set(`quote_deleted:${id}`, deletionTombstone(quote, id, {
+        deletedBy: actor,
+        acknowledged: [...acknowledged],
+        blockers,
+        now,
+      }));
+      await kv.del(`quote:${id}`);
+    }
+
+    /* The copy the editor actually reads, and the cache that would rebuild it. */
+    const pipelineEntries = (await kv.entriesByPrefix("pipeline_"))
+      .map(({ key, value }) => ({ key, row: value }));
+
+    let rowsTouched = 0;
+    const draftKeys = new Set<string>();
+    for (const { key, row } of pipelineEntries) {
+      if (String(row?.quote?.id || "") !== String(id)) continue;
+      const wrId = String(row?.workRequestId || row?.id || key.replace(/^pipeline_/, ""));
+      if (wrId) draftKeys.add(`quote_draft:${wrId}`);
+    }
+
+    if (removeRow) {
+      const keys = pipelineRowsToRemove(pipelineEntries, id);
+      for (const key of keys) await kv.del(key);
+      rowsTouched = keys.length;
+    } else {
+      const cleared = pipelineRowsWithoutQuote(pipelineEntries, id, now);
+      for (const { key, row } of cleared) await kv.set(key, row);
+      rowsTouched = cleared.length;
+    }
+
+    /*
+     * The draft cache goes either way. It is AI output, not a business record
+     * — losing it costs a re-run — and leaving it is what made a deleted quote
+     * reappear on the next open.
+     */
+    for (const key of draftKeys) await kv.del(key);
+
+    console.log(
+      `[Quotes] Deleted quote ${id} by ${actor}: `
+      + `${rowsTouched} pipeline row(s) ${removeRow ? "removed" : "cleared"}, `
+      + `${draftKeys.size} draft cache(s) dropped`
+      + (blockers.length ? `, acknowledged ${blockers.map((b) => b.reason).join("+")}` : ""),
+    );
+
+    return c.json({
+      success: true,
+      quoteExisted: Boolean(quote),
+      pipelineRows: rowsTouched,
+      pipelineRowsRemoved: removeRow,
+      draftsCleared: draftKeys.size,
+    });
   } catch (error) {
     console.error("[Quotes] Error deleting quote:", error);
     return c.json({ success: false, error: "Failed to delete quote", details: String(error) }, 500);
