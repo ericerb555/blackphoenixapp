@@ -396,7 +396,7 @@ import { groupMaterialLines, lineTotal } from "./purchaseOrderGrouping.ts";
 import { jobOutcome, varianceByTask, proposeRate, MIN_JOBS_TO_LEARN, quotedFrom, materialsOnJob } from "./jobOutcome.ts";
 import { hourlyCostRate, hourlyBillRate } from "./employeeRates.ts";
 import { burdenOf } from "./laborBurden.ts";
-import { trackJob, type TrackerEmployee } from "./jobTracker.ts";
+import { trackJob, unassignedHours, type TrackerEmployee } from "./jobTracker.ts";
 import quoteFromBlueprintRouter from "./quote-from-blueprint.tsx";
 import jobFinancialsRouter from "./job-financials.tsx";
 import designStandardsRouter from "./design-standards.tsx";
@@ -15133,7 +15133,23 @@ app.get('/make-server-3eae23a6/work-orders/job-tracker', async (c) => {
     /* Loudest first: the job spending hours nobody quoted for. */
     jobs.sort((a, b) => (b.hoursVariance ?? -Infinity) - (a.hoursVariance ?? -Infinity));
 
-    return c.json({ success: true, jobs, burdenConfigured: burden.configured });
+    /**
+     * AND THE HOURS THAT LANDED ON NO JOB.
+     *
+     * Eric, 2026-12-03: "why is the finacial break dow for the job tracker not
+     * tracking? its only showing what i entered in."
+     *
+     * It was tracking correctly and had nothing to track. Every time entry in
+     * production carried `allocations: []` — 180 hours logged, none on a job —
+     * so every job honestly reported 0h actual, and the reason was in no
+     * response and on no screen. `jobs` is a list of jobs, and an hour on no
+     * job cannot appear in it by construction.
+     *
+     * Returned beside the jobs, never inside one.
+     */
+    const unassigned = unassignedHours((timeEntries as any[]) || []);
+
+    return c.json({ success: true, jobs, burdenConfigured: burden.configured, unassigned });
   } catch (error: any) {
     return c.json({ success: false, error: error?.message || 'Unable to build the job tracker.' }, 500);
   }

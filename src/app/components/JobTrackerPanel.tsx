@@ -35,6 +35,11 @@ interface Person {
   wage: number | null; costRate: number | null; billRate: number | null;
   cost: number | null; bill: number | null;
 }
+interface Unassigned {
+  hours: number; entries: number;
+  people: { employeeId: string; name: string; hours: number; entries: number }[];
+  longestEntryHours: number; longestEntryWho: string;
+}
 interface Job {
   workRequestId: string; title: string; customer: string; status: string;
   quoted: { hours: number | null; labourCost: number | null; materialCost: number | null; total: number | null; known: string };
@@ -55,6 +60,7 @@ const hrs = (n: number | null | undefined) =>
 
 export default function JobTrackerPanel() {
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [unassigned, setUnassigned] = useState<Unassigned | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string>('');
@@ -70,6 +76,7 @@ export default function JobTrackerPanel() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) throw new Error(data?.error || 'Could not load the job tracker.');
       setJobs(Array.isArray(data.jobs) ? data.jobs : []);
+      setUnassigned(data.unassigned && typeof data.unassigned === 'object' ? data.unassigned : null);
     } catch (err: any) {
       setError(err?.message || 'Could not load the job tracker.');
     } finally {
@@ -111,6 +118,51 @@ export default function JobTrackerPanel() {
         <p className="text-xs text-zinc-500">
           No job has a quote or any clocked hours yet. This fills in as hours are put against jobs.
         </p>
+      )}
+
+      {/*
+        * HOURS ON NO JOB — the answer to "it's only showing what I entered in".
+        *
+        * Every job honestly reported 0h actual because every time entry in the
+        * system had an empty `allocations` array. 180 hours were logged and
+        * none of them belonged to a job, so they appeared in no row above —
+        * a list of jobs cannot show an hour that is on no job.
+        *
+        * It sits ABOVE the jobs because it explains why they look empty.
+        * The longest single entry is named: one forgotten punch-out of 169
+        * hours dominates the total, and "180 hours" without that is a
+        * frightening number that means something else entirely.
+        */}
+      {!error && !loading && unassigned && unassigned.hours > 0 && (
+        <div className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4">
+          <p className="flex items-start gap-2 text-sm font-bold text-amber-300">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            {hrs(unassigned.hours)} clocked on no job
+          </p>
+          <p className="mt-1.5 text-xs leading-5 text-zinc-400">
+            Across {unassigned.entries} {unassigned.entries === 1 ? 'entry' : 'entries'}. These hours cost
+            money and are in none of the figures below, because nothing says which job they belong to.
+            Put them on a job in Time Entries and they appear here.
+          </p>
+          {unassigned.longestEntryHours > 24 && (
+            <p className="mt-2 text-xs leading-5 text-amber-200/80">
+              The largest is a single {hrs(unassigned.longestEntryHours)} entry
+              {unassigned.longestEntryWho ? ` from ${unassigned.longestEntryWho}` : ''} — longer than a
+              day, so it is probably a missed punch-out rather than work. Worth fixing before anyone
+              puts it against a job.
+            </p>
+          )}
+          {unassigned.people.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1">
+              {unassigned.people.map((p) => (
+                <span key={p.employeeId || p.name} className="text-xs text-zinc-500">
+                  <span className="text-zinc-300">{p.name}</span> {hrs(p.hours)}
+                  <span className="text-zinc-600"> · {p.entries} {p.entries === 1 ? 'entry' : 'entries'}</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
       <div className="space-y-3">

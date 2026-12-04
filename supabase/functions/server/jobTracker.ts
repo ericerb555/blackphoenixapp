@@ -164,3 +164,112 @@ export function trackJob(input: {
     gaps,
   };
 }
+
+/* ── hours that belong to no job at all ──────────────────────────────────── */
+
+export interface UnassignedPerson {
+  employeeId: string;
+  name: string;
+  hours: number;
+  entries: number;
+}
+
+export interface UnassignedHours {
+  hours: number;
+  entries: number;
+  people: UnassignedPerson[];
+  /** The single longest unassigned entry, which is usually a missed punch-out. */
+  longestEntryHours: number;
+  longestEntryWho: string;
+}
+
+/**
+ * HOURS THAT LANDED ON NO JOB, which until now were invisible.
+ *
+ * Eric, 2026-12-03: "why is the finacial break dow for the job tracker not
+ * tracking? its only showing what i entered in."
+ *
+ * It was tracking correctly and had nothing to track. Every time entry in
+ * production carried `projectId: null` and `allocations: []` — 180 hours
+ * logged, not one of them on a job. `trackJob` walks jobs and asks which hours
+ * belong to each, so an hour on no job is in none of its answers and appears
+ * nowhere on the screen. The tracker said "0h actual" and was right, and the
+ * reason was somewhere nobody could see.
+ *
+ * This is the other half of that question: of the hours we have, how many are
+ * attached to nothing. It is deliberately NOT folded into any job's figures —
+ * guessing which job an unallocated hour belonged to is exactly the kind of
+ * invention this module exists to avoid.
+ *
+ * PARTIAL ALLOCATION COUNTS TOO. An eight-hour day with six hours allocated
+ * leaves two unattached, and those two are as absent from the costing as a
+ * whole unallocated shift. Allocations are capped at the entry's own total so
+ * a double-booked entry cannot produce negative unassigned time.
+ *
+ * THE LONGEST ENTRY IS REPORTED because one bad record dominates this number
+ * and makes it meaningless without context: production holds a single entry of
+ * 169.17 hours, running 28 Aug to 4 Sep — a forgotten punch-out, not a week of
+ * work. "180 hours on no job" is alarming; "180 hours, 169 of them one entry"
+ * is a different and more useful sentence.
+ *
+ * Entries still flagged `review` are skipped, the same rule the rest of this
+ * module applies: they carry a placeholder finish time, so counting them puts
+ * a guess into a figure.
+ */
+export function unassignedHours(timeEntries: any[]): UnassignedHours {
+  const byPerson = new Map<string, UnassignedPerson>();
+  let total = 0;
+  let entries = 0;
+  let longestEntryHours = 0;
+  let longestEntryWho = '';
+
+  for (const entry of timeEntries || []) {
+    if (String(entry?.status || '').toLowerCase() === 'review') continue;
+
+    const worked = Number(entry?.totalHours);
+    if (!Number.isFinite(worked) || worked <= 0) continue;
+
+    const allocations = Array.isArray(entry?.allocations) ? entry.allocations : [];
+    let allocated = 0;
+    for (const a of allocations) {
+      if (!String(a?.workOrderId || '')) continue;
+      const h = Number(a?.hours);
+      if (!Number.isFinite(h) || h <= 0) continue;
+      allocated += h;
+    }
+
+    /* Capped: an over-allocated entry leaves nothing unassigned, never less. */
+    const loose = Math.max(0, worked - Math.min(allocated, worked));
+    if (loose <= 0) continue;
+
+    total += loose;
+    entries += 1;
+
+    if (loose > longestEntryHours) {
+      longestEntryHours = loose;
+      longestEntryWho = String(entry?.employeeName || entry?.employeeId || 'Somebody');
+    }
+
+    const id = String(entry?.employeeId || '');
+    const existing = byPerson.get(id);
+    if (existing) {
+      existing.hours = round2(existing.hours + loose);
+      existing.entries += 1;
+    } else {
+      byPerson.set(id, {
+        employeeId: id,
+        name: String(entry?.employeeName || id || 'Somebody'),
+        hours: round2(loose),
+        entries: 1,
+      });
+    }
+  }
+
+  return {
+    hours: round2(total),
+    entries,
+    people: [...byPerson.values()].sort((a, b) => b.hours - a.hours),
+    longestEntryHours: round2(longestEntryHours),
+    longestEntryWho,
+  };
+}

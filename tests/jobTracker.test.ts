@@ -149,3 +149,191 @@ test('hoursByPerson ignores allocations with no usable hours', () => {
   ]);
   assert.equal(m.get(CODEY), 3);
 });
+
+/* ── hours on no job at all ──────────────────────────────────────────────── */
+
+import { unassignedHours } from '../supabase/functions/server/jobTracker.ts';
+
+/** The three entries production actually held on 2026-12-03. */
+const LIVE_ENTRIES = () => ([
+  { employeeId: ERIC, employeeName: 'ericerb555', totalHours: 169.17, status: 'completed', allocations: [] },
+  { employeeId: CODEY, employeeName: 'Codey Parsons', totalHours: 4.56, status: 'completed', allocations: [] },
+  { employeeId: CODEY, employeeName: 'Codey Parsons', totalHours: 6.28, status: 'completed', allocations: [] },
+]);
+
+test('THE LIVE CASE: 180 hours logged and not one of them on a job', () => {
+  /*
+   * This is the whole of Eric's question. `trackJob` reported 0h actual on
+   * every job and was correct — the hours existed and belonged to nothing, so
+   * they were in none of its answers and on none of its screens.
+   */
+  const out = unassignedHours(LIVE_ENTRIES());
+  assert.equal(out.hours, 180.01);
+  assert.equal(out.entries, 3);
+  assert.equal(out.people.length, 2);
+});
+
+test('ONE BAD ENTRY DOMINATES THE NUMBER, so it is reported separately', () => {
+  /*
+   * 169.17 hours is a single entry running 28 Aug to 4 Sep: a forgotten
+   * punch-out, not a week of work. Without naming it, "180 hours on no job"
+   * is a frightening number that means something quite different.
+   */
+  const out = unassignedHours(LIVE_ENTRIES());
+  assert.equal(out.longestEntryHours, 169.17);
+  assert.equal(out.longestEntryWho, 'ericerb555');
+});
+
+test('people are listed heaviest first, with their entry counts', () => {
+  const out = unassignedHours(LIVE_ENTRIES());
+  assert.equal(out.people[0].name, 'ericerb555');
+  assert.equal(out.people[0].entries, 1);
+  assert.equal(out.people[1].name, 'Codey Parsons');
+  assert.equal(out.people[1].hours, 10.84, "Codey's two shifts are added together");
+  assert.equal(out.people[1].entries, 2);
+});
+
+test('A FULLY ALLOCATED ENTRY IS NOT UNASSIGNED', () => {
+  const out = unassignedHours([
+    { employeeId: CODEY, employeeName: 'Codey Parsons', totalHours: 8, status: 'completed',
+      allocations: [{ workOrderId: JOB, hours: 8 }] },
+  ]);
+  assert.equal(out.hours, 0);
+  assert.equal(out.entries, 0);
+  assert.deepEqual(out.people, []);
+});
+
+test('PARTIAL ALLOCATION LEAVES THE REMAINDER, which is just as absent', () => {
+  /*
+   * Six of eight hours costed to a job leaves two hours nowhere. Those two are
+   * as missing from the job's cost as a whole unallocated shift would be.
+   */
+  const out = unassignedHours([
+    { employeeId: CODEY, employeeName: 'Codey Parsons', totalHours: 8, status: 'completed',
+      allocations: [{ workOrderId: JOB, hours: 6 }] },
+  ]);
+  assert.equal(out.hours, 2);
+  assert.equal(out.entries, 1);
+});
+
+test('an OVER-allocated entry can never produce negative unassigned time', () => {
+  const out = unassignedHours([
+    { employeeId: CODEY, employeeName: 'Codey', totalHours: 8, status: 'completed',
+      allocations: [{ workOrderId: JOB, hours: 6 }, { workOrderId: 'wr_other', hours: 5 }] },
+  ]);
+  assert.equal(out.hours, 0);
+});
+
+test('an allocation with no job on it does not count as allocated', () => {
+  /* A row with hours and no workOrderId attaches those hours to nothing. */
+  const out = unassignedHours([
+    { employeeId: CODEY, employeeName: 'Codey', totalHours: 8, status: 'completed',
+      allocations: [{ workOrderId: '', hours: 8 }] },
+  ]);
+  assert.equal(out.hours, 8);
+});
+
+test('an entry still under review is skipped, as everywhere else here', () => {
+  /* It carries a placeholder finish time; counting it puts a guess in a figure. */
+  const out = unassignedHours([
+    { employeeId: CODEY, employeeName: 'Codey', totalHours: 99, status: 'review', allocations: [] },
+  ]);
+  assert.equal(out.hours, 0);
+  assert.equal(out.entries, 0);
+});
+
+test('rubbish in gives an empty answer rather than a crash', () => {
+  for (const rows of [null, undefined, [], [null], [{}], 'nope' as any]) {
+    const out = unassignedHours(rows as any);
+    assert.equal(out.hours, 0);
+    assert.equal(out.longestEntryHours, 0);
+  }
+  /* A shift that is still running has no hours yet, and is not "unassigned". */
+  assert.equal(unassignedHours([{ totalHours: 0, status: 'active', allocations: [] }]).hours, 0);
+});
+
+test('the unassigned total is NEVER folded into a job', () => {
+  /*
+   * Guessing which job a loose hour belonged to is the invention this whole
+   * module exists to avoid. `trackJob` must still report nothing for a job
+   * whose only candidate hours are unallocated.
+   */
+  const employees = new Map<string, TrackerEmployee>([
+    [CODEY, { name: 'Codey Parsons', wage: 30, billRate: 65 }],
+  ]);
+  const tracked = trackJob({
+    workRequestId: JOB,
+    timeEntries: LIVE_ENTRIES(),
+    employeeById: employees,
+    burdenFactor: 1.3,
+    burdenConfigured: true,
+    quotedHours: 40,
+    materialOrders: 0,
+  });
+  assert.equal(tracked.hours, 0, 'loose hours stay off the job');
+  assert.equal(tracked.labourCost, 0);
+});
+
+/* ── and the hours stop arriving loose in the first place ────────────────── */
+
+import { readFileSync } from 'node:fs';
+
+test('PUNCH-IN FILLS IN THE JOB when exactly one is booked for today', () => {
+  /*
+   * The cause of all of the above: punching in with no job was accepted in
+   * silence, and punch-out seeds the allocation FROM `projectId` — null in,
+   * empty allocation out. The hours were real, paid, and on nothing.
+   */
+  const src = readFileSync('supabase/functions/server/time-tracking.tsx', 'utf8')
+    .split('\r\n').join('\n');
+
+  const block = src.slice(src.indexOf('let jobDefaulted = false;'), src.indexOf('if (askedForJob) {'));
+  assert.ok(block.length > 0, 'the default moved — re-read this file');
+
+  assert.match(block, /localDayStamp\(\)/, "only TODAY's bookings may stand in");
+  assert.match(block, /bookedToday\.length === 1/,
+    'exactly one — two bookings is a real choice and must not be decided by sort order');
+  assert.match(block, /new Set\(/, 'two appointments on one job is still one job');
+  assert.match(block, /catch \(err: any\)/, 'and a failed lookup must never block a punch-in');
+
+  /* The validation still runs on the filled-in job, exactly as if named. */
+  assert.ok(src.indexOf('let jobDefaulted = false;') < src.indexOf('const allowed = mayUseJob({'),
+    'the default is decided before the access check, never after it');
+});
+
+test('a filled-in job is RECORDED as filled in, not passed off as a choice', () => {
+  const src = readFileSync('supabase/functions/server/time-tracking.tsx', 'utf8');
+  assert.match(src, /jobDefaulted,/,
+    'the entry has to carry how its job was decided, or no figure can be traced');
+});
+
+test('punching in with NO job is still allowed', () => {
+  /*
+   * Deliberate, and the reason the fix is a default rather than a requirement:
+   * shop time, training and material runs are real hours with no job, and a
+   * crew member who cannot clock in is a worse problem than hours that need
+   * sorting out later. The guard must stay conditional.
+   */
+  const src = readFileSync('supabase/functions/server/time-tracking.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(src, /if \(askedForJob\) \{/,
+    'the job check is conditional on there being a job');
+  assert.ok(!/no job was selected/i.test(src), 'nothing refuses a jobless punch-in');
+});
+
+test('THE TRACKER RETURNS THE LOOSE HOURS, or nobody would ever see them', () => {
+  /* Built, correct and unreachable is this codebase's commonest fault. */
+  const index = readFileSync('supabase/functions/server/index.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(index, /import \{ trackJob, unassignedHours/);
+  assert.match(index, /const unassigned = unassignedHours\(\(timeEntries as any\[\]\) \|\| \[\]\);/);
+  assert.match(index, /jobs, burdenConfigured: burden\.configured, unassigned/,
+    'and the response has to carry it');
+
+  const panel = readFileSync('src/app/components/JobTrackerPanel.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(panel, /setUnassigned\(/, 'the panel has to read it');
+  assert.match(panel, /clocked on no job/, 'and put it on the screen');
+  assert.match(panel, /unassigned\.longestEntryHours > 24/,
+    'a single entry longer than a day is called out as a missed punch-out');
+});

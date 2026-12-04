@@ -668,8 +668,54 @@ timeTrackingRouter.post("/punch-in", async (c) => {
      * read because the mobile app sends that, and a rename would quietly stop
      * attaching anybody's hours.
      */
-    const askedForJob = String((body as any)?.workRequestId || projectId || "").trim();
+    let askedForJob = String((body as any)?.workRequestId || projectId || "").trim();
     let jobTitle = "";
+
+    /**
+     * WHEN THEY ARE BOOKED ON EXACTLY ONE JOB TODAY, THAT IS THE JOB.
+     *
+     * Eric, 2026-12-03: "why is the finacial break dow for the job tracker not
+     * tracking? its only showing what i entered in."
+     *
+     * Because every hour ever clocked here landed on no job. Punching in with
+     * no job was accepted silently, punch-out seeds the shift's allocation
+     * FROM `projectId`, and null in means an empty allocation out — so the
+     * hours were real, paid, and attributable to nothing. 180 of them.
+     *
+     * Requiring a job would be the wrong fix: shop time, training and running
+     * for materials are real hours with no job, and a crew member who cannot
+     * clock in is a worse problem than one whose hours need sorting out later.
+     *
+     * So we only fill in what is already known. One booked job today is not a
+     * guess — the office put them on it, `mayUseJob` would accept it from them
+     * explicitly, and the check below still runs exactly as if they had named
+     * it. TWO bookings is a real choice and is left alone rather than being
+     * decided by sort order, which is the sort of silent wrong answer this
+     * whole area keeps producing.
+     *
+     * `jobDefaulted` is recorded on the entry so a figure can always be traced
+     * back to whether a person chose the job or we inferred it.
+     */
+    let jobDefaulted = false;
+    if (!askedForJob) {
+      try {
+        const todayStamp = localDayStamp();
+        const bookedToday = [...new Set(
+          (await appointmentsForEmployee(String(employeeId)))
+            .filter((a: any) => String(a.date || "") === todayStamp)
+            .map((a: any) => String(a.workRequestId || a.estimateId || ""))
+            .filter(Boolean),
+        )];
+        if (bookedToday.length === 1) {
+          askedForJob = bookedToday[0];
+          jobDefaulted = true;
+        }
+      } catch (err: any) {
+        /* Never block a punch-in over this. No default is the old behaviour. */
+        console.log("[punch-in] could not read today's bookings:", err?.message || err);
+      }
+    }
+
     if (askedForJob) {
       const employeeForCheck = await kv.get(`time_employee:${employeeId}`);
       const booked = new Set(
@@ -744,6 +790,9 @@ timeTrackingRouter.post("/punch-in", async (c) => {
       projectId: askedForJob || employee.assignedProject,
       // Read back by punch-out when it seeds the shift's allocation.
       projectTitle: jobTitle,
+      /* Whether the person named the job or it was taken from their one
+         booking for today. See the note where `jobDefaulted` is set. */
+      jobDefaulted,
       notes: notes || '',
       status: 'active',
       approved: false,
