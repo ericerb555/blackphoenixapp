@@ -323,3 +323,51 @@ test('the opportunity survives unless removal is ASKED for', () => {
 test('staff only, unchanged', () => {
   assert.match(deleteRoute(), /requireQuoteStaff\(c\)/);
 });
+
+/* ── the route and its only caller must agree ────────────────────────────── */
+
+test('THE ROUTE READS THE FIELD THE EDITOR ACTUALLY SENDS', () => {
+  /*
+   * Eric, 2026-12-03, after the first fix shipped: "they are deleting anf
+   * poping back in."
+   *
+   * `QuoteToContractEditor` sends `removeFromPipeline`; the route read
+   * `removePipelineRow`. The checkbox never reached the server, every delete
+   * took the default that KEEPS the row, and the item reappeared the moment
+   * the list refetched. A route written without reading its only caller.
+   */
+  const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8');
+  const route = deleteRoute();
+
+  const sent = editor.match(/removeFromPipeline: (\w+),/);
+  assert.ok(sent, 'the editor still sends removeFromPipeline — re-read this test');
+  assert.match(route, /body\?\.removeFromPipeline === true/,
+    'and the route has to read that name');
+
+  /* The old spelling stays accepted: a cached bundle must not take the wrong
+     branch in silence. */
+  assert.match(route, /body\?\.removePipelineRow === true/);
+});
+
+test('A 409 IS SHAPED THE WAY THE EDITOR READS IT', () => {
+  /*
+   * The editor arms its extra confirmation on
+   * `data.code === 'QUOTE_DELETE_NEEDS_ACKNOWLEDGEMENT'` and renders
+   * `data.details`. A bare `blockers` array made a 409 look like an ordinary
+   * failure — the step never armed and a signed quote could not be deleted at
+   * all, rather than deliberately.
+   */
+  const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8');
+  assert.match(editor, /data\?\.code === 'QUOTE_DELETE_NEEDS_ACKNOWLEDGEMENT'/);
+  assert.match(editor, /Array\.isArray\(data\.details\)/);
+
+  const route = deleteRoute();
+  assert.match(route, /code: "QUOTE_DELETE_NEEDS_ACKNOWLEDGEMENT"/);
+  assert.match(route, /details: outstanding/);
+});
+
+test('the editor echoes back only the reasons the server named', () => {
+  /* A blanket "yes to everything" would make the acknowledgement meaningless. */
+  const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8');
+  assert.match(editor, /acknowledge: deleteBlockers\.map\(\(b\) => b\.reason\)/);
+});

@@ -470,7 +470,27 @@ quotesRouter.delete("/make-server-3eae23a6/quotes/:id", async (c) => {
     const quote = await kv.get(`quote:${id}`);
 
     const acknowledged = acknowledgementsFrom(body, c.req.query("acknowledge"));
-    const removeRow = body?.removePipelineRow === true
+
+    /**
+     * THE NAME THE EDITOR ACTUALLY SENDS IS `removeFromPipeline`.
+     *
+     * Eric, 2026-12-03, after the first fix shipped: "they are deleting anf
+     * poping back in."
+     *
+     * They were. `QuoteToContractEditor` sends `removeFromPipeline`, and this
+     * route was written reading `removePipelineRow` — so the "also remove the
+     * job" checkbox never reached the server, every delete took the default
+     * that KEEPS the row, and the item was still on the board the moment the
+     * list refetched. Deleted, and still there.
+     *
+     * Mine, and avoidable: I wrote a route without reading its only caller.
+     * Both spellings are accepted now — the caller's first — because renaming
+     * the field in the browser would leave anybody on a cached bundle silently
+     * taking the wrong branch again.
+     */
+    const removeRow = body?.removeFromPipeline === true
+      || body?.removePipelineRow === true
+      || String(c.req.query("removeFromPipeline") || "") === "true"
       || String(c.req.query("removePipelineRow") || "") === "true";
 
     /* Only a real record can carry blockers; there is nothing to sign on a
@@ -479,9 +499,23 @@ quotesRouter.delete("/make-server-3eae23a6/quotes/:id", async (c) => {
     const blockers = quote ? deletionBlockers(quote, id, contracts) : [];
     const outstanding = unacknowledged(blockers, acknowledged);
     if (outstanding.length > 0) {
+      /*
+       * THE SHAPE THE EDITOR READS, which is `code` and `details`.
+       *
+       * It arms its extra confirmation on
+       * `data.code === 'QUOTE_DELETE_NEEDS_ACKNOWLEDGEMENT'` and shows
+       * `data.details`. Answering with a bare `blockers` array — as this did
+       * when first written — made a 409 look like an ordinary failure: the
+       * step never armed, the reasons were never shown, and a signed quote
+       * could not be deleted at all rather than deliberately.
+       *
+       * `blockers` is kept alongside for anything calling this directly.
+       */
       return c.json({
         success: false,
-        error: "This quote needs to be acknowledged before it can be deleted.",
+        code: "QUOTE_DELETE_NEEDS_ACKNOWLEDGEMENT",
+        error: "This quote needs one more confirmation before it can be deleted.",
+        details: outstanding,
         blockers: outstanding,
       }, 409);
     }
