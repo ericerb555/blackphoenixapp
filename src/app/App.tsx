@@ -1,10 +1,13 @@
 // App.tsx - Main Application Entry Point with Navigation
 // Updated: 2026-05-29 19:11 - Fixed UnifiedProjectPipeline icon issue
 
-// Keep the entry module intentionally small.  App-3 is loaded dynamically by Make,
-// so operational utilities are initialized after React paints rather than while the
-// browser is fetching this module. A failed optional utility can no longer prevent
-// every portal from opening.
+// Keep the entry module intentionally small: operational utilities are initialized
+// after React paints rather than while the browser is fetching this module, so a
+// failed optional utility can no longer prevent every portal from opening.
+//
+// This used to say "App-3 is loaded dynamically by Make". That re-export shim was
+// deleted on 2026-12-05 — Eric confirmed the project is no longer opened in Figma
+// Make — but the reason above never depended on it and still holds.
 import phoenixLogo from '../imports/BPB_phoenix_full_color_logo.png';
 
 import { useState, useEffect, Suspense, useTransition, useDeferredValue, createContext, startTransition } from "react";
@@ -882,7 +885,7 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
         }
 
         console.log('👤 [ProtectedRoutes] RAW profile from localStorage:', profile);
-        console.log('👤 [ProtectedRoutes] Extracted - accountType:', accountType, 'userEmail:', userEmail);
+        console.log('👤 [ProtectedRoutes] Extracted - accountType:', accountType, 'hasEmail:', !!userEmail);
 
         // CRITICAL: Force owner email to always be treated as owner
         const OWNER_EMAIL = 'ericerb555@proton.me';
@@ -900,7 +903,7 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
           }
         }
 
-        console.log('👤 [ProtectedRoutes] FINAL - accountType:', accountType, 'userEmail:', userEmail);
+        console.log('👤 [ProtectedRoutes] FINAL - accountType:', accountType, 'hasEmail:', !!userEmail);
       } catch (e) {
         console.error('Error parsing user profile:', e);
       }
@@ -1066,7 +1069,7 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
     const PLATFORM_OWNER_EMAIL = 'ericerb555@proton.me';
     const isPlatformOwner = userEmail.toLowerCase() === PLATFORM_OWNER_EMAIL.toLowerCase();
 
-    console.log('🔍 [ProtectedRoutes] isPlatformOwner:', isPlatformOwner, 'userEmail:', userEmail);
+    console.log('🔍 [ProtectedRoutes] isPlatformOwner:', isPlatformOwner, 'hasEmail:', !!userEmail);
     console.log('🔍 [ProtectedRoutes] currentPath:', currentPath);
     console.log('🔍 [ProtectedRoutes] accountType:', accountType);
 

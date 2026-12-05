@@ -504,7 +504,7 @@ export function CompanyContextProvider({ children }: CompanyContextProviderProps
 
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      console.log('[CompanyContext] User:', { hasUser: !!user, email: user?.email });
+      console.log('[CompanyContext] User:', { hasUser: !!user, hasEmail: !!user?.email });
       if (!user) {
         console.log('[CompanyContext] No user, setting loading=false');
         clearTimeout(timeout);

@@ -27,7 +27,7 @@ export function saveUserProfile(email: string, profile: UserProfile) {
     createdAt: profile.createdAt || new Date().toISOString(),
   };
   localStorage.setItem('userProfiles', JSON.stringify(userProfiles));
-  console.log('✅ Saved user profile:', email);
+  console.log('✅ Saved user profile');
 }
 
 /**

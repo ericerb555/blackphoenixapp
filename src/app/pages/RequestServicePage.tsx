@@ -48,7 +48,7 @@ export default function RequestServicePage() {
     );
   }
 
-  console.log('🎫 [RequestServicePage] Showing work request form (guest allowed). User:', user?.email || 'guest');
+  console.log('🎫 [RequestServicePage] Showing work request form (guest allowed). Signed in:', !!user);
   return (
     <ClientWorkRequestForm
       onClose={handleClose}

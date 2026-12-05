@@ -45,7 +45,7 @@ export function initializeOwnerProfile(): void {
         accountType: 'owner', // Ensure always owner
         status: 'active'
       };
-      console.log('✅ Owner profile updated:', userProfiles[ownerEmail]);
+      console.log('✅ Owner profile updated');
     } else {
       // Create new owner profile
       userProfiles[ownerEmail] = OWNER_PROFILE;

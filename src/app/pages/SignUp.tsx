@@ -54,7 +54,7 @@ export default function SignUp({ onNavigate }: SignUpProps) {
     }
 
     try {
-      console.log('🔐 Attempting signup with:', formData.email);
+      console.log('🔐 Attempting signup');
       
       // Use Supabase built-in auth (works without server deployment).
       // Pass profile details so the user is immediately added to the CRM.

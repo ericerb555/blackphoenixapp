@@ -23,7 +23,7 @@ export function migrateUserProfiles() {
       const firstUser = userProfiles[firstUserEmail];
 
       if (firstUser && firstUser.accountType !== 'owner') {
-        console.log('🔄 [Migration] Upgrading first user to owner:', firstUserEmail);
+        console.log('🔄 [Migration] Upgrading first user to owner');
         firstUser.accountType = 'owner';
 
         // Ensure they have a proper name

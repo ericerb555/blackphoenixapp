@@ -86,7 +86,21 @@ export default function PortalOnboarding() {
       const rawText = await res.text();
       let result: any = {};
       try { result = JSON.parse(rawText); } catch { /* non-JSON (gateway/HTML error) */ }
-      console.log(`[set-password] status=${res.status} body=`, rawText);
+      /*
+       * The STATUS, never the body.
+       *
+       * This logged `rawText` — the whole response to the set-password
+       * exchange — on success as well as failure, into a console anybody
+       * holding the device can read. The request that produced it carried the
+       * one-time invite token and the password the user had just chosen.
+       *
+       * The status is what actually diagnoses this call. The failure path
+       * below still quotes the body into the thrown Error, deliberately: that
+       * only runs when the call failed, it is already truncated to 200
+       * characters, and without it a gateway error reads as "something went
+       * wrong" with nothing to chase.
+       */
+      console.log(`[set-password] status=${res.status}`);
       if (!res.ok || !result.success) {
         throw new Error(result.error || `Set-password failed (HTTP ${res.status}): ${rawText.slice(0, 200) || 'no response body'}`);
       }

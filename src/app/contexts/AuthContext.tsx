@@ -352,7 +352,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               }),
             }
           );
-          console.log('✅ [Auth] New signup synced to CRM:', email);
+          console.log('✅ [Auth] New signup synced to CRM');
         } catch (crmError) {
           console.error('⚠️ [Auth] Failed to sync signup to CRM (non-blocking):', crmError);
         }

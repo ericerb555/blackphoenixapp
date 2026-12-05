@@ -570,7 +570,7 @@ class UnifiedPaymentService {
    */
   private async sendPaymentReceipt(payment: UnifiedPayment): Promise<void> {
     // In production, this would send email via email service
-    console.log(`Sending receipt for payment ${payment.id} to ${payment.customer_email}`);
+    console.log(`Sending receipt for payment ${payment.id}`);
   }
 
   // ============================================================================
