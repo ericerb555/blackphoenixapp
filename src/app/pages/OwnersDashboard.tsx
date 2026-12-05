@@ -24,7 +24,7 @@ import { setActiveCompanyInfoFromStore } from '../lib/config/companyInfo';
 import {
   Crown, TrendingUp, DollarSign, Users, Briefcase, Target, Percent,
   ArrowUp, ArrowDown, Activity, BarChart3, PieChart, Calendar,
-  Building2, Wallet, Shield, Bell, Settings, ChevronRight,
+  Building2, Wallet, Shield, Bell, Settings, ChevronRight, ChevronDown,
   Clock, CheckCircle, AlertTriangle, Package, CreditCard,
   Home, ArrowLeft, Gift, Key, FileText, Zap, Globe, Palette,
   Database, MessageSquare, Phone, Mail, Video, Image, Award,
@@ -771,18 +771,80 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
             itself is kept from `sm:` up, where it has the width to work and
             where its own overlap fix still applies.
           */}
-          <select
-            value={activeTab}
-            onChange={(e) => setActiveTab(e.target.value as MainTab)}
-            aria-label="Dashboard section"
-            className="sm:hidden w-full my-2 bg-[#0A0A0A] border border-[#2A2A2A] text-white rounded-lg px-3 py-3 text-base"
-          >
-            {tabs.map((tab) => (
-              <option key={tab.id} value={tab.id}>
-                {tab.label}{tab.badge ? ` (${tab.badge})` : ''}
-              </option>
-            ))}
-          </select>
+          {/*
+            MADE TO LOOK LIKE A CONTROL. Eric, 2026-12-05: "please make a
+            better drop down i can barely notice it".
+
+            It was `bg-[#0A0A0A]` with a `#2A2A2A` hairline, sitting on a
+            `#1A1A1A` bar — near-black on dark grey, about as much contrast as
+            a shadow. Worse, its `px-3 py-3` computed to ZERO: the unlayered
+            `* { padding: 0 }` reset in globals.css wins against those
+            utilities and this page has no revert-layer wrapper to let them
+            through. So it had no height of its own and read as plain text
+            rather than something you could press.
+
+            Hence the inline padding and minHeight — inline declarations are
+            the one thing that reset cannot flatten. The rest is contrast: an
+            orange border and chevron matching the active-tab colour used
+            everywhere else on this screen, a label so it is named, and the
+            section's own name in bold.
+
+            `appearance: none` drops the washed-out native arrow for a chevron
+            that is actually visible; the control still opens the iOS wheel.
+            globals.css:341 warns against doing this to a select, because one
+            stripped of its native appearance "becomes a box with no
+            affordance" — that is precisely what the ChevronDown below
+            replaces, which is the condition that makes it safe here.
+
+            16px type because anything smaller makes Safari zoom the page on
+            focus.
+          */}
+          <div className="sm:hidden" style={{ marginTop: 10, marginBottom: 10 }}>
+            <label
+              htmlFor="owner-section-select"
+              className="block text-[11px] font-bold uppercase tracking-[0.14em] text-orange-400"
+              style={{ marginBottom: 6 }}
+            >
+              Section
+            </label>
+            <div className="relative">
+              <select
+                id="owner-section-select"
+                value={activeTab}
+                onChange={(e) => setActiveTab(e.target.value as MainTab)}
+                aria-label="Dashboard section"
+                className="w-full text-white font-semibold rounded-xl"
+                style={{
+                  /*
+                    Colour inline, not in classes. globals.css:259 styles every
+                    input/textarea/select unlayered — background #0a0a0a and a
+                    1px #2a2a2a border — and unlayered beats Tailwind's layered
+                    utilities, so `bg-[#242424] border-orange-500` was silently
+                    ignored. Measured: the first attempt still came back
+                    rgb(10,10,10) with a 1px rgb(42,42,42) border.
+                  */
+                  background: '#242424',
+                  border: '2px solid rgba(249, 115, 22, 0.7)',
+                  boxShadow: '0 4px 14px rgba(234, 88, 12, 0.12)',
+                  appearance: 'none',
+                  WebkitAppearance: 'none',
+                  padding: '13px 46px 13px 14px',
+                  minHeight: 48,
+                  fontSize: 16,
+                }}
+              >
+                {tabs.map((tab) => (
+                  <option key={tab.id} value={tab.id}>
+                    {tab.label}{tab.badge ? ` (${tab.badge})` : ''}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                aria-hidden
+                className="w-5 h-5 text-orange-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              />
+            </div>
+          </div>
           <div className="hidden sm:flex gap-2 sm:gap-1 overflow-x-auto scrollbar-thin scrollbar-thumb-[#2A2A2A] scrollbar-track-transparent">
             {tabs.map((tab) => {
               const Icon = tab.icon;
