@@ -211,6 +211,70 @@ Eric chose "investigate further first" on the fix shape. The two candidates
 were: five tabs plus a More sheet (the iOS pattern, and the only one where
 every target clears 44px), or make the bar scroll.
 
+## Cleanup 10 — four POSTs on every app start, to routes that do not exist
+
+Found while reading the 19 logs from Cleanup 6, not by the route scan — the
+route scan looks for server routes with no client caller, and this is the
+mirror image: a **client caller with no server route**.
+
+`DataInitializer` is mounted at `App.tsx:2029` and fires four POSTs:
+
+```
+/make-server-3eae23a6/customers/initialize      NOT on server
+/make-server-3eae23a6/vendors/initialize         NOT on server
+/make-server-3eae23a6/white-label/initialize     NOT on server
+/make-server-3eae23a6/seed-pipeline-data         NOT on server
+```
+
+All four verified absent from `supabase/functions/server/`. The only
+`initialize` routes that exist are `/dropshipper/initialize`,
+`/company/config/initialize` and `/cohorts/initialize` — none of these.
+
+Every call fails, every failure is swallowed, and each `catch` logs
+**"Server offline — customers will use localStorage only"**. That line is a
+false diagnosis: the server is fine, the route was never there. It is exactly
+the trap in [[empty-screen-means-check-the-api-host]] — a swallowed fetch
+failure that blames the host.
+
+**The security half is already fixed and must not be re-fixed.** The comment at
+`DataInitializer.tsx:31-50` records 2026-11-14: these were sent with the anon
+key, returned 401 every time, and `ipReputation` scored each as
+`auth_refused` — enough that turning on `IP_REPUTATION_ENFORCE` would have
+banned every new visitor using requests the app sent itself. A session gate
+went in and stopped that. What remains is a signed-in user firing four 404s and
+a log line that lies.
+
+After those four calls the component's only remaining effect is
+`localStorage.setItem('dataInitialized', 'true')`. It seeds nothing locally and
+renders `null`.
+
+*Either delete the component and its flag, or restore the four routes if that
+seeding is still wanted. Deleting is the smaller change and matches what the
+file already says about itself. Check first whether anything reads
+`dataInitialized`.*
+
+## Cleanup 11 — an Email button whose handler is a log line
+
+`WorkOrderCompletionReports.tsx:401`:
+
+```js
+onEmail={() => {
+  // Email logic - could integrate with email service
+  console.log('Email report:', selectedReport);
+}}
+```
+
+The user clicks Email on a completion report and nothing is emailed. This is
+the audit's A-category — reachable, looks like it works, does nothing — and the
+2026-12-03 sweep missed it because that sweep matched `toast.success`, and this
+one logs instead. **Worth re-running the A-category scan for
+`console.log`-only handlers, not just toast-only ones.**
+
+*Wire it to the mail path or remove the button. Removing is honest; a report
+that cannot be emailed should not offer to be. Note that all email shares one
+from-address — see [[all-email-shares-one-from-address]] — so check
+`email_log:` before believing any send that is wired up.*
+
 ## Suggested order
 
 | # | Item | Risk | Effort |
