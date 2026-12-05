@@ -45,7 +45,7 @@ const MODAL_TARGETS = (() => {
   }
 })();
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { identityTag, serverVerdict } from './smokeServerIdentity.mjs';
 import { anonKeyFrom, authLine, checkAuth, projectRefFrom } from './platformHealth.mjs';
@@ -133,6 +133,29 @@ if (!EDGE) {
 
 const tmp = join(process.cwd(), 'node_modules', '.smoke');
 mkdirSync(tmp, { recursive: true });
+
+/**
+ * The per-run profiles from every PREVIOUS run, which nothing ever deleted.
+ *
+ * `profile-<pid>` below is created per run and was never removed, so a
+ * checkout accumulated one Edge profile per smoke run for ever. The acceptjob
+ * worktree held 28 of them — 5.98 GB, in `node_modules`, inside OneDrive, so
+ * it was being synced to the cloud as well. It read as 6 GB of dependencies
+ * and was not: that tree had no `.bin` and no `.pnpm` at all.
+ *
+ * Age-gated at two hours and never our own directory, because runs from other
+ * worktrees share nothing but this path shape and a live one must survive.
+ * Windows refuses to delete a directory whose files are open anyway, which is
+ * the backstop — hence best-effort per entry rather than one try round the lot.
+ */
+for (const name of (() => { try { return readdirSync(tmp); } catch { return []; } })()) {
+  if (!name.startsWith('profile-')) continue;
+  const dir = join(tmp, name);
+  try {
+    if (Date.now() - statSync(dir).mtimeMs < 2 * 60 * 60 * 1000) continue;
+    rmSync(dir, { recursive: true, force: true });
+  } catch {}
+}
 
 /**
  * The browser profile has to be per-run too, and this was the other half of
@@ -376,6 +399,27 @@ function stop() {
   }
   try { listener.close(); } catch {}
   try { unlinkSync(htmlPath); } catch {}
+  /**
+   * And this run's own profile, now that the browser holding it is dead.
+   *
+   * It has to come after the kills above: Windows will not remove a directory
+   * whose files are still open, and Edge's handles outlive `taskkill` by a
+   * moment. Three attempts with a synchronous wait between them — `stop` runs
+   * from `process.on('exit')`, where nothing asynchronous will ever resume.
+   *
+   * If all three lose the race the directory simply stays, and the age-gated
+   * prune at startup collects it on the next run. That is why both halves of
+   * this exist: this one keeps a checkout clean, that one repairs the ones
+   * already 6 GB deep.
+   */
+  for (let i = 0; i < 3; i++) {
+    try {
+      rmSync(profileDir, { recursive: true, force: true });
+      break;
+    } catch {
+      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150); } catch {}
+    }
+  }
 }
 process.on('exit', stop);
 process.on('SIGINT', () => { stop(); process.exit(130); });
