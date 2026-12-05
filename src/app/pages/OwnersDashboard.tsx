@@ -57,7 +57,6 @@ import DataBackupRestore from '../components/DataBackupRestore';
 import DatabaseMigrationTool from '../components/DatabaseMigrationTool';
 import CompanyBrandingCenter from '../components/CompanyBrandingCenter';
 import { CompanySwitcher } from '../components/CompanySwitcher';
-import { RoleSwitcher } from '../components/RoleSwitcher';
 import PortalInviteEmailEditor from '../components/PortalInviteEmailEditor';
 import PricingAttentionBanner from '../components/PricingAttentionBanner';
 import OnCallPricingAdmin from '../components/OnCallPricingAdmin';
@@ -601,8 +600,26 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
       {/* Header */}
       <div className="bg-gradient-to-r from-[#1A1A1A] via-[#2A2A2A] to-[#1A1A1A] border-b border-[#ea580c]/30 shadow-xl shadow-[#ea580c]/5">
         <div className="max-w-[1920px] mx-auto px-6 py-6">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
+          {/*
+            STACK ON A PHONE, SIT IN A ROW ON A DESK.
+
+            Eric, 2026-12-05, with a screenshot: "the top bar with the owner
+            control center is stacked one over the other its not right... the
+            header is huge".
+
+            This was `flex items-center justify-between` with no wrapping, so
+            at 390px the button column on the right squeezed the title block
+            until globals.css's `word-break: break-word` (unlayered, under
+            640px) shattered the words themselves. The title rendered as
+            "Owner / 's / Contro / l / Center" down five lines — a word broken
+            mid-word — and that is what made the header enormous.
+
+            `min-w-0` on the title column matters as much as the direction:
+            without it a flex child will not shrink below its content, and that
+            pressure is what forced the breaking in the first place.
+          */}
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-center gap-4 min-w-0">
               <button
                 onClick={() => handleNavigate('unified-dashboard')}
                 className="p-2 hover:bg-[#2A2A2A] rounded-lg transition-colors"
@@ -630,14 +647,36 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
                       a frame around a glow only fights it. See PhoenixMark. */}
                   <PhoenixMark className="w-16 h-16" alt="" />
                 </button>
-                <div>
-                  <h1 className="text-4xl font-bold text-white">Owner's Control Center</h1>
-                  <p className="text-gray-400 mt-1">Complete administrative control & business management</p>
+                <div className="min-w-0">
+                  {/*
+                    `wordBreak: normal` inline, because the rule that was
+                    breaking this title apart is unlayered and so beats any
+                    class we could add. Inline style outranks it. `break-word`
+                    stays as the fallback so a genuinely unbreakable string
+                    still cannot drag the page sideways — the title's own words
+                    are short enough that it never comes to that.
+                  */}
+                  <h1
+                    className="text-2xl sm:text-3xl lg:text-4xl font-bold text-white"
+                    style={{ wordBreak: 'normal', overflowWrap: 'break-word' }}
+                  >
+                    Owner's Control Center
+                  </h1>
+                  <p className="text-sm sm:text-base text-gray-400 mt-1">Complete administrative control &amp; business management</p>
                 </div>
               </div>
             </div>
-            <div className="flex flex-wrap items-center justify-end gap-3">
-              <RoleSwitcher />
+            <div className="flex flex-wrap items-center justify-start lg:justify-end gap-3">
+              {/*
+                The role switcher is NOT repeated here.
+
+                App.tsx:1642 already renders one in the global top strip on
+                every screen, so this page drew it twice — once in that strip
+                and again immediately below it. On a phone the two sat one
+                directly above the other, which is the "stacked one over the
+                other" in Eric's report of 2026-12-05. One switcher, in the
+                place every other screen has it.
+              */}
               <button
                 onClick={() => handleNavigate('master-admin-dashboard')}
                 className="px-5 py-2.5 bg-gradient-to-r from-red-600 to-red-700 border border-red-500/50 text-white rounded-lg hover:from-red-700 hover:to-red-800 transition-all flex items-center gap-2 shadow-lg shadow-red-500/30 font-semibold"
