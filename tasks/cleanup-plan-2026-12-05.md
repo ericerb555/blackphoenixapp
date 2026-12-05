@@ -234,7 +234,38 @@ week as a deploy.*
 Runners-up worth slicing eventually: `QuoteToContractEditor.tsx` (8,484),
 `EnterpriseContentCenter.tsx` (4,086), `ClientWorkRequestForm.tsx` (3,016).
 
-## Cleanup 9 — the mobile bottom nav, diagnosed today
+## Cleanup 9 — the mobile bottom nav — **DONE `3401c1b85`**
+
+Measured, fixed and verified. **The diagnosis below was partly wrong and is
+kept for the correction, not the numbers** — read this block first.
+
+**What was actually broken:** ten buttons at exactly 44px need 440px; the rail
+had 374px; there was no `overflow-x-auto` and the root clips. So the last tab's
+right edge landed at **448px on a 390px screen** — "Systems" entirely off
+screen with no way to reach it, "Dropshippers" partly cut, nine of ten labels
+squeezed into a 16px box. A whole navigation category unreachable on a phone.
+
+**What was NOT broken: the tap targets.** The claim below that buttons collapse
+to ~37px and fail 44px is **false**. This file's scoped block sets
+`min-width: 44px` on every button and that rule does win. The first harness
+reproduced the scoped block *by hand* and silently dropped that rule, so it
+measured a stylesheet that does not exist. It now extracts the block from the
+source file. **Lesson for the next measurement: read the style block, never
+retype it.**
+
+**After, at 390px:** every button ≥64px (64.9–106.2, they grow to fit the
+label), labels clipped 0/10, rail scrollable over 532px, and scrolled to the
+end the last tab is fully visible at 382.4px. Document `scrollWidth` stays
+390px, so no page-level sideways scroll was introduced.
+
+Eric chose the scrolling rail over five-plus-a-More-sheet, so no category moved
+a tap deeper. The 64px had to go in the scoped block keyed on a data attribute,
+because `globals.css:551`'s unlayered `min-width: 0` defeats the markup's
+layered `min-w-[64px]`, and the block's own `min-width: 44px` then outranks
+that — see the comment in the file for the specificity chain.
+
+<details>
+<summary>The original diagnosis, kept for the record (its tap-target claim is wrong)</summary>
 
 Not from the old audit. Found while chasing Eric's *"the owner control center
 is still a mess on the mobile devices"*.
@@ -259,6 +290,8 @@ markup at 390px) and has not been run. Measure before fixing.
 Eric chose "investigate further first" on the fix shape. The two candidates
 were: five tabs plus a More sheet (the iOS pattern, and the only one where
 every target clears 44px), or make the bar scroll.
+
+</details>
 
 ## Cleanup 10 — four POSTs on every app start, to routes that do not exist
 
@@ -330,8 +363,9 @@ from-address — see [[all-email-shares-one-from-address]] — so check
 |---|---|---|---|
 | ~~1~~ | ~~Cleanup 3 — dead files~~ | — | **DONE `3b811921b`** |
 | ~~3~~ | ~~Cleanup 6, the 19 sensitive logs~~ | — | **DONE `3b811921b`** |
-| 1 | Cleanup 9 — measure, then fix the mobile nav | **deploys to customers** | half a day |
-| 2 | Cleanup 5 — which SocialMediaHub / ReferralRewards is real (recommendation below) | medium, both live | half a day |
+| ~~2~~ | ~~Cleanup 9 — the mobile nav~~ | — | **DONE `3401c1b85`** |
+| 1 | Cleanup 5 — which SocialMediaHub / ReferralRewards is real (recommendation above) | medium, both live | half a day |
+| 2 | Cleanup 10 / 11 — DataInitializer's four dead POSTs, and the Email button that logs | low; both need a delete-or-wire call | an hour |
 | 4 | Cleanup 5 — decide which SocialMediaHub and ReferralRewards is real | medium, both are live | half a day |
 | 5 | Cleanup 4 — 46 unused deps, proven by a build | low, build-gated | half a day |
 | 6 | Cleanup 7 — triage the 181 routes | **high if rushed** | an afternoon |
