@@ -7,7 +7,7 @@
  * Created: 2026-03-18
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { 
   Shield, Bell, Zap, RefreshCw, Search, 
   Briefcase, DollarSign, Users, Package, FileText, 
@@ -106,6 +106,52 @@ export default function UnifiedDashboardMobile({
   const [showAdminAlerts, setShowAdminAlerts] = useState(false);
   const [alertCount, setAlertCount] = useState(8);
   const [showStartQuote, setShowStartQuote] = useState(false);
+
+  /*
+   * Which end of the bottom nav rail still has tabs on it.
+   *
+   * The rail scrolls now, and a scrolling strip with no visible edge is how a
+   * tab nobody knows about goes unused — "Systems" was unreachable before this
+   * and silence was the only symptom. So each end fades only while there is
+   * something past it, which means the fade disappearing is itself the signal
+   * that you have reached the end.
+   */
+  const navRailRef = useRef<HTMLDivElement>(null);
+  const [navEdges, setNavEdges] = useState({ left: false, right: false });
+
+  const measureNavEdges = () => {
+    const el = navRailRef.current;
+    if (!el) return;
+    const max = el.scrollWidth - el.clientWidth;
+    // 2px, because fractional scroll positions never land exactly on 0 or max.
+    setNavEdges({ left: el.scrollLeft > 2, right: el.scrollLeft < max - 2 });
+  };
+
+  useEffect(() => {
+    measureNavEdges();
+    const el = navRailRef.current;
+    if (!el) return;
+    el.addEventListener('scroll', measureNavEdges, { passive: true });
+    window.addEventListener('resize', measureNavEdges);
+    return () => {
+      el.removeEventListener('scroll', measureNavEdges);
+      window.removeEventListener('resize', measureNavEdges);
+    };
+  }, [tabCategories.length]);
+
+  /*
+   * Bring the selected tab into view.
+   *
+   * Tapping a module can change the tab, and the tab that changed may be one
+   * of the five that are off screen — leaving the rail showing an inactive
+   * stretch while the content below has moved. `nearest` rather than `center`
+   * so a tab already visible does not slide about under the thumb.
+   */
+  useEffect(() => {
+    const el = navRailRef.current;
+    const active = el?.querySelector(`[data-bpnav][data-tab-id="${activeTab}"]`);
+    active?.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+  }, [activeTab]);
 
   const handleNavigation = (path: string, tab?: string) => {
     try {
@@ -218,6 +264,36 @@ export default function UnifiedDashboardMobile({
            out wider than it, so their right-hand edge was clipped away by the
            overflow guard on the root. Keep them inside the screen. */
         .bp-command-center [class*='w-[calc(100vw'] { max-width: min(270px, calc(100vw - 2.5rem)); }
+        /* THE BOTTOM NAV HELD TEN TABS IN ROOM FOR EIGHT.
+
+           Measured at 390px before this went in: ten buttons at exactly 44px
+           need 440px, the rail had 374px, and the last tab's right edge landed
+           at 448px — so "Systems" was entirely off screen and there was no way
+           to reach it. The rail had no overflow-x-auto, and the root carries
+           overflow-x-hidden, so the overflow was clipped rather than
+           scrollable. Nine of the ten labels were truncated into a 16px box.
+
+           The 44px above is why they were 44 and not less: that rule is
+           unlayered and beats the layered min-w-[64px] utility the markup
+           asks for. Which is also why 64px has to be set HERE rather than in
+           a class — and keyed on an attribute, so it outranks the button rule
+           above (two classes beats one class plus a type) instead of fighting
+           it.
+
+           No backticks in this comment: it lives inside a template literal,
+           and quoting a class name in them ended the string and produced
+           eight parse errors the first time round. */
+        .bp-command-center [data-bpnav] {
+          min-width: 64px;
+          flex-shrink: 0;
+        }
+        /* The rail scrolls, but a scrollbar across the bottom of a phone is
+           noise — the gradient at the edge is the affordance instead. */
+        .bp-command-center [data-bpnav-rail] {
+          scrollbar-width: none;
+          -ms-overflow-style: none;
+        }
+        .bp-command-center [data-bpnav-rail]::-webkit-scrollbar { display: none; }
       `}</style>
 
       {/* Mobile Header - Fixed with safe area */}
@@ -561,32 +637,52 @@ export default function UnifiedDashboardMobile({
         )}
       </div>
 
-      {/* Bottom Navigation - Fixed with larger touch targets */}
-      <div className="fixed bottom-0 left-0 right-0 bg-[#0F0F0F] border-t-2 border-[#2A2A2A] px-2 py-2 z-50 safe-area-inset-bottom shadow-2xl">
-        <div className="flex justify-around items-center max-w-screen-sm mx-auto">
-          {tabCategories.map((category) => {
-            const Icon = category.icon;
-            const isActive = activeTab === category.id;
-            return (
-              <button
-                key={category.id}
-                onClick={() => setActiveTab(category.id)}
-                className={
-                  isActive
-                    ? 'flex flex-col items-center gap-1 px-3 py-2 rounded-xl transition-all duration-200 min-w-[64px] active:scale-95 bg-orange-500/15 text-orange-400 border-2 border-orange-500/30'
-                    : 'flex flex-col items-center gap-1 px-3 py-2 rounded-xl transition-all duration-200 min-w-[64px] active:scale-95 text-gray-400 border-2 border-transparent'
-                }
-              >
-                <Icon className={isActive ? 'w-5 h-5 scale-110 transition-transform duration-200' : 'w-5 h-5 transition-transform duration-200'} />
-                <span className={isActive ? 'text-[11px] font-bold line-clamp-1 text-orange-400' : 'text-[11px] font-semibold line-clamp-1 text-gray-500'}>
-                  {category.label}
-                </span>
-                {isActive && (
-                  <div className="w-1.5 h-1.5 rounded-full bg-orange-500 mt-0.5" />
-                )}
-              </button>
-            );
-          })}
+      {/* Bottom Navigation — a scrolling rail, because ten tabs do not fit */}
+      <div className="fixed bottom-0 left-0 right-0 bg-[#0F0F0F] border-t-2 border-[#2A2A2A] py-2 z-50 safe-area-inset-bottom shadow-2xl">
+        <div className="relative">
+          <div
+            ref={navRailRef}
+            data-bpnav-rail
+            role="tablist"
+            aria-label="Command Center sections"
+            className="flex items-center gap-1 px-2 overflow-x-auto"
+          >
+            {tabCategories.map((category) => {
+              const Icon = category.icon;
+              const isActive = activeTab === category.id;
+              return (
+                <button
+                  key={category.id}
+                  data-bpnav
+                  data-tab-id={category.id}
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveTab(category.id)}
+                  className={
+                    isActive
+                      ? 'flex flex-col items-center gap-1 px-3 py-2 rounded-xl transition-all duration-200 active:scale-95 bg-orange-500/15 text-orange-400 border-2 border-orange-500/30'
+                      : 'flex flex-col items-center gap-1 px-3 py-2 rounded-xl transition-all duration-200 active:scale-95 text-gray-400 border-2 border-transparent'
+                  }
+                >
+                  <Icon className={isActive ? 'w-5 h-5 scale-110 transition-transform duration-200' : 'w-5 h-5 transition-transform duration-200'} />
+                  <span className={isActive ? 'text-[11px] font-bold whitespace-nowrap text-orange-400' : 'text-[11px] font-semibold whitespace-nowrap text-gray-500'}>
+                    {category.label}
+                  </span>
+                  {isActive && (
+                    <div className="w-1.5 h-1.5 rounded-full bg-orange-500 mt-0.5" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {/* The edges. `from-[#0F0F0F]` matches the bar so the fade reads as
+              the strip running under it, not as a grey box on top of it. */}
+          {navEdges.left && (
+            <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-8 bg-gradient-to-r from-[#0F0F0F] to-transparent" />
+          )}
+          {navEdges.right && (
+            <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#0F0F0F] to-transparent" />
+          )}
         </div>
       </div>
 
