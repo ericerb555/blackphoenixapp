@@ -1,0 +1,255 @@
+# PLAN — full code cleanup, scanned 2026-12-05
+
+Eric: *"lets run a scan and plan a full clean up of the code"*.
+
+**This is not a new audit.** `docs/audit-2026-12-03-dead-and-duplicated.md` ran
+two days ago and its first two items are already shipped in `fccbd7039`. This
+re-runs that audit's documented method, records what moved, and adds the
+dimensions it did not cover — files, dependencies, logging and file size.
+
+Numbering continues from that commit: it did Cleanup 1 and 2, so this starts at
+**Cleanup 3**.
+
+Nothing below has been deleted. Every item carries the evidence that produced
+it, because deleting on a heuristic is how a working feature disappears.
+
+## What moved since 2026-12-03
+
+| Audit item | State | Where |
+|---|---|---|
+| A1 — "Schedule New Job" saved nothing | **done** | `fccbd7039` |
+| B1 — two hour ledgers | **done** | `fccbd7039` |
+| C3 — receipts not editable | **done** | `1a0da1fd6` |
+| C2 — signed change order cannot move a locked price | planned | `47e9b8f2b`, `637b8e097` |
+| A2 — two stub tabs | **still open** | `JobTrackingHub.tsx:685,699` |
+| C1 — quote-learning loop open | **still open** | `server/index.tsx:15206` |
+| D — 181 server routes with no caller | **still open** | needs triage |
+| B2 — classic layout is a rule, not a task | **re-proved today**, see below |
+
+Two re-verified by hand today, so they are not taken on trust:
+
+- **A2**: `master-schedule` and `service-schedule` are still tab ids at
+  `JobTrackingHub.tsx:234-235` and still render at `:685` and `:699`.
+- **C1**: `proposeRate` is still called in exactly one place,
+  `server/index.tsx:15206`, still as
+  `proposeRate(v, Number(c.req.query('rate_' + v.key)) || 0)`. It returns null
+  when that is 0, so a caller that does not already know every rate gets
+  nothing. The loop is still open.
+
+**B2 cost something again on 2026-12-05.** A commit was recovered from an
+abandoned worktree that fixed the classic layout's ten-tab row — real bug, real
+fix, cherry-picked as `05c51dc2e`. It is behind `?classic=1`, so Eric's phone
+never renders it. The *same bug class* in the file his phone does render is
+Cleanup 9 below, still open. One bug, two copies, and the invisible copy got
+fixed first. The rule stands: new work goes in the command centre.
+
+## Cleanup 3 — 11 files nothing references
+
+Verified unreferenced by grep across the repo (excluding `docs/audit*`, which
+mention them as findings) and across all worktrees.
+
+```
+ATTRIBUTIONS-1.md              README-1.md
+index-1.html                   package-1.json
+postcss.config-1.mjs           vercel-1.json
+vite.config-1.ts               upload-logo-1.ts
+_server_index_modular.bak.txt
+src/app/pages/RevenueMonetizationHub.tsx.backup
+supabase/functions/make-server-57095a78/index.tsx.bak
+```
+
+The `-1` files are OneDrive sync-conflict copies — this repo lives inside
+OneDrive, which is also what produced the 30 GB of synced `node_modules`
+cleared today. `_server_index_modular.bak.txt` is an abandoned modularisation
+sketch dated 9 August; it matters only as evidence for Cleanup 8.
+
+*Safe. No imports, no build references, no deploy path. Minutes.*
+
+### Two that are NOT in that list, deliberately
+
+- **`src/imports/pasted_text/login-page-1.tsx`** — dead, but it contributes 1
+  finding to `.typecheck-baseline.json`. Deleting it means dropping the app
+  baseline 332 → 331 in the same commit, or the next run reads as an
+  improvement nobody made.
+- **`src/app/App-3.tsx`** — three lines, re-exporting `App`, commented
+  *"for `__figma__entrypoint__.ts` compatibility"* and *"loaded dynamically by
+  Make"*. There is no `__figma__entrypoint__.ts` in the repo, so nothing here
+  consumes it — but the comment claims an **external** consumer (Figma Make).
+  **Needs Eric's answer: is this project still opened in Figma Make?** If no,
+  delete. If yes, it stays and the comment should say so louder. Three lines
+  either way — do not guess.
+
+## Cleanup 4 — 46 unused dependencies of 72
+
+A whole second UI library is installed and never imported:
+
+```
+@mui/material  @mui/icons-material  @emotion/react  @emotion/styled
+```
+
+And 25 of 28 `@radix-ui/*` packages. Only **three** are actually imported —
+`react-checkbox`, `react-label`, `react-select`, in
+`src/app/components/ui/{checkbox,label,select}.tsx`. The other 25 are declared
+and unreferenced.
+
+Also unreferenced: `date-fns`, `react-hook-form`, `class-variance-authority`,
+`cmdk`, `vaul`, `uuid`, `input-otp`, `next-themes`, `embla-carousel-react`,
+`react-day-picker`, `react-dnd`, `react-dnd-html5-backend`, `react-popper`,
+`@popperjs/core`, `react-resizable-panels`, `react-responsive-masonry`,
+`react-slick`, `tw-animate-css`, `postprocessing`.
+
+**Two false positives already removed from that list**, and the reason matters
+for whoever re-runs this:
+
+- `hono` — unreferenced in `src/`, because the Deno server imports it as
+  `npm:hono`. It is load-bearing.
+- `@types/qrcode` — a types package for `qrcode`, which *is* used.
+
+*Method: remove in one batch, then `pnpm install && npm run build` and the
+typecheck. Do not trust the grep alone — a package can be reached through a
+transitive re-export or a Vite plugin. The build is the proof. Half a day,
+mostly waiting.*
+
+## Cleanup 5 — two features that exist twice, both live
+
+Five duplicate component basenames. Three are fine, two are not.
+
+**Real duplicates — two divergent implementations, both reachable:**
+
+| Feature | Copy A | Copy B |
+|---|---|---|
+| SocialMediaHub | `components/` 703 lines, imported by `EnterpriseContentCenter` | `pages/` 1,439 lines, routed `social-media-hub` |
+| ReferralRewards | `components/` 423 lines, imported by 3+ portals | `pages/` 282 lines, routed `referral-rewards` |
+
+Same name, same job, different code, both on screen somewhere. This is the
+audit's category B, and it is the one that needs a decision rather than a
+deletion: **which copy is the real one?** Diff them first; the longer file is
+not automatically the better one.
+
+**One dead copy — byte-identical, safe:**
+`src/app/components/ImageWithFallback.tsx` is identical (`diff` is empty) to
+`src/app/components/figma/ImageWithFallback.tsx`, and nothing imports the
+non-`figma` one. Delete it with Cleanup 3.
+
+**Two that are correct as they are** — thin route wrappers re-exporting a
+component, which is a deliberate pattern here, not duplication:
+`pages/SocialMediaManager.tsx` (5 lines) and
+`src/imports/DirectoryLandingPage.tsx` (10 lines).
+
+## Cleanup 6 — 1,602 `console.log` calls, 19 of them near customer data
+
+```
+src/                             767
+supabase/functions/server/       835
+```
+
+Of the 767 in `src/`, **19 mention `email`, `token`, `customer`, `payment`,
+`card` or `secret`**. Browser console output is readable by anyone with the
+device, and the server's lands in Supabase function logs.
+
+*The 19 are a security review, not a cleanup — read each and decide. The
+remaining ~1,580 are noise and should go behind a debug flag rather than be
+deleted one by one. Start with the 19.*
+
+## Cleanup 7 — triage the 181 uncalled server routes
+
+Carried unchanged from the 2026-12-03 audit, which was explicit that 181 is
+**a worklist, not a verdict**: the detector cannot see a route whose URL is
+built from variables, or one called by another server module. A spot check
+already found `/entries/:id/allocations` in the list and in active use.
+
+*Classify into: called dynamically / called server-side / genuinely orphaned.
+Produce a deletion list defensible line by line. The audit estimated an
+afternoon and that still looks right. **Deleting a live route breaks
+customers, so this one ships behind a tested deploy, not a push.***
+
+## Cleanup 8 — `server/index.tsx` is 24,995 lines
+
+The single largest structural problem in the repo, and the reason several
+findings above were hard to see.
+
+What makes it tractable: **the modular pattern already exists and works.**
+There are 375 files in `supabase/functions/server/`, and real routers already
+live in their own modules — `rental-portals.tsx` (4,202), `trash-estimator.tsx`
+(2,749), `plans.tsx`, `time-tracking.tsx`, `quotes.tsx`. The August sketch in
+`_server_index_modular.bak.txt` lists ~30 routers already imported this way.
+
+So this is not a rewrite. It is moving route groups out of `index.tsx` into the
+structure beside it, one group per commit, with the typecheck baseline as the
+guard.
+
+*Biggest item on the list and the least urgent. Do it in slices, after
+Cleanup 7 has said which routes are even real. Do not start it in the same
+week as a deploy.*
+
+Runners-up worth slicing eventually: `QuoteToContractEditor.tsx` (8,484),
+`EnterpriseContentCenter.tsx` (4,086), `ClientWorkRequestForm.tsx` (3,016).
+
+## Cleanup 9 — the mobile bottom nav, diagnosed today
+
+Not from the old audit. Found while chasing Eric's *"the owner control center
+is still a mess on the mobile devices"*.
+
+`src/app/pages/UnifiedDashboardMobile.tsx:565` renders **all ten** tab
+categories in a fixed bottom bar with no `overflow-x-auto`:
+
+- container `px-2` leaves **374px** of a 390px screen
+- ten buttons ask `min-w-[64px]` = **640px**
+- `globals.css:551` `.flex > * { min-width: 0 }` is unlayered and so beats the
+  layered `min-w-[64px]` utility under 640px — the same cascade mechanism
+  `globals.css:53-73` documents for the padding reset
+- so each button collapses to **~37px**, keeps 24px of `px-3` and 4px of
+  border, and leaves **~9px** for a label that holds a 20px icon
+- labels are `text-[11px] line-clamp-1`, so "Dropshippers" clamps to about one
+  character; and 37px fails the 44px tap target the same file sets at `:199`
+
+**Status: diagnosed by static cascade analysis, not yet measured in a browser.**
+A measurement harness is written (loads the real built CSS and the verbatim
+markup at 390px) and has not been run. Measure before fixing.
+
+Eric chose "investigate further first" on the fix shape. The two candidates
+were: five tabs plus a More sheet (the iOS pattern, and the only one where
+every target clears 44px), or make the bar scroll.
+
+## Suggested order
+
+| # | Item | Risk | Effort |
+|---|---|---|---|
+| 1 | Cleanup 3 — 11 dead files (+ the identical `ImageWithFallback`) | none | minutes |
+| 2 | Cleanup 9 — measure, then fix the mobile nav | **deploys to customers** | half a day |
+| 3 | Cleanup 6, the 19 sensitive logs only | none to find, some to fix | an hour |
+| 4 | Cleanup 5 — decide which SocialMediaHub and ReferralRewards is real | medium, both are live | half a day |
+| 5 | Cleanup 4 — 46 unused deps, proven by a build | low, build-gated | half a day |
+| 6 | Cleanup 7 — triage the 181 routes | **high if rushed** | an afternoon |
+| 7 | Cleanup 8 — slice `index.tsx` | high, do it slowly | weeks, in slices |
+| 8 | A2, C1 from the old audit | low | half a day each |
+
+Cleanup 1 and 2 were A1 and B1 and are shipped.
+
+### What needs Eric before it starts
+
+- **App-3.tsx** — is this project still opened in Figma Make? (Cleanup 3)
+- **SocialMediaHub / ReferralRewards** — which copy is the one you use?
+  (Cleanup 5)
+- **Cleanup 7 and 9 reach customers.** Both want the tested path, not a push.
+
+## Method, so this can be re-run
+
+Extends the method block in `docs/audit-2026-12-03-dead-and-duplicated.md`,
+which still works. New this round:
+
+- Conflict/backup files: `git ls-files | grep -E '\-[0-9]+\.(ts|tsx|js|mjs|json|html|md|css)$'`
+  and `grep -iE '\.(bak|old|orig|copy|backup)'`. **Date-named task files like
+  `tasks/security-audit-2026-11-17.md` match that pattern and are not
+  duplicates** — check before deleting.
+- Unused deps: for each key of `package.json` `dependencies`, grep `src/`,
+  `scripts/`, `api/` for `'<name>'`, `from '<name>`, `<name>/`. **Then subtract
+  anything the Deno server imports as `npm:<name>`, and any `@types/*` whose
+  base package is used.** Prove the result with a build.
+- Duplicate components: `git ls-files 'src/**/*.tsx' | xargs -n1 basename | sort | uniq -d`,
+  then `diff` each pair and check which is imported. Expect thin route
+  wrappers; they are not duplicates.
+- Orphan modules: **do not use a naive `from '…/<basename>'` grep.**
+  `routes.tsx` uses `lazy(() => import(...))` 205 times, so that method reports
+  most of `components/` as orphaned and is worthless. The 2026-12-03 audit's
+  page-level method is the one that works.
