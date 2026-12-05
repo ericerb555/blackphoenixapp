@@ -43,7 +43,15 @@ never renders it. The *same bug class* in the file his phone does render is
 Cleanup 9 below, still open. One bug, two copies, and the invisible copy got
 fixed first. The rule stands: new work goes in the command centre.
 
-## Cleanup 3 — 11 files nothing references
+## Cleanup 3 — 11 files nothing references — **DONE `3b811921b`**
+
+Shipped as 14 files, not 11: the identical `ImageWithFallback` copy from
+Cleanup 5, `App-3.tsx` (Eric confirmed Figma Make is out) and
+`login-page-1.tsx` went with them, and the app baseline dropped 332 → 331 for
+that last one. Verified by `vite build` (34.45s) and the typecheck, which came
+back app 275, server 82, harness 0 — the single drop being exactly the deleted
+file's finding.
+
 
 Verified unreferenced by grep across the repo (excluding `docs/audit*`, which
 mention them as findings) and across all worktrees.
@@ -126,6 +134,36 @@ audit's category B, and it is the one that needs a decision rather than a
 deletion: **which copy is the real one?** Diff them first; the longer file is
 not automatically the better one.
 
+### Diffed 2026-12-05 — the recommendation
+
+Eric asked for a recommendation rather than deciding blind. **Neither `pages/`
+copy is orphaned** — both routes are genuinely linked from
+`MarketingCommandCenter.tsx` (`:100` and `:57`), and `referral-rewards` is also
+reached from `RevenueMonetizationHub.tsx:1421` — so neither can simply be
+deleted.
+
+**ReferralRewards → keep `components/` (423 lines).** It is what every portal
+renders: 7 portal views plus `RewardsPerksHub`, 8 consumers against the
+`pages/` copy's one route. It also calls more of the API —
+`referrals/mine` and `referrals/my-code`, where `pages/` calls only
+`referrals`. *Replace the 282-line `pages/` implementation with a ~5-line
+re-export, which is the pattern `pages/SocialMediaManager.tsx` already uses.
+The route keeps working and the duplicate implementation goes.*
+
+**SocialMediaHub → keep `pages/` (1,439 lines).** It is a functional superset,
+not merely longer: the same endpoints plus `/social/custom-accounts`, a
+guided setup wizard, and dynamic platform connect in place of the `components/`
+copy's three hardcoded `connect/<platform>` calls. `components/` types platform
+as `'facebook' | 'instagram' | 'tiktok'`; `pages/` supports those three plus any
+custom platform.
+
+*The catch: `components/` is embedded as a panel inside
+`EnterpriseContentCenter`, while `pages/` is a full page with a wizard, so one
+cannot be dropped into the other. This is the "extract, don't copy" case from
+CLAUDE.md §13 — pull the shared panel out of `pages/` and point both the route
+and `EnterpriseContentCenter` at it. That is why it is not a deletion and
+should follow the zero-risk items.*
+
 **One dead copy — byte-identical, safe:**
 `src/app/components/ImageWithFallback.tsx` is identical (`diff` is empty) to
 `src/app/components/figma/ImageWithFallback.tsx`, and nothing imports the
@@ -137,6 +175,17 @@ component, which is a deliberate pattern here, not duplication:
 `src/imports/DirectoryLandingPage.tsx` (10 lines).
 
 ## Cleanup 6 — 1,602 `console.log` calls, 19 of them near customer data
+
+**The 19 are DONE (`3b811921b`); the ~1,580 remain.** Thirteen printed real
+data and now print the diagnosis without the person — a boolean for whether an
+email exists, a payment id without the customer's address, a status without the
+body. The worst, `PortalOnboarding.tsx`, logged the whole response body of the
+set-password exchange on success as well as failure.
+
+Two are deliberately still printing objects, because they want a
+delete-or-wire decision rather than a redaction: `DataInitializer.tsx:86`
+(Cleanup 10) and `WorkOrderCompletionReports.tsx:401` (Cleanup 11).
+
 
 ```
 src/                             767
@@ -279,9 +328,10 @@ from-address — see [[all-email-shares-one-from-address]] — so check
 
 | # | Item | Risk | Effort |
 |---|---|---|---|
-| 1 | Cleanup 3 — 11 dead files (+ the identical `ImageWithFallback`) | none | minutes |
-| 2 | Cleanup 9 — measure, then fix the mobile nav | **deploys to customers** | half a day |
-| 3 | Cleanup 6, the 19 sensitive logs only | none to find, some to fix | an hour |
+| ~~1~~ | ~~Cleanup 3 — dead files~~ | — | **DONE `3b811921b`** |
+| ~~3~~ | ~~Cleanup 6, the 19 sensitive logs~~ | — | **DONE `3b811921b`** |
+| 1 | Cleanup 9 — measure, then fix the mobile nav | **deploys to customers** | half a day |
+| 2 | Cleanup 5 — which SocialMediaHub / ReferralRewards is real (recommendation below) | medium, both live | half a day |
 | 4 | Cleanup 5 — decide which SocialMediaHub and ReferralRewards is real | medium, both are live | half a day |
 | 5 | Cleanup 4 — 46 unused deps, proven by a build | low, build-gated | half a day |
 | 6 | Cleanup 7 — triage the 181 routes | **high if rushed** | an afternoon |
