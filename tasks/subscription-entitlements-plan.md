@@ -246,7 +246,53 @@ construction so it cannot recur.
 Verified: `npm run precommit` — 5370 tests / 0 failed, typecheck app 275 /
 server 82 / harness 0 at baseline, smoke 393 rendered / 0 threw.
 
-**Hole 2 — NOT STARTED.** The add-on gate is still only on-call and
+**Hole 2 — the foundation is DONE, and fixing it turned up a money bug.**
+
+The plan here was a route→add-on map that blocks pages. **That would have been
+wrong**, and `property-reports.tsx` already says why: the gate belongs on *the
+document*, not on the offer. *"A landlord should always be able to see what the
+reports are, what they cost and what their property still needs — hiding that
+would lose the sale this add-on exists to make."* So a paid feature's PAGE stays
+open and its endpoint refuses — which is also why no add-on route appears in
+`STAFF_ONLY_ROUTES`, asserted by a test.
+
+What the client needs instead is one truthful answer about its own entitlement,
+and `/me/entitlements` was not giving one.
+
+**It told the only paying subscriber on the platform that they had no plan.**
+The route did its own trial arithmetic rather than calling `resolveEntitlement`.
+A paid grant carries `tierId` and `stripeSubscriptionId` and NO trial dates, so
+`new Date(grant.trialEnd)` was `NaN`, `nowMs < NaN` was false, and the account
+fell through to `level: 'standard', needsPlan: true`. The live vendor on tier
+`stocked` was being shown "choose a plan".
+
+**Its paid-plan escape hatch could never fire.** `hasPlan` read
+`subscription:<email>`, but that prefix is keyed by SUBSCRIPTION ID — what
+`hour-transfers.tsx` and `condo-associations.tsx` write, as `planTier.ts`
+already documented. Both production rows are `subscription:SUB-<uuid>`. A
+constant false dressed as a check, which is why nothing caught the first bug.
+It also ignored `grant.status`, so a cancelled grant with a future trial end
+still read as live.
+
+**And the client half would have punished paying.** `FeatureGate` — live on the
+landlord portal's Market Rent Finder, Tenant Sub-Portals and Document Vault —
+unlocked on `level === 'full'`. `full` is the TRIAL's level; a subscriber's is
+their tier id. Converting from trial to paid would have blurred all three
+behind "requires a plan" on the day they started paying.
+
+Fixed: the route resolves through `resolveEntitlement` and returns `source`,
+`addOnIds` (held now) and `paidAddOnIds` (survive the trial) — the two halves a
+conversion screen needs. `FeatureGate` gates on `needsPlan`. 16 tests in
+`tests/meEntitlements.test.ts`, built on the real production grant shapes.
+
+**NEEDS A SERVER DEPLOY** — `npm run deploy:server`. Pushing `main` ships the
+client half only, and the client half alone makes nothing worse.
+
+**Still to do:** `checkAddOn` on each new paid feature's endpoints as the
+catalogue fills. The habit and the one true answer are in place; there is
+nothing else purchasable to gate yet.
+
+**Original Hole 2 note, kept:** The add-on gate is still only on-call and
 property-reports. Nothing else is purchasable as an add-on in production yet
 (6 tiers, 0 add-ons), so the habit has to be in place before the catalogue
 fills rather than after. The work: a route→add-on map beside

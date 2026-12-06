@@ -14392,21 +14392,95 @@ app.post('/make-server-3eae23a6/owner-provisioning/invite-test-sms', async (c) =
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to send test SMS.' }, 500); }
 });
 
-// Entitlements: does this user have full-access via a trial grant, is it still
-// active, and do they now need to buy a plan? Drives portal gating + banners.
+/**
+ * What is this account entitled to, right now — asked of the one thing that
+ * knows.
+ *
+ * TWO BUGS THIS ROUTE HAD, BOTH FOUND IN PRODUCTION DATA ON 2026-12-05
+ *
+ * It did its own trial arithmetic instead of calling `resolveEntitlement`, so
+ * it was a second answer to a question that already had one, and the two
+ * disagreed in the expensive direction.
+ *
+ * **It told the only paying subscriber on the platform that they had no plan.**
+ * A paid grant carries `tierId` and `stripeSubscriptionId` and no trial dates,
+ * so `new Date(grant.trialEnd)` was `NaN`, `nowMs < NaN` was false, and the
+ * account fell through to `level: 'standard', needsPlan: true`. The live
+ * vendor on tier `stocked` was being shown "choose a plan".
+ *
+ * **And the paid-plan escape hatch could never fire.** `hasPlan` read
+ * `subscription:<email>`, but that prefix is keyed by SUBSCRIPTION ID — it is
+ * what `hour-transfers.tsx` and `condo-associations.tsx` write, and
+ * `planTier.ts` says so in as many words. Both rows in production are
+ * `subscription:SUB-<uuid>`. So the lookup was a constant false dressed as a
+ * check, which is why the first bug had nothing to catch it.
+ *
+ * It also ignored `grant.status`, so a cancelled grant with a future trial end
+ * still read as a live trial.
+ *
+ * `resolveEntitlement` has all three right, and ranks a paid subscription above
+ * the trial clock precisely so that paying cannot leave somebody worse off.
+ *
+ * WHAT CALLERS SHOULD GATE ON
+ *
+ * `needsPlan`, not `level`. `level` is the real level — a tier id like
+ * `stocked` for a subscriber, `full` for a trialist, `free` for neither — so
+ * `level === 'full'` is false for everybody who pays. `PortalTrialBanner` and
+ * `FeatureGate` both tested exactly that and so would have locked a paying
+ * subscriber out of the features they had just bought.
+ *
+ * `addOnIds` is what they hold now; `paidAddOnIds` is what survives the trial.
+ * Eric's rule is that a trial includes every extra and only the bought ones add
+ * up afterwards, so a conversion screen needs both: what they own, and what
+ * they are only borrowing.
+ */
 app.get('/make-server-3eae23a6/me/entitlements', async (c) => {
   try {
     const user = await intakeActor(c);
     if (!user?.email) return c.json({ success: false, error: 'Sign in to view entitlements.' }, 401);
     const email = String(user.email).toLowerCase();
-    if (await intakeIsAdmin(user)) return c.json({ success: true, entitlements: { level: 'full', trialActive: true, needsPlan: false, admin: true, daysLeft: null, trialEnd: null } });
+    if (await intakeIsAdmin(user)) {
+      return c.json({ success: true, entitlements: {
+        level: 'full', source: 'staff', trialActive: false, needsPlan: false,
+        admin: true, hasGrant: false, daysLeft: null, trialEnd: null,
+        portalType: null, tierId: null, addOnIds: [], paidAddOnIds: [],
+      } });
+    }
+
     const grant = await kv.get(`feature_grant:${email}`) as any;
-    // An active paid plan overrides the trial requirement.
-    const hasPlan = Boolean(await kv.get(`subscription:${email}`));
-    if (!grant) return c.json({ success: true, entitlements: { level: hasPlan ? 'full' : 'standard', trialActive: false, needsPlan: !hasPlan, hasGrant: false, daysLeft: null, trialEnd: null } });
-    const end = new Date(grant.trialEnd).getTime(); const nowMs = Date.now();
-    const trialActive = nowMs < end; const daysLeft = Math.max(0, Math.ceil((end - nowMs) / (24 * 60 * 60 * 1000)));
-    return c.json({ success: true, entitlements: { level: (trialActive || hasPlan) ? grant.level || 'full' : 'standard', trialActive, hasGrant: true, needsPlan: !trialActive && !hasPlan, daysLeft, trialEnd: grant.trialEnd, trialMonths: grant.trialMonths, portalType: grant.portalType } });
+    /* The tier as well as the grant, because an extra can be held two ways —
+       bought alongside the subscription, or included in the tier at no charge —
+       and reading only the grant makes the dearest plan look like the one that
+       paid for least. Same pairing `addOnAccess.tsx` does. */
+    const tier = grant?.portalType && grant?.tierId
+      ? await kv.get(`plan_tier:${grant.portalType}:${grant.tierId}`) as any
+      : null;
+
+    const ent = resolveEntitlement(grant);
+    const needsPlan = ent.source === 'free';
+    const addOnIds = needsPlan ? [] : heldAddOnIds(grant, tier);
+    const paidAddOnIds = addOnIds.filter((id: string) => paysForAddOn(id, grant, tier));
+
+    const endMs = ent.trialEndsAt ? Date.parse(ent.trialEndsAt) : NaN;
+    const daysLeft = Number.isFinite(endMs)
+      ? Math.max(0, Math.ceil((endMs - Date.now()) / (24 * 60 * 60 * 1000)))
+      : null;
+
+    return c.json({ success: true, entitlements: {
+      level: ent.level,
+      source: ent.source,
+      trialActive: ent.inTrial,
+      needsPlan,
+      admin: false,
+      hasGrant: Boolean(grant),
+      daysLeft,
+      trialEnd: ent.trialEndsAt,
+      trialMonths: grant?.trialMonths ?? null,
+      portalType: grant?.portalType ?? null,
+      tierId: grant?.tierId ?? null,
+      addOnIds,
+      paidAddOnIds,
+    } });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to load entitlements.' }, 500); }
 });
 
