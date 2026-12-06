@@ -47,6 +47,7 @@ export default function SignUpOptionsModal({ isOpen, onClose }: SignUpOptionsMod
   const [showFieldTechApplication, setShowFieldTechApplication] = useState(false);
   const [showLandlordApplication, setShowLandlordApplication] = useState(false);
   const [showCondoAssociationApplication, setShowCondoAssociationApplication] = useState(false);
+  const [showCondoManagerApplication, setShowCondoManagerApplication] = useState(false);
   const [showEmployeeApplication, setShowEmployeeApplication] = useState(false);
 
   // Promotions & sign-up counters (moved from landing page)
@@ -174,6 +175,24 @@ export default function SignUpOptionsModal({ isOpen, onClose }: SignUpOptionsMod
       route: '/service-provider-application'
     },
     {
+      /*
+       * The managing agent applying on their OWN account, which had nowhere to
+       * do it. The association form above is the board's, and a management
+       * company signing up through it would be applying as the building they
+       * look after — the wrong party on the contract, and the wrong portal:
+       * `condo_manager` manages "the associations, units and owners you look
+       * after", while `condo_association` is a single building's own account.
+       */
+      id: 'condo-manager',
+      title: 'Condo Management Company',
+      description: 'Manage several associations, their units and owners, and raise work across all of them',
+      icon: <Briefcase className="w-6 h-6" />,
+      color: 'text-amber-300',
+      gradient: 'from-amber-500 to-amber-600',
+      shadowColor: 'shadow-amber-400/20',
+      route: '/service-provider-application'
+    },
+    {
       id: 'investor',
       title: 'Investor',
       description: 'Track property investments, monitor ROI, and manage renovation projects',
@@ -223,6 +242,12 @@ export default function SignUpOptionsModal({ isOpen, onClose }: SignUpOptionsMod
     // Special handling for condo association
     if (optionId === 'condo-association') {
       setShowCondoAssociationApplication(true);
+      return;
+    }
+
+    // Special handling for a condo management company applying for itself
+    if (optionId === 'condo-manager') {
+      setShowCondoManagerApplication(true);
       return;
     }
 
@@ -912,6 +937,113 @@ export default function SignUpOptionsModal({ isOpen, onClose }: SignUpOptionsMod
           />
           <button
             onClick={() => setShowCondoAssociationApplication(false)}
+            aria-label="Close"
+            className="fixed top-4 right-4 z-[10001] inline-flex items-center gap-2 min-h-[48px] px-4 py-3 bg-white text-black hover:bg-gray-200 rounded-xl text-sm font-bold shadow-xl ring-2 ring-black/30 transition-colors focus:outline-none focus-visible:ring-4 focus-visible:ring-orange-400"
+          >
+            <X className="w-5 h-5" />
+            Close
+          </button>
+        </div>
+      )}
+
+      {/* Condo Management Company Application Form */}
+      {showCondoManagerApplication && (
+        <div className="fixed inset-0 z-[10000] overflow-y-auto bg-[#0A0A0A]">
+          <GenericApplicationForm
+            config={{
+              title: "Condo Management Company Application",
+              description: "Apply for a managing agent account across the associations you look after",
+              color: "#f59e0b",
+              /**
+               * `condo_manager`, NOT `condo_association`. Until 2026-12-06 this
+               * form did not exist and the only condo route in was the
+               * association's, so a managing agent either applied as one of the
+               * buildings they look after or did not apply at all. The two are
+               * different commercial relationships: the association buys the
+               * exterior and common-area work for one property, while a
+               * management company raises work across every association in its
+               * portfolio.
+               *
+               * The server maps this spelling to the `condo_manager` portal.
+               * That mapping had to be fixed in the same change — one line was
+               * matching every spelling containing 'condo' and granting
+               * `property_manager` instead.
+               */
+              applicationType: "condo_manager",
+              endpoint: "/applications",
+              steps: [
+                {
+                  title: "Management Company",
+                  description: "Tell us about your firm",
+                  icon: Briefcase,
+                  fields: [
+                    { id: 'company_name', label: 'Management Company Name', type: 'text', required: true, placeholder: 'ABC Property Management' },
+                    { id: 'company_address', label: 'Business Address', type: 'text', required: true, placeholder: '123 Main Street' },
+                    { id: 'city', label: 'City', type: 'text', required: true, placeholder: 'Nashua' },
+                    { id: 'state', label: 'State', type: 'text', required: true, placeholder: 'NH' },
+                    { id: 'zip', label: 'ZIP Code', type: 'text', required: true, placeholder: '03060' },
+                    { id: 'years_in_business', label: 'Years in Business', type: 'number', required: true, placeholder: '12' },
+                  ]
+                },
+                {
+                  title: "Your Role & Contact Info",
+                  description: "Who are we dealing with",
+                  icon: User,
+                  fields: [
+                    { id: 'your_name', label: 'Your Full Name', type: 'text', required: true, placeholder: 'Jane Doe' },
+                    { id: 'your_role', label: 'Your Role', type: 'select', required: true, options: ['', 'Owner / Principal', 'Portfolio Manager', 'Community Manager', 'Maintenance Director', 'Office Manager'] },
+                    { id: 'your_email', label: 'Your Email', type: 'email', required: true, placeholder: 'jane@abcpm.com' },
+                    { id: 'your_phone', label: 'Your Phone', type: 'tel', required: true, placeholder: '(603) 555-0123' },
+                    /*
+                     * Who signs, asked rather than assumed. A managing agent may
+                     * raise work without holding the authority to commit the
+                     * association's money, and that changes who a quote goes to.
+                     */
+                    { id: 'spend_authority', label: 'Can you approve spend on an association’s behalf?', type: 'select', required: true, options: ['', 'Yes — up to my own limit', 'Yes — any amount', 'No — the board approves every expense', 'It varies by association'] },
+                  ]
+                },
+                {
+                  title: "Your Portfolio",
+                  description: "The associations you look after",
+                  icon: Users,
+                  fields: [
+                    { id: 'num_associations', label: 'Number of Associations Managed', type: 'number', required: true, placeholder: '7' },
+                    { id: 'total_units', label: 'Total Units Under Management', type: 'number', required: true, placeholder: '340' },
+                    { id: 'associations', label: 'Association Names & Towns', type: 'textarea', required: true, placeholder: 'Maple Ridge Condo Association — Nashua, 48 units\nRiverside HOA — Merrimack, 72 units', rows: 4 },
+                    { id: 'self_managed_too', label: 'Do any of them self-manage alongside you?', type: 'select', options: ['', 'No', 'Yes — some are board self-managed'] },
+                  ]
+                },
+                {
+                  title: "Service Needs",
+                  description: "What you expect to raise across the portfolio",
+                  icon: Wrench,
+                  fields: [
+                    {
+                      id: 'service_needs',
+                      label: 'Services Needed',
+                      type: 'skill',
+                      required: true,
+                      skills: [
+                        { id: 'common_area_maintenance', label: 'Common Area Maintenance', description: 'Lobbies, hallways, amenities' },
+                        { id: 'emergency_repairs', label: 'Emergency Repairs', description: 'After-hours across every association' },
+                        { id: 'seasonal_services', label: 'Seasonal Services', description: 'Snow removal, lawn care, gutters' },
+                        { id: 'hvac_plumbing', label: 'HVAC & Plumbing', description: 'Licensed mechanical services' },
+                        { id: 'exterior_and_roofing', label: 'Exterior & Roofing', description: 'Siding, decks, roofs, walkways' },
+                        { id: 'unit_turnover', label: 'Unit Turnover', description: 'Between owners or tenants' },
+                        { id: 'capital_projects', label: 'Capital Projects', description: 'Planned, budgeted replacement work' },
+                      ]
+                    },
+                  ]
+                }
+              ]
+            }}
+            onNavigate={() => {
+              setShowCondoManagerApplication(false);
+              onClose();
+            }}
+          />
+          <button
+            onClick={() => setShowCondoManagerApplication(false)}
             aria-label="Close"
             className="fixed top-4 right-4 z-[10001] inline-flex items-center gap-2 min-h-[48px] px-4 py-3 bg-white text-black hover:bg-gray-200 rounded-xl text-sm font-bold shadow-xl ring-2 ring-black/30 transition-colors focus:outline-none focus-visible:ring-4 focus-visible:ring-orange-400"
           >
