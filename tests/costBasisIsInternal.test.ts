@@ -110,17 +110,57 @@ test('a 403 is recorded rather than falling through to zeros', () => {
   assert.match(panel, /setBasisDenied\(true\)/);
 });
 
-test('the total is withheld when the basis was refused', () => {
+test('NO money at all is rendered when pricing is withheld', () => {
+  /*
+   * Eric, 2026-12-06: *"they should not see any priceing unless i send a quote
+   * out of the design center."* Stricter than the first version of this
+   * change, which kept a Materials row — wrong twice over: it is pricing, and
+   * with `/quote/price-lines` already refusing a portal account there are no
+   * material prices to add up, so it rendered "$0.00", a figure both forbidden
+   * and false.
+   */
   assert.match(panel, /\{basisDenied \?/);
-  /* Materials still show — a vendor's price is the customer's to see. */
   assert.match(panel, /Your price comes from the office/);
+  /* The TOTALS split — `{basisDenied ? (` — not the per-line one above it,
+     which is `{basisDenied ? null : …` and matches a looser search first. */
+  const split = panel.indexOf('{basisDenied ? (');
+  assert.ok(split > 0, 'the totals split was not found');
+  const denied = panel.slice(split, panel.indexOf(') : (', split));
+  assert.ok(!/money\(/.test(denied), 'the withheld branch still renders a figure');
+  assert.ok(!/Row label="Materials"/.test(denied), 'the Materials row is back');
+});
+
+test('the per-line money column goes too, including the labour one', () => {
+  /* The labour branch has no `unpriced` guard of its own, so without this it
+     printed "$0.00" on every labour line once the rate card closed. */
+  assert.match(panel, /\{basisDenied \? null : l\.category === 'Labour'/);
+});
+
+test('a customer cannot reach for the quote button', () => {
+  /* A quote is sent by the office. The server refuses the write anyway, but a
+     button that only ever fails reads as a fault in the product. */
+  assert.match(panel, /Save the design and Black Phoenix will quote it/);
+  assert.match(panel, /!basisDenied && dirty &&/);
+});
+
+test('the notice about a short total goes when the total does', () => {
+  assert.match(panel, /!basisDenied && unpricedCount > 0 &&/);
+});
+
+test('material prices were already closed to portal accounts', () => {
+  /* Not my change — `/quote/price-lines` has been administrator-only, with the
+     reason written next to it. Asserted so it stays that way: it is the other
+     half of "no pricing in the design centre". */
+  const route = server.slice(server.indexOf("app.post('/make-server-3eae23a6/quote/price-lines'"));
+  assert.match(route.slice(0, 1200), /intakeIsAdmin\(actor\)/);
+  assert.match(route.slice(0, 1200), /Administrator access is required/);
 });
 
 test('the hourly rate and the margin are only ever in the staff branch', () => {
   /* Both of these render our cost basis, so neither may sit outside the
      `basisDenied ? … : …` split. Checked by position: the denied branch must
      open before the first mention of either. */
-  const split = panel.indexOf('{basisDenied ?');
+  const split = panel.indexOf('{basisDenied ? (');
   const rateRow = panel.indexOf('/hr`');
   const marginRow = panel.indexOf('Margin ${opts.marginPct}');
   assert.ok(split > 0 && rateRow > split, 'the hourly rate renders before the guard');

@@ -327,7 +327,7 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
           <h2 className="flex items-center gap-2 text-sm font-bold text-white">
             <DollarSign className="h-4 w-4 text-[#ea580c]" /> Quote
           </h2>
-          {dirty && (
+          {!basisDenied && dirty && (
             <button onClick={savePrices} disabled={saving}
               className="flex items-center gap-1.5 rounded-lg bg-[#ea580c] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
@@ -341,7 +341,8 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
           number wants to know what is missing from it at the moment they read
           it, not once they have already quoted from it.
         */}
-        {unpricedCount > 0 && (
+        {/* Speaks about a total, so it goes when the total does. */}
+        {!basisDenied && unpricedCount > 0 && (
           <p className="mb-3 flex gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2.5 text-[11px] text-amber-500/90">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             {unpricedCount} {unpricedCount === 1 ? 'line has' : 'lines have'} no price yet, so the total below is
@@ -385,7 +386,13 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
                         <p className="truncate text-[10px] text-gray-500">Your price</p>
                       )}
                     </div>
-                    {l.category === 'Labour' ? (
+                    {/*
+                      The quantity is the customer's to see; the money is not.
+                      Note the labour branch below has no `unpriced` guard of
+                      its own, so without this it printed "$0.00" for every
+                      labour line once the rate card was closed.
+                    */}
+                    {basisDenied ? null : l.category === 'Labour' ? (
                       <span className="shrink-0 text-xs font-semibold text-[#ea580c]">{money(l.total)}</span>
                     ) : (
                       <div className="flex shrink-0 items-center gap-2">
@@ -412,22 +419,20 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
       <div className={card}>
         {basisDenied ? (
           /*
-            Materials, and nothing derived from our cost basis.
-            A vendor's price is the customer's to see; our hourly rate, our
-            margin and the total they produce are not. Showing a total here
-            with the margin missing would understate the job, so the figure is
-            withheld rather than guessed at.
+            NO MONEY AT ALL. Not a total, not a materials line, not a zero.
+            Eric, 2026-12-06: *"they should not see any priceing unless i send
+            a quote out of the design center."*
+            An earlier version of this branch kept a Materials row, which was
+            wrong twice over: it is pricing, and with `/quote/price-lines`
+            refusing a portal account there are no material prices to add up,
+            so it rendered "$0.00" — a figure that is both forbidden and false.
           */
-          <div className="space-y-1.5 text-sm">
-            <Row label="Materials" value={money(totals.materials)} />
-            <div className="mt-2 border-t border-white/10 pt-2">
-              <p className="text-sm font-semibold text-white">Your price comes from the office</p>
-              <p className="mt-1 text-[11px] leading-5 text-gray-500">
-                Labour and the final figure are set by Black Phoenix, not by this
-                screen. Send the design over and you will get a quote back with
-                every line priced.
-              </p>
-            </div>
+          <div className="text-sm">
+            <p className="text-sm font-semibold text-white">Your price comes from the office</p>
+            <p className="mt-1 text-[11px] leading-5 text-gray-500">
+              Pricing is not set on this screen. Send the design over and you
+              will get a quote back with every line priced.
+            </p>
           </div>
         ) : (
         <div className="space-y-1.5 text-sm">
@@ -450,7 +455,7 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
         */}
         <p className="mt-3 text-[11px] text-gray-600">
           {basisDenied
-            ? 'Material prices come from the vendor catalogue. Labour and markups are set by the office.'
+            ? 'Quantities are exact. Pricing is set by Black Phoenix when a quote is sent.'
             : unpricedCount > 0
             ? `Incomplete — ${unpricedCount} unpriced ${unpricedCount === 1 ? 'line' : 'lines'} are not in this total.`
             : usingStandards
@@ -480,6 +485,19 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
           </p>
         )}
 
+        {/*
+          A QUOTE IS SENT BY THE OFFICE, NEVER TAKEN FROM THIS SCREEN.
+          Eric, 2026-12-06: *"they should not see any priceing unless i send a
+          quote out of the design center."* The server already refuses the
+          write, but leaving the button there invites a customer to press it
+          and read a refusal as a fault.
+        */}
+        {basisDenied ? (
+          <p className="mt-3 rounded-xl border border-[#2A2A2A] bg-[#0f0f0f] px-4 py-3 text-center text-[11px] leading-5 text-gray-500">
+            Save the design and Black Phoenix will quote it. The quote arrives
+            in your portal with every line priced.
+          </p>
+        ) : (<>
         <button onClick={publish} disabled={publishing}
           className={`mt-3 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 font-bold text-white transition disabled:opacity-50 ${
             quoteIsStale ? 'bg-amber-600 hover:bg-amber-500' : 'bg-[#ea580c] hover:bg-orange-500'
@@ -493,6 +511,7 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
             ? <>Goes to the pipeline{link.jobId ? ' against this job' : ''} and to {link.customerName || 'the customer'}&apos;s portal as a draft.</>
             : <span className="text-amber-500/90">Pick a customer first — without their email a quote never reaches their portal.</span>}
         </p>
+        </>)}
       </div>
     </div>
   );
