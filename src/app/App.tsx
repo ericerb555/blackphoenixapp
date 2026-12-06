@@ -34,6 +34,7 @@ import { ActiveCompanyProvider } from "./contexts/ActiveCompanyContext";
 import { CompanySwitcher } from "./components/CompanySwitcher";
 import { UserProvider, useUser } from "./lib/user-context";
 import { UserRole } from "./lib/rbac";
+import { ADMIN_HOME, isOwnerOnlyRoute } from "./lib/adminAccess";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Toaster } from "./components/ui/sonner";
 import StoreAccessButton from "./components/StoreAccessButton";
@@ -1122,6 +1123,34 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
      */
     const isStaff = isPlatformOwner || isElevated;
     if (isStaff) {
+      /**
+       * STAFF GET THROUGH — BUT AN ADMIN IS NOT THE OWNER.
+       *
+       * `isElevated` folds `admin` and `management` in with `owner`, and this
+       * returned on the spot, so an administrator held the platform owner's
+       * route access: companies, Team & Access, access control, cohorts and
+       * pricing, refunds, bank accounts, every one of them a typed path away.
+       *
+       * Eric, 2026-12-05: an admin gets *"a button to bring them to each
+       * section they have access to"* — which only means anything if the
+       * sections they do NOT have access to are actually shut. The list is
+       * `OWNER_ONLY_ROUTES`, and the launcher on their dashboard is generated
+       * from its other half, so the menu cannot offer what this refuses.
+       */
+      const ownerAccountRoles = ['owner', 'master_admin', 'platform_owner', 'business_owner'];
+      const isOwnerAccount = isPlatformOwner || ownerAccountRoles.includes(accountType);
+      if (!isOwnerAccount && isOwnerOnlyRoute(currentPath)) {
+        console.warn(
+          '⛔ [ProtectedRoutes] Owner-only route refused to an administrator:',
+          currentPath, 'accountType:', accountType,
+        );
+        setRedirecting(true);
+        /* Their own dashboard, which carries the alerts and every section they
+           may open. Not the landing page — they are staff, signed in, and
+           asking for one page too far is not a reason to put them outside. */
+        window.location.href = `/${ADMIN_HOME}`;
+        return;
+      }
       console.log('👑 [ProtectedRoutes] Staff — full access to:', currentPath);
       return;
     }

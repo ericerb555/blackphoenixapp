@@ -9,20 +9,32 @@ import { useUser } from '../lib/user-context';
 import { UserRole, getRoleDisplayName, getRoleColor } from '../lib/rbac';
 import { useAuth } from '../contexts/AuthContext';
 import { NavigationContext } from '../App';
+import { ADMIN_HOME } from '../lib/adminAccess';
 
 const OWNER_EMAILS = ['ericerb555@proton.me'];
 
 export function RoleSwitcher() {
   const { user, switchRole, login } = useUser();
-  const { isOwner, isAdmin, user: authUser } = useAuth();
+  const { isOwner, user: authUser } = useAuth();
   const { navigate } = useContext(NavigationContext);
   const [isOpen, setIsOpen] = useState(false);
 
-  // Hard block — never show to non-owner/non-admin users. The email fallback
-  // keeps the real Platform Owner available while ownership tables load or are
-  // temporarily unavailable.
+  /**
+   * THE OWNER, AND ONLY THE OWNER.
+   *
+   * Eric, 2026-12-05: *"the owner is the only one with the role switcher this
+   * is really just for testing."*
+   *
+   * This read `isOwner || isAdmin`, and `isOwner` was itself set true for
+   * admins, so an administrator could preview every portal as somebody else.
+   * It is a testing tool for whoever owns the platform — not a capability an
+   * administrator holds.
+   *
+   * The email fallback stays: it keeps the real Platform Owner available while
+   * the server's answer is still in flight.
+   */
   const authEmail = String(authUser?.email || '').trim().toLowerCase();
-  const canUse = isOwner || isAdmin || OWNER_EMAILS.includes(authEmail);
+  const canUse = isOwner || OWNER_EMAILS.includes(authEmail);
 
   /*
    * Supabase sign-in and the legacy preview context load independently.
@@ -59,7 +71,11 @@ export function RoleSwitcher() {
   // Map roles to their portal routes (no leading slash — navigate() handles that)
   const rolePortalMap: Record<UserRole, string> = {
     [UserRole.PLATFORM_OWNER]: 'unified-dashboard',
-    [UserRole.ADMIN]: 'admin-portal',
+    /* An administrator's home is the employee portal with the admin tabs on
+       it, not the dispatch screen — which is now one of the buttons there.
+       Previewing as Admin has to land where an administrator actually lands,
+       or the testing tool tests something nobody sees. */
+    [UserRole.ADMIN]: ADMIN_HOME,
     [UserRole.TERRITORY_ADMIN]: 'territory-portal',
     [UserRole.VENDOR]: 'vendor-portal',
     [UserRole.ADVERTISER]: 'advertiser-portal',

@@ -291,7 +291,20 @@ export const pageMap: Record<string, React.ComponentType<any> | React.LazyExotic
   "dashboard":                  UnifiedDashboard,
   "unified-dashboard":          UnifiedDashboard,
   "master-admin-dashboard":     MasterAdminDashboard,
-  "admin-dashboard":            OwnersDashboard,
+  /**
+   * An administrator's dashboard is the employee portal.
+   *
+   * Both of these rendered `OwnersDashboard` — the owner's control centre,
+   * which has no role check in it — so "the admin dashboard" and "the owner
+   * dashboard" were the same twenty-one tabs under four names. An admin is an
+   * employee with an admin badge: their home is their own work, with the admin
+   * alerts and a button to each section they may open mounted onto it.
+   *
+   * `admin-advanced-dashboard` keeps pointing at the owner's screen and is
+   * listed in `OWNER_ONLY_ROUTES`, so it is now actually owner-only rather
+   * than owner-only in name.
+   */
+  "admin-dashboard":            EmployeePortalView,
   "admin-advanced-dashboard":   OwnersDashboard,
   "owners-dashboard":           OwnersDashboard,
   "product-catalog":            ProductCatalogAdmin,

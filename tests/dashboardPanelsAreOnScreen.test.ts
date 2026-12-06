@@ -110,7 +110,11 @@ test('THE RECEIPTS TAB IS REACHABLE — union, nav and content', () => {
   const portal = readFileSync('src/app/components/portals/EmployeePortalView.tsx', 'utf8')
     .split('\r\n').join('\n');
 
-  assert.match(portal, /'messages' \| 'guide' \| 'receipts'>/,
+  /* The union has to ALLOW it — not end with it. This read
+     /'messages' \| 'guide' \| 'receipts'>/, which pinned `receipts` to the last
+     position, so adding the administrator's two tabs after it failed a test
+     about receipts. The question is membership. */
+  assert.match(portal, /const \[activeTab, setActiveTab\] = useState<[^>]*\| 'receipts'/,
     'the activeTab union has to allow it');
   assert.match(portal, /\{ id: 'receipts', label: 'Receipts', icon: ReceiptIcon \},/,
     'the nav has to offer it');

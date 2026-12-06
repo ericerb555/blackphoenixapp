@@ -26,6 +26,7 @@ import { PortalDocumentVault } from './PortalDocumentVault';
 import { useAuth } from '../../contexts/AuthContext';
 import AddJobPhotosButton from '../AddJobPhotosButton';
 import { API_BASE_URL } from '../../lib/apiConfig';
+import { ADMIN_HOME } from '../../lib/adminAccess';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -65,7 +66,7 @@ interface AdminPortalViewProps {
 }
 
 export default function AdminPortalView({ onNavigate }: AdminPortalViewProps) {
-  const { session } = useAuth();
+  const { session, isOwner } = useAuth();
   const [activeTab, setActiveTab] = useState<'overview' | 'create-portal' | 'sent-invites' | 'dispatch' | 'plans' | 'alerts' | 'customer-service' | 'employee-support' | 'investments' | 'documents' | 'guide' | 'review-queue'>('overview');
 
   /**
@@ -424,24 +425,38 @@ export default function AdminPortalView({ onNavigate }: AdminPortalViewProps) {
               </div>
               <div>
                 <h1 className="text-3xl font-bold text-white">Admin Command Center</h1>
-                <p className="text-gray-400 mt-1">Platform Owner Dashboard — Full System Access</p>
+                {/* An administrator reaches this screen from the button on
+                    their own dashboard, so it can no longer announce itself as
+                    the platform owner's with full system access — it is
+                    neither of those things for them. */}
+                <p className="text-gray-400 mt-1">
+                  {isOwner
+                    ? 'Platform Owner Dashboard — Full System Access'
+                    : 'Dispatch, customer service and employee support'}
+                </p>
               </div>
             </div>
             <div className="flex items-center gap-3">
+              {/* Back to WHOSE portal. Both of these went to the owner's
+                  screens, which for an administrator now means bouncing off
+                  the gate in App.tsx and landing on the employee portal with
+                  no explanation. They go there directly instead. */}
               <button
-                onClick={() => onNavigate('owners-dashboard')}
+                onClick={() => onNavigate(isOwner ? 'owners-dashboard' : ADMIN_HOME)}
                 className="flex items-center gap-2 px-4 py-2.5 bg-[#2A2A2A] hover:bg-[#333] text-gray-200 rounded-xl transition-colors border border-[#3A3A3A]"
               >
                 <ArrowLeft className="w-4 h-4" />
                 Back to Portal
               </button>
-              <button
-                onClick={() => onNavigate('unified-dashboard')}
-                className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white rounded-xl transition-colors font-semibold"
-              >
-                <LayoutDashboard className="w-4 h-4" />
-                Command Center
-              </button>
+              {isOwner && (
+                <button
+                  onClick={() => onNavigate('unified-dashboard')}
+                  className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white rounded-xl transition-colors font-semibold"
+                >
+                  <LayoutDashboard className="w-4 h-4" />
+                  Command Center
+                </button>
+              )}
             </div>
           </div>
 
@@ -473,15 +488,21 @@ export default function AdminPortalView({ onNavigate }: AdminPortalViewProps) {
           <div className="flex gap-6 overflow-x-auto">
             {[
               { id: 'overview', label: 'Overview', icon: Activity },
-              { id: 'create-portal', label: 'Create Portal', icon: UserCheck },
-              { id: 'sent-invites', label: 'Sent Invites', icon: Send },
+              /* Inviting a portal into existence and the investor book are the
+                 owner's, the same way `portal-creation`, `portal-access` and
+                 `investment-management` are owner-only routes. An
+                 administrator gets the operational tabs. */
+              ...(isOwner ? [
+                { id: 'create-portal', label: 'Create Portal', icon: UserCheck },
+                { id: 'sent-invites', label: 'Sent Invites', icon: Send },
+              ] : []),
               { id: 'dispatch', label: 'Dispatch Center', icon: ClipboardList, badge: workOrders.filter(w => w.status === 'unassigned').length },
               { id: 'plans', label: 'Maintenance Plans', icon: Wrench },
               { id: 'alerts', label: 'System Alerts', icon: Bell },
               { id: 'review-queue', label: 'Waiting for Approval', icon: CheckCircle },
               { id: 'customer-service', label: 'Customer Service', icon: MessageSquare },
               { id: 'employee-support', label: 'Employee Support', icon: HeadphonesIcon },
-              { id: 'investments', label: 'Investments', icon: DollarSign },
+              ...(isOwner ? [{ id: 'investments', label: 'Investments', icon: DollarSign }] : []),
               { id: 'documents', label: 'Documents', icon: FileText },
               { id: 'guide', label: 'Portal Guide', icon: ClipboardList },
             ].map(tab => (
@@ -513,8 +534,10 @@ export default function AdminPortalView({ onNavigate }: AdminPortalViewProps) {
       {/* Content */}
       <div className="max-w-7xl mx-auto px-6 py-8">
         {/* Create Portal Tab — provision any portal + optional full-access trial */}
-        {activeTab === 'create-portal' && <CreatePortalPanel />}
-        {activeTab === 'sent-invites' && <SentInvitesPanel />}
+        {/* Guarded on the role as well as the tab: a tab is a value in state,
+           and a hidden tab is not a closed door on its own. */}
+        {isOwner && activeTab === 'create-portal' && <CreatePortalPanel />}
+        {isOwner && activeTab === 'sent-invites' && <SentInvitesPanel />}
 
         {/* Maintenance Plans Tab — searchable records tied to hours, gift cards, promos & offers */}
         {activeTab === 'plans' && <PlansRecordsPanel />}
@@ -530,7 +553,7 @@ export default function AdminPortalView({ onNavigate }: AdminPortalViewProps) {
         )}
         {activeTab === 'guide' && <PortalFeatureGuide portal="admin" />}
 
-        {activeTab === 'investments' && <InvestmentTab portalType="admin" />}
+        {isOwner && activeTab === 'investments' && <InvestmentTab portalType="admin" />}
 
         {activeTab === 'documents' && <PortalDocumentVault session={session} accent="orange" />}
 

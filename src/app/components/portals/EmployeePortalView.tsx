@@ -4,7 +4,7 @@ import { MessagesTab, MessagesBell, MessagesTabBadge, usePortalMessages } from '
 import MaintenancePlanTracker from './MaintenancePlanTracker';
 import PlanBuilderTab from './PlanBuilderTab';
 import InvestmentTab from './InvestmentTab';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useContext } from 'react';
 import { toast } from 'sonner';
 import TimeOffPanel from '../schedule/TimeOffPanel';
 
@@ -14,7 +14,8 @@ import {
   ArrowUpRight, ClipboardList, CheckCircle, Calendar,
   Target, FileText, Download, ChevronRight, Search, Filter,
   Home, BarChart3, Award, Sparkles, DollarSign, AlertTriangle,
-  Receipt as ReceiptIcon
+  Receipt as ReceiptIcon, Shield, Truck, HardHat, Wrench,
+  Users as UsersIcon, Building2, Package as PackageIcon,
 } from 'lucide-react';
 import { ChartContainer } from '../ChartContainer';
 import { PrimaryButton } from '../ui/button/PrimaryButton';
@@ -28,12 +29,49 @@ import AddJobPhotosButton from '../AddJobPhotosButton';
 import PortalSettings from './PortalSettings';
 import { API_BASE_URL } from '../../lib/apiConfig';
 import { useAuth } from '../../contexts/AuthContext';
+import { NavigationContext } from '../../App';
+import AdminAlertsPanel from '../AdminAlertsPanel';
+import { ADMIN_SECTIONS, ADMIN_SECTION_GROUPS } from '../../lib/adminAccess';
+
+/**
+ * An icon per admin section, keyed by route.
+ *
+ * Kept here rather than in `adminAccess.ts` so that file stays free of
+ * imports — it is policy, and the test imports it directly under node. Named
+ * imports rather than a lookup into lucide's whole `icons` object, so the
+ * bundle still carries only these.
+ */
+const SECTION_ICONS: Record<string, typeof Home> = {
+  'admin-alerts': AlertTriangle,
+  'work-request-hub': ClipboardList,
+  'messages': MessageSquare,
+  'work-board': Target,
+  'master-schedule': Calendar,
+  'admin-portal': Truck,
+  'job-tracking-hub': HardHat,
+  'pipeline': BarChart3,
+  'service-scheduling': Calendar,
+  'customers': UsersIcon,
+  'unified-crm': UsersIcon,
+  'reviews': Star,
+  'portal-management': Building2,
+  'quote-prep': FileText,
+  'estimates': FileText,
+  'invoices': ReceiptIcon,
+  'purchase-orders': PackageIcon,
+  'job-financial-tracker': DollarSign,
+  'materials-center': PackageIcon,
+  'supplier-management-hub': Truck,
+  'pricing-settings': Wrench,
+  'hr-employee-hub': UsersIcon,
+  'time-tracking': Clock,
+};
 
 export default function EmployeePortalView() {
   
   // Messages system
   const { unread: unreadMessages, clearUnread } = usePortalMessages('', '');
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'tasks' | 'timesheet' | 'documents' | 'plan-tracker' | 'plan-builder' | 'performance' | 'referrals' | 'investments' | 'messages' | 'guide' | 'receipts'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'tasks' | 'timesheet' | 'documents' | 'plan-tracker' | 'plan-builder' | 'performance' | 'referrals' | 'investments' | 'messages' | 'guide' | 'receipts' | 'admin-alerts' | 'admin-sections'>('dashboard');
   const [showPortalSettings, setShowPortalSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'account' | 'notifications'>('account');
 
@@ -50,7 +88,35 @@ export default function EmployeePortalView() {
   // orders must equal the hours actually clocked. The server enforces that; this
   // screen's job is to make the gap visible while it is being corrected.
   // ---------------------------------------------------------------------------
-  const { user, session } = useAuth();
+  const { user, session, isAdmin } = useAuth();
+  /**
+   * THE ADMIN BADGE ON AN EMPLOYEE'S DASHBOARD.
+   *
+   * Eric, 2026-12-05: *"an admin should have a employee dash board and then be
+   * able to access any things the are allowed to from that spot ... they
+   * should have all the admin alerts in that screen as a admion employee ...
+   * they should have a button to bring them to each section they have access
+   * to."*
+   *
+   * Before this, an administrator signing in landed on `owners-dashboard` —
+   * the owner's control centre, twenty-one tabs with no role check in the
+   * file. They now land here, on their own work: shifts, timesheet, the work
+   * orders assigned to them. These two extra tabs are what makes them an
+   * ADMIN employee rather than just an employee:
+   *
+   *   admin-alerts     the whole `AdminAlertsPanel`, the same one the owner
+   *                    reads, badged with its own unread count
+   *   admin-sections   a button to each section they may open, generated from
+   *                    `ADMIN_SECTIONS` — the other half of the list that
+   *                    `App.tsx` gates on, so the buttons cannot offer a page
+   *                    the gate will refuse
+   *
+   * The owner sees them too. Nothing is taken from him; his own home is still
+   * the Command Center, and when he opens his employee portal the alerts are
+   * there rather than only on another screen.
+   */
+  const { navigate } = useContext(NavigationContext);
+  const [adminAlertCount, setAdminAlertCount] = useState(0);
   const [employee, setEmployee] = useState<any>(null);
   const [activeEntry, setActiveEntry] = useState<any>(null);
   const [entries, setEntries] = useState<any[]>([]);
@@ -497,6 +563,14 @@ export default function EmployeePortalView() {
           <nav className="flex flex-nowrap gap-2 sm:gap-1 -mb-px overflow-x-auto">
             {[
               { id: 'dashboard', label: 'Dashboard', icon: Home },
+              /* An administrator's two, straight after their own dashboard so
+                 the alerts are reachable without scrolling the row. Spread in
+                 rather than filtered out, so an ordinary employee's portal is
+                 byte-for-byte the row it was. */
+              ...(isAdmin ? [
+                { id: 'admin-alerts', label: 'Admin Alerts', icon: AlertTriangle, badge: adminAlertCount },
+                { id: 'admin-sections', label: 'Admin', icon: Shield },
+              ] : []),
               { id: 'schedule', label: 'Schedule', icon: Calendar },
               { id: 'tasks', label: 'Tasks', icon: ClipboardList },
               { id: 'timesheet', label: 'Timesheet', icon: Clock },
@@ -531,6 +605,11 @@ export default function EmployeePortalView() {
                 >
                   <Icon className="w-4 h-4" />
                   {tab.label}
+                  {'badge' in tab && Number(tab.badge) > 0 && (
+                    <span className="ml-1 rounded-full bg-[#ea580c] px-2 py-0.5 text-[11px] font-bold leading-none text-white">
+                      {Number(tab.badge)}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -542,6 +621,83 @@ export default function EmployeePortalView() {
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {/* Dashboard Tab */}
         {activeTab === 'guide' && <PortalFeatureGuide portal="employee" />}
+
+        {/*
+          THE ADMIN ALERTS, IN THIS SCREEN.
+
+          The panel itself, not a summary of it and not a link to it — the same
+          component the owner's dashboard mounts, so an approved quote waiting
+          on a contract is actioned from here. It reports its unread count back
+          up for the tab badge rather than being counted a second time.
+
+          Guarded on `isAdmin` as well as the tab, because a tab is a value in
+          state: without the guard, anything that set it would render the
+          panel. The panel's own server calls are refused to a non-admin, but a
+          screen that renders and then fails is a worse answer than a screen
+          that does not render.
+        */}
+        {isAdmin && activeTab === 'admin-alerts' && (
+          <AdminAlertsPanel onNavigate={navigate} onCountChange={setAdminAlertCount} />
+        )}
+
+        {/*
+          A BUTTON TO EACH SECTION THEY HAVE ACCESS TO.
+
+          Generated from `ADMIN_SECTIONS`, which is the same file `App.tsx`
+          gates on. That is the whole point of it living in one place: a
+          launcher written by hand drifts from the gate, and the first anybody
+          hears of it is a button that bounces them back here.
+        */}
+        {isAdmin && activeTab === 'admin-sections' && (
+          <div className="space-y-8">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#ea580c] to-orange-700">
+                <Shield className="h-5 w-5 text-white" />
+              </div>
+              <div>
+                <h2 className="text-2xl font-bold text-white">Admin sections</h2>
+                <p className="mt-1 text-sm text-gray-400">
+                  Everything you can open. The owner keeps company ownership, who may
+                  sign in, what things cost, and where the money lands.
+                </p>
+              </div>
+            </div>
+
+            {ADMIN_SECTION_GROUPS.map(group => {
+              const sections = ADMIN_SECTIONS.filter(entry => entry.group === group);
+              if (sections.length === 0) return null;
+              return (
+                <section key={group}>
+                  <h3 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-gray-500">
+                    {group}
+                  </h3>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {sections.map(entry => {
+                      const SectionIcon = SECTION_ICONS[entry.route] || Shield;
+                      return (
+                        <button
+                          key={entry.route}
+                          type="button"
+                          onClick={() => navigate(entry.route)}
+                          className="group flex min-h-[88px] items-start gap-3 rounded-xl border border-[#2A2A2A] bg-[#1A1A1A] p-4 text-left transition-colors hover:border-[#ea580c]/50 hover:bg-[#1F1F1F]"
+                        >
+                          <SectionIcon className="mt-0.5 h-5 w-5 flex-shrink-0 text-[#ea580c]" />
+                          <span className="min-w-0">
+                            <span className="block font-semibold text-white">{entry.label}</span>
+                            <span className="mt-0.5 block text-xs leading-5 text-gray-400">
+                              {entry.description}
+                            </span>
+                          </span>
+                          <ChevronRight className="mt-0.5 h-4 w-4 flex-shrink-0 text-gray-600 transition-colors group-hover:text-[#ea580c]" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        )}
 
         {activeTab === 'dashboard' && (
           <div className="space-y-6">

@@ -16,6 +16,7 @@ import SignUpOptionsModal from '../components/SignUpOptionsModal';
 import phoenixLogo from '../../imports/BPB_phoenix_full_color_logo.png';
 import { consumeReturnTo } from '../lib/returnTo';
 import { API_BASE_URL } from '../lib/apiConfig';
+import { ADMIN_HOME } from '../lib/adminAccess';
 
 interface LoginProps {
   onNavigate: (page: string) => void;
@@ -274,11 +275,27 @@ export default function Login({ onNavigate }: LoginProps) {
       }
 
       // Navigate immediately — no polling, reloads, or duplicate redirects.
-      const elevatedRoles = ['admin', 'owner', 'master_admin', 'management'];
+      /**
+       * AN ADMIN IS AN EMPLOYEE WITH AN ADMIN BADGE, SO THEY LAND WHERE AN
+       * EMPLOYEE LANDS.
+       *
+       * Eric, 2026-12-05: *"an admin should have a employee dash board and
+       * then be able to access any things the are allowed to from that spot."*
+       *
+       * This sent them to `owners-dashboard` — the owner's control centre, all
+       * twenty-one tabs of it, companies and refunds and access control
+       * included, with no role check anywhere in that file. The employee
+       * portal is their own work (shifts, timesheet, assigned work orders) and
+       * it carries the admin alerts and a button to every section they may
+       * open; `src/app/lib/adminAccess.ts` is the list behind both.
+       *
+       * The owner is unchanged: still the Command Center.
+       */
+      const adminRoles = ['admin', 'management'];
       if (isPlatformOwner) {
         navigateOnce('unified-dashboard');
-      } else if (elevatedRoles.includes(String(profile.accountType || '').toLowerCase())) {
-        navigateOnce('owners-dashboard');
+      } else if (adminRoles.includes(String(profile.accountType || '').toLowerCase())) {
+        navigateOnce(ADMIN_HOME);
       } else {
         const portalRoutes: Record<string, string> = {
           customer: 'customer-portal-app',

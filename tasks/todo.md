@@ -13131,3 +13131,176 @@ periodic anything.
 ## Status
 
 PLAN ONLY — not started.
+
+---
+
+# PLAN — the admin dashboard is the owner's dashboard, and it should be an employee's
+
+Eric, 2026-12-05: *"we really need to clean up what the admin dash board is an
+admin should have a employee dash board and then be able to access any things
+the are allowed to from that spot. the should have all the admin alerts in that
+screen as a admion employee"*
+
+## What is there today — verified, not assumed
+
+| route | renders | who gets it |
+|---|---|---|
+| `admin-dashboard` | `OwnersDashboard` | admin |
+| `admin-advanced-dashboard` | `OwnersDashboard` | admin |
+| `owners-dashboard` | `OwnersDashboard` | **where Login sends an admin** |
+| `settings` | `OwnersDashboard` | admin |
+| `admin-portal` | `AdminPortalView` (1125 lines) | nothing routes here but a tile |
+| `admin-alerts` | 18-line wrapper around `AdminAlertsPanel` | admin |
+| `employee-portal` | `EmployeePortalView` (1400 lines) | employees — and admins pass the gate already |
+
+**There is no admin dashboard.** There is the owner's one, handed to admins:
+
+- `Login.tsx:277` — `['admin','owner','master_admin','management']` → `owners-dashboard`.
+- `OwnersDashboard.tsx` has **21 tabs and not one role check**: companies,
+  Team & Access, access-control, financials, refunds, insurance, tips,
+  transfers, plans, trash-rates, on-call-pricing, tier-features, modules,
+  settings, users.
+- `App.tsx:1040` — `isElevated` folds `admin` in with `owner`, and `:1124`
+  returns with no further check. An admin has **the platform owner's route
+  access**, every page, by typing the path.
+- `AuthContext.tsx:127` — `if (json.isPlatformOwner || json.isAdmin)
+  setIsOwner(true)`. On the client an admin **is** the owner. The server
+  already tells the two apart (`/me/permissions` returns `isPlatformOwner`,
+  `isAdmin` and `role` separately); the client throws the distinction away.
+
+### What already exists and does not need building
+
+- `EmployeePortalView` is real and server-backed — punch in/out against a
+  booked job, timesheet with per-work-order allocation, my work orders, today's
+  appointments, receipts, documents, schedule, messages. An admin with no
+  `time_employee:` record still renders (name falls back to the token) and the
+  server creates the timesheet on their first punch (`ensureOwnTimesheet`).
+- `AdminAlertsPanel` (1607 lines) — approved quotes awaiting a contract,
+  work-request alerts, reviews, follow-ups. Self-contained, server-backed, **no
+  owner gate**. Already mounted in four places.
+- `AdminPortalView` (1125 lines) — alerts, dispatch against live endpoints,
+  customer service, employee support, review queue. Built; reached only from a
+  `UnifiedDashboard` tile and the owner's RoleSwitcher.
+- `rbac.ts:115` already states what an admin is — ten `admin.*` permissions:
+  view all work orders, dispatch employees, assign work orders, manage
+  schedules, view all customers, view analytics, manage messages, approve work
+  orders, manage invoices, view employees. **Nothing reads them.**
+  `hasPermission` has no caller anywhere in the app.
+
+### Who this affects, in production
+
+One admin account (`76c16ef5…`), one owner, two employees, one of each of
+vendor/tenant/customer. So narrowing admin access touches exactly one real
+person, and that person currently holds the keys to refunds and access control.
+
+## The shape
+
+An admin is an **employee with an admin badge**. Their home is the employee
+dashboard; the admin work hangs off it.
+
+## Steps
+
+**A1 — stop telling the client an admin is the owner.**
+`AuthContext.tsx:127`: `setIsOwner(true)` only for `json.isPlatformOwner`; add
+an `isAdminStaff` flag from `json.isAdmin`. Everything that reads `isOwner`
+keeps working for Eric; admins stop seeing owner-level controls. Smallest
+change with the largest effect, and it must land first or every later gate is
+decorative.
+
+**A2 — one named list of what an admin may reach.**
+New `src/app/lib/adminAccess.ts`: `ADMIN_ROUTES` (what an admin opens) and
+`OWNER_ONLY_ROUTES` (what they do not), derived from `rbac.ts`'s existing
+`admin.*` set so the permissions finally mean something. `App.tsx`'s
+`ProtectedRoutes` splits `isStaff` into owner-and-admin: an admin asking for an
+owner-only path is sent to their own dashboard, not refused to the landing page.
+A test asserts the two lists are disjoint and that every owner-only route is
+named — the same both-halves shape `tests/portalRouteGrants.test.ts` uses.
+
+**A3 — the admin's home is the employee dashboard.**
+`Login.tsx`: `admin`/`management` → `employee-portal`, not `owners-dashboard`.
+`routes.tsx`: `admin-dashboard` and `admin-advanced-dashboard` stop pointing at
+`OwnersDashboard`. `owners-dashboard` and `settings` stay as they are — owner
+only, now actually enforced by A2.
+
+**A4 — the admin badge on that screen: alerts first.**
+`EmployeePortalView` gains, only when the account is admin-or-above:
+- an **Alerts** tab rendering `<AdminAlertsPanel />` whole — all the admin
+  alerts, in that screen, which is the literal ask — with the unread count as a
+  badge on the tab so it is visible without opening it;
+- an **Admin** tab rendering `AdminPortalView`'s dispatch / customer service /
+  employee support / review queue. `AdminPortalView` takes a `scope` prop
+  (`'owner' | 'admin'`) that hides its owner-only tabs (create-portal,
+  sent-invites, plans, investments) and suppresses its page chrome when it is
+  mounted inside the portal. Reused, not copied — and it stops being a screen
+  nothing reaches.
+- a **launcher** on the admin tab: the `ADMIN_ROUTES` from A2, grouped, so
+  "access anything they are allowed to from that spot" is one list derived from
+  the gate rather than a hand-written menu that drifts from it.
+
+**A5 — the owner keeps everything.**
+Eric lands where he lands now (`unified-dashboard`). Nothing moves for him. The
+employee tabs an admin sees are additive, so his own employee portal is
+unchanged.
+
+## What this deliberately does not do
+
+- No new dashboard page. Three screens already exist; this wires them.
+- No schema change, no server change. `/me/permissions` already answers the
+  question; `ensureOwnTimesheet` already handles an admin with no timesheet.
+- No write to any live record.
+
+## The one decision that changes the work
+
+Where the admin line falls. Proposed: an admin gets work, customers and the
+day-to-day money document (quotes, invoices, job tracking, dispatch, schedule,
+work board, CRM, materials, purchase orders). The owner keeps companies,
+Team & Access / access control, cohorts and pricing, financials, refunds,
+insurance, tips, transfers, tier features, module manager, Phoenix, and
+platform settings.
+
+## What Eric decided
+
+Eric, 2026-12-05: *"they should have a button to bring them to each section they
+have access to but the owner is the only one with the role switcher this is
+really just for testing."*
+
+So: broad access, minus the owner's platform controls — the line as proposed
+above — a button per section, and `RoleSwitcher` restricted to the owner. It
+read `isOwner || isAdmin`, and `isOwner` was itself true for admins, so an
+administrator could preview every portal as somebody else.
+
+## Status
+
+DONE, except for one thing that needs Eric signed in.
+
+- A1 `AuthContext` — `setIsOwner` only on `isPlatformOwner`; `isAdminStaff` holds
+  the server's `isAdmin`.
+- A2 `src/app/lib/adminAccess.ts` — `ADMIN_SECTIONS` (23 sections, six groups)
+  and `OWNER_ONLY_ROUTES` (36 routes). `App.tsx` gates on it.
+- A3 `Login.tsx` sends `admin`/`management` to `employee-portal`;
+  `routes.tsx` points `admin-dashboard` at the employee portal.
+- A4 `EmployeePortalView` — an **Admin Alerts** tab mounting the whole
+  `AdminAlertsPanel`, badged from a count the panel now reports upward rather
+  than a second fetch, and an **Admin** tab of section buttons generated from
+  `ADMIN_SECTIONS`.
+- A5 the owner is unchanged — still the Command Center, still every route.
+- `RoleSwitcher` is the owner's alone, and previewing as Admin now lands on the
+  admin's real home rather than `admin-portal`.
+- `AdminPortalView` stops announcing itself as the Platform Owner's to an
+  administrator, sends them back to their own portal, and hides Create Portal,
+  Sent Invites and Investments from them. It is also now actually reached — by
+  the Dispatch button — having been built and routed to by almost nothing.
+
+### Verified
+
+`npm run precommit`: 5355 tests / 0 failed, typecheck app 275 (baseline lowered
+276 → 275, this change removed one), server 82, harness 0, smoke 393 rendered /
+0 threw — `employee-portal` and `admin-dashboard` among them.
+
+### NOT verified, and it needs Eric
+
+The admin-only half cannot be seen without an admin session, and the smoke
+harness renders signed out. Production holds exactly one admin account
+(`76c16ef5…`, no `time_employee:` record — the server creates one on their
+first punch). **Eric: sign in as that account, or preview as Admin from the role
+switcher, and check the two tabs are there.**
