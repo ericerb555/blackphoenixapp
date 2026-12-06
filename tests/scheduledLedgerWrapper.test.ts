@@ -154,3 +154,55 @@ test('every job declaring writesLedger has a call that actually records it', () 
     }
   }
 });
+
+/* ── a person pressing a button must not answer for the clock ─────────────── */
+
+/**
+ * Two of these jobs can be run by hand as well as by the scheduler:
+ * `exchange-upkeep` from its control page, and
+ * `compliance-expiry-reminders` by any administrator.
+ *
+ * `reconcile()` asks "has this job succeeded inside its patience window" and
+ * the needs-you feed answers from it. So a ledger row written because somebody
+ * pressed a button marks the job healthy — and a schedule that had stopped
+ * firing would look alive for exactly as long as anybody kept pressing. The
+ * watcher would be reporting green about something it was not watching.
+ *
+ * exchangeUpkeepRoutes already had the idea, for its own private log: "a
+ * person pressing the button looks exactly like a clock that is working."
+ */
+test('exchange-upkeep records only the scheduled run, not a hand run', () => {
+  const src = readFileSync('supabase/functions/server/exchangeUpkeepRoutes.tsx', 'utf8');
+
+  /* The guard, before the wrapper is reached at all. */
+  assert.match(src, /if \(reason !== SCHEDULED_REASON\) return runUpkeepInner\(reason\);/);
+
+  /* One constant, used by the cron caller and the guard — a second spelling
+     would silently stop the ledger recording anything. */
+  assert.match(src, /const SCHEDULED_REASON = "scheduled";/);
+  assert.match(src, /runUpkeep\(SCHEDULED_REASON\)/);
+
+  /* And the hand paths still pass something else, so the guard has work to do. */
+  assert.match(src, /runUpkeep\("by hand"\)/);
+  assert.match(src, /runUpkeep\("control page"\)/);
+
+  /* The by-hand routes must not have grown their own recordedCronRun call. */
+  const calls = src.split('recordedCronRun(').length - 1;
+  assert.equal(calls, 1, 'exactly one place records this job');
+});
+
+test('compliance reminders record only the scheduled run', () => {
+  const src = readFileSync('supabase/functions/server/index.tsx', 'utf8');
+  /* The HANDLER, not the first mention of the path — it is also named in the
+     auth-tier list far above, and slicing from there reads the wrong code. */
+  const start = src.indexOf("app.post('/make-server-3eae23a6/compliance/run-reminders'");
+  assert.ok(start > 0, 'the route has gone');
+  const route = src.slice(start, start + 8000);
+
+  /* The scheduler is told apart from the administrator, and the recording
+     branches on it rather than on anything in the request body. */
+  assert.match(route, /const bySchedule = Boolean\(secret && offered === secret\)/);
+  assert.match(route, /bySchedule[\s\S]{0,200}recordedCronRun\(\s*'compliance-expiry-reminders'/);
+  /* The work itself is the same either way — only the recording differs. */
+  assert.match(route, /: await runReminders\(\)/);
+});
