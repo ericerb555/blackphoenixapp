@@ -167,6 +167,60 @@ That also sets the bar for item 3: the library is not finished when it covers a
 typical job, it is finished when it covers the ones that are not typical, which
 is where the forgotten drywell lives.
 
+## The pricing model this settles on — decided 2026-12-05
+
+Eric: *"i want to be 10 percent over average"*, and when asked whether siding is
+subbed or self-performed: *"sub it out, we do some ourselves"*.
+
+Those two answers together resolve a tension that was about to be built in
+wrong, so the reasoning is written out rather than just the rule.
+
+### Price comes from the market. Cost depends on who does the work.
+
+```
+LINE PRICE  = market unit price x 1.10        <- the same either way
+OUR COST    = the sub's bid            (subbed out)
+            = hours x wage + burden    (self-performed)
+MARGIN      = price - cost
+```
+
+The customer is charged the same for siding whether a sub hangs it or our own
+crew does. What changes is what it costs us, and therefore what we make. That
+is the right way round: doing the work ourselves earns more, rather than
+quoting the customer less.
+
+### Why hours must NOT be used to hit the price
+
+`hoursPer` is productivity. It also drives scheduling, crew capacity and job
+costing, and [[examine-every-finished-job-to-correct-hours]] says finished jobs
+correct it. So if hours were back-solved to land on a price, the next finished
+job would "correct" them and move the customer's price as a side effect. Hours
+stay honest; the market price carries the ten percent.
+
+It also avoids counting the uplift twice. Labour rates were set on 2026-12-05
+to market + 10%; if a unit price derived from those rates were then marked up
+10% again, every self-performed line would quietly be 21% over market.
+
+### What that needs that does not exist yet
+
+- **A market unit-price book.** `deck_price_book:global` is the right shape — a
+  `prices` map, written by an existing admin route — but it is deck-specific
+  and, checked 2026-12-05, **has never been written: zero entries**. This needs
+  to be general, one entry per task, holding the MARKET unit price. Siding's
+  first entry is $4.50/sqft, read off the Haverhill sheet.
+- **`bidOut` driving cost, not price.** `ScopeLine` already carries `bidOut`
+  and `bidAmount`. They should decide what the line COSTS us, and never what it
+  is sold for.
+- **Hours, separately, for the trades we self-perform.** Still needed — just
+  not for pricing.
+
+### The open number
+
+Siding market labour is $4.50/sqft, so the price is $4.95. How long a square
+actually takes our crew is still unanswered, and it decides the margin rather
+than the price — at 0.05 hr/sqft the effective recovery is about $99/hr against
+a $65 rate, which is the gap worth knowing.
+
 ## What this does not address
 
 The uploaded plan and photo path — see
