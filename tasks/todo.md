@@ -13419,9 +13419,26 @@ opt-in.
 3. **R3 — per-account feature grant.** Extend the invite to carry what they get,
    **resolved server-side from the catalogue**, never from the client. This is
    the only genuinely new code in the plan.
-4. **R4 — the sell/market catalogue.** One read-only panel: every audience,
-   every tier, every feature, priced from `plan_tier:` — and where the seven
-   sources disagree, showing that they disagree rather than picking one.
+4. **R4 — the sell/market catalogue, EDITABLE.** Eric chose editable over
+   read-only. That is workable without creating an eighth price source, on one
+   condition: **it edits `plan_tier:` records and nothing else.** Those are the
+   one ladder with a Stripe price behind it (6 rows in production), so editing
+   them is editing the single source, not adding to it.
+
+   The honest catch, and it is his own rule that creates it: *change it once and
+   it is true everywhere.* Today it would not be. Six other surfaces carry their
+   own numbers, so saving a new price in the catalogue would change what
+   checkout charges while `config/subscriptionPlans.ts`, `DealsOffersSection`,
+   `PropertyAIStudio`, `InvestmentTab`, `PORTAL_UPGRADE_PRICES` and
+   `serviceProviders`' lead-routing ladder all went on showing the old one — and
+   #2 is the map checkout **validates against**, so a price edited in only one
+   place can be refused as "invalid plan or price" at the moment someone pays.
+
+   So R4 carries the money-critical half of U3 with it: point
+   `PORTAL_UPGRADE_PRICES` (#2) and `SUBSCRIPTION_TIERS` in `serviceProviders`
+   (#6) at the catalogue before the editor is turned on. The four display-only
+   constants can follow after. An editor shipped ahead of that is a button that
+   silently half-works, which is the failure mode this repo keeps finding.
 5. **R5 — fold in or keep `TierFeatureManager`.** It has 0 rows, so there is no
    data to migrate and no user to disturb; the choice is free.
 
@@ -13431,24 +13448,32 @@ opt-in.
 - **No second invite path, and no third role screen.** Both exist; two earlier
   attempts at the latter were fiction.
 - **No tenant invites from our side.** The landlord invites tenants.
-- **No price editing anywhere in this work.** U3 of the catalogue plan owns
-  that. Editing prices here would create the **eighth** source.
+- **No price stored anywhere new.** The catalogue editor writes `plan_tier:`
+  records only. A price that lives in this panel rather than in the catalogue
+  would be the **eighth** source, which is the thing that makes a vendor get
+  quoted one number and charged another.
 - **No bulk operations**, and no control that could act on many accounts at
   once.
 - **No restyle** of the portals or the landing page.
 
-## The decisions that change the work
+## What Eric decided — 2026-12-06
 
-1. **Does "everyone" include tenants?** Default is no — the landlord invites
-   them, and overriding that changes who owns the relationship.
-2. **Feature grant: the plan, or the person?** Recommend the plan/tier is the
-   rule and a per-account override is the admin exception — consistent with
-   being able to grant a discount at any moment.
-3. **Is "what we sell" read-only for now?** Recommend yes, until U3 lands,
-   because an editable one becomes the eighth price source.
-4. **Keep the Tier Features tab, or fold it into the catalogue?** Nothing is
-   lost either way: zero rows.
+1. **Tenants are not invited by us.** The landlord invites them, from their own
+   portal. The one invite spot covers the other audiences only.
+2. **Features attach to the plan, with a per-person override.** The tier is the
+   rule; an administrator can give one named account something extra at any
+   moment, which is the same shape as granting a discount whenever one is
+   needed.
+3. **The catalogue is EDITABLE** — he overrode the read-only recommendation
+   knowingly. See R4: allowed, provided it edits `plan_tier:` and the two
+   money-critical readers are pointed at the catalogue first.
+4. **Tier Features folds into the catalogue.** Zero rows, so nothing migrates
+   and nobody is disturbed.
 
 ## Status
 
-Planned 2026-12-06, not started. Awaiting Eric on the four decisions above.
+Planned 2026-12-06, decisions recorded, **not started**. R1 is pure wiring —
+three existing panels mounted together, no invite or role code touched — and is
+the piece that answers "easy to find" on its own. R4 is the one that needs care,
+because an editable price is only true everywhere once #2 and #6 read the
+catalogue.
