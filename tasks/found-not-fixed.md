@@ -2070,63 +2070,7 @@ ignored, which is why it cost a week.
 
 ---
 
-## Authorisation sweep of all 431 server handlers — 2026-12-05
-
-Done while closing Eric's *"i dont want people having access to things they are
-not suppose to"*. **The server held up.** One real hole, fixed
-(`POST /notifications/admin-alert` spread the caller's body onto the alerts
-panel — see `tests/adminAlertInjection.test.ts`).
-
-### How the sweep went, because the method matters more than the number
-
-A regex over named guard helpers reported **214** handlers with no
-authorisation. Better patterns took it to 126, then 87. **Nearly every one was
-a false positive**, and each in a different way:
-
-| looked unguarded | actually |
-|---|---|
-| `GET /kv/get-by-prefix` | `requireKvStaff` |
-| `GET /time-tracking/employees` | `requireAdmin` |
-| `GET /customers` | `customerAdmin` |
-| `PUT /compliance/:orgId` | `complianceOrgIds` — staff, or your own org |
-| `POST /plan-tiers/:id/stripe-price` | inline `['owner','admin',…].includes(role)` |
-| `PATCH /territory/customers/:id/status` | delegates to a factory that checks |
-| `GET /messaging/conversations/:userId` | filters by the VIEWER, ignores the path id |
-| `GET /invoices`, `/work-requests` | role-aware: records for staff, a projection for a customer |
-
-There is also a tiered global gate — `authTier(path, method)` in `index.tsx`
-returns public / user / admin, and `AUTH_ENFORCE` is **on**, proven by request:
-13 of 15 sensitive endpoints answer `Sign in required.` to the public key, and
-the two that answer (`giveaways`, `business-profiles`) are public by design.
-
-**So do not re-run a grep and panic.** A count is not a finding. The real
-surface is: tier `user` in the global gate AND no check of any kind in the
-handler — and that has to be confirmed by reading the handler, because guards
-hide in factories, inline role arrays and shared helpers.
-
-### What is NOT fixed, and needs Eric's call before it can be
-
-Three endpoints are open to any signed-in account and I could not close them
-safely, because customer-facing screens call them:
-
-- **`GET /labor-rates/get`, `GET /pricing-config/get`, `GET /labor-tasks/get`** —
-  our labour rates and pricing configuration. Called by `DeckQuotePanel`,
-  `FlooringTakeoff`, `OpeningsTakeoff` and `RoomDesigner`, which customers use
-  in the design centre. **Eric's go-ahead needed**: are these rates safe for a
-  customer to read (they price their own job), or are they our internal cost
-  basis — in which case the design centre needs the server to return priced
-  output instead of the rate table? See [[customers-never-see-our-discounted-pricing]].
-- **`/product-ads/*` writes** (`create-bulk`, `PUT`/`DELETE /:id`) — called by
-  `ProductAdCreatorClient` and `ClientWorkRequestForm` as well as the staff
-  `AdStudio`, so a blanket admin check would break a customer form. Needs the
-  client path separated from the staff one first.
-
-Neither is a data leak today — both would need a signed-in portal account, and
-neither returns customer records. Recorded rather than guessed at.
-
----
-
-## Phoenix Exchange is empty, and the job that fills it cannot run
+## Phoenix Exchange stopped growing in October — Hudson and Windham have never compiled
 
 **Found 2026-12-06**, checking the Exchange at Eric's request.
 
@@ -2134,16 +2078,33 @@ neither returns customer records. Recorded rather than guessed at.
 — listing, directory, category, claim, account, places, towns, business deals,
 and three review screens. None of that is the problem.
 
-**It holds no businesses.** Production, read 2026-12-06:
+**CORRECTION, same day.** This entry first said the Exchange "holds no
+businesses". That was wrong, and wrong in the way that matters: I counted the
+kv store, and the Exchange writes to real Postgres tables. It holds **1,110
+organisations across three live towns**. The entry is kept rather than deleted
+because the mistake is the reusable part — `kv_store_57095a78` is where most of
+this app lives, which is exactly why it is the wrong place to look for the one
+subsystem that does not.
 
-```
-listings / directory / towns / claims / deals rows : 0
-exchange:* rows                                    : 3   (a lock, a run log, a refusal marker)
-exchange_ai:* rows                                 : 4   (assistant usage counters)
-```
+**What it actually holds**, read 2026-12-06:
 
-The only evidence anyone has ever touched it is the assistant counters —
-about fifteen calls across October and November, one of them Eric's.
+| town | status | last compiled | businesses |
+|---|---|---|---|
+| Manchester NH | active | 2026-10-06 | 897 |
+| Salem NH | active | 2026-10-06 | 145 |
+| Pelham NH | active | 2026-10-05 | 54 |
+| Hudson NH | **hidden** | **never** | 0 |
+| Windham NH | **hidden** | **never** | 0 |
+
+And it is used: 416 `exchange_demand_event`, 235 category aliases, 180
+categories, 28 `exchange_lead_event`, 2 claims.
+
+**It is not adding companies.** 1,090 of the 1,110 arrived on 5–6 October in
+one compile. Since then: one on 6 November, one on 3 December. Two in two
+months.
+
+So the Exchange is not empty — it is **stalled**, with two towns that have
+never compiled at all, and the hourly job exists to compile one of them.
 
 **The ingest has never succeeded.** `exchange-upkeep` is cron job 12, active,
 `7 * * * *`, and the run log holds **60 runs between 2026-12-04 and
@@ -2185,8 +2146,9 @@ The fault is the choice of endpoint, not the handling.
 4. keep the public endpoint but back off properly and accept that a town may
    take days — only honest if the Exchange is not being sold on yet.
 
-**Until one is chosen the Exchange cannot fill itself**, and every hour the
-cron adds another failed row to the log.
+**Until one is chosen the Exchange cannot grow**: Manchester, Salem and
+Pelham keep the businesses they have, Hudson and Windham stay hidden and
+empty, and every hour the cron adds another failed row to the log.
 
 **Not a live-data task**, except that turning the cron off, or changing what it
 points at, affects production.
