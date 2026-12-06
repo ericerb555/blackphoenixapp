@@ -2070,7 +2070,133 @@ ignored, which is why it cost a week.
 
 ---
 
+## Phoenix Exchange stopped growing in October — Hudson and Windham have never compiled
+
+**Found 2026-12-06**, checking the Exchange at Eric's request.
+
+**It is built.** 25 server modules, all mounted; twelve pages in `routes.tsx`
+— listing, directory, category, claim, account, places, towns, business deals,
+and three review screens. None of that is the problem.
+
+**CORRECTION, same day.** This entry first said the Exchange "holds no
+businesses". That was wrong, and wrong in the way that matters: I counted the
+kv store, and the Exchange writes to real Postgres tables. It holds **1,110
+organisations across three live towns**. The entry is kept rather than deleted
+because the mistake is the reusable part — `kv_store_57095a78` is where most of
+this app lives, which is exactly why it is the wrong place to look for the one
+subsystem that does not.
+
+**What it actually holds**, read 2026-12-06:
+
+| town | status | last compiled | businesses |
+|---|---|---|---|
+| Manchester NH | active | 2026-10-06 | 897 |
+| Salem NH | active | 2026-10-06 | 145 |
+| Pelham NH | active | 2026-10-05 | 54 |
+| Hudson NH | **hidden** | **never** | 0 |
+| Windham NH | **hidden** | **never** | 0 |
+
+And it is used: 416 `exchange_demand_event`, 235 category aliases, 180
+categories, 28 `exchange_lead_event`, 2 claims.
+
+**It is not adding companies.** 1,090 of the 1,110 arrived on 5–6 October in
+one compile. Since then: one on 6 November, one on 3 December. Two in two
+months.
+
+So the Exchange is not empty — it is **stalled**, with two towns that have
+never compiled at all, and the hourly job exists to compile one of them.
+
+**The ingest has never succeeded.** `exchange-upkeep` is cron job 12, active,
+`7 * * * *`, and the run log holds **60 runs between 2026-12-04 and
+2026-12-06 with zero successes**. Every one of them:
+
+    Overpass refused 521/522 … hudson-nh
+    "Hudson has never been compiled, so it holds no businesses."
+
+**The cause is upstream, and it is not ours.** The chain is
+`exchangeIngestRun.ts` → `https://api.theblackphoenixcompany.com/__osm/interpreter`
+→ `cloudflare/origin-proxy.js:112` → `https://overpass-api.de/api/interpreter`.
+
+Our Worker is healthy — probed 2026-12-06, it answers 405 to a GET and 401 to
+a POST with no secret, which is exactly right. The public Overpass endpoint is
+not. Probed directly with a User-Agent:
+
+    502 — "This Overpass API server is currently at capacity. All query
+    workers are busy and the request queue is full… This public endpoint is
+    intended for browser-based and human-operated tools."
+
+So the Exchange's only source of businesses is a free shared service that is
+saturated and that says in its own error message it is not meant for automated
+use. Hammering it hourly is both ineffective and poor citizenship — its advice
+is exponential backoff, and we retry on a fixed hourly cron regardless.
+
+**What is already right, so nobody rebuilds it.** `exchangeIngestRun.ts`
+already tells 429 apart from 502/504/521/522/524 and explains why the
+distinction matters — one means we are being throttled, the other means the
+far end is busy. The error strings are accurate and led straight to the cause.
+The fault is the choice of endpoint, not the handling.
+
+**The decision is Eric's, because it costs money or time:**
+
+1. a commercial Overpass provider, or a dedicated mirror — reliable, has a bill;
+2. self-host Overpass — no bill, real infrastructure to run;
+3. bulk OSM extracts (Geofabrik) processed on our own schedule — no live
+   dependency at all, and a better fit for compiling a town once rather than
+   querying it hourly;
+4. keep the public endpoint but back off properly and accept that a town may
+   take days — only honest if the Exchange is not being sold on yet.
+
+**Until one is chosen the Exchange cannot grow**: Manchester, Salem and
+Pelham keep the businesses they have, Hudson and Windham stay hidden and
+empty, and every hour the cron adds another failed row to the log.
+
+### Why it stopped, and why no alert fired — Eric asked both, 2026-12-06
+
+**Why no alert.** Nothing watches it, in three separate places:
+
+- `exchangeUpkeepRoutes.tsx` and `exchangeIngestRun.ts` **never raise an admin
+  alert**. A failed tick writes a row to its own log and nothing else.
+- Those failures **never reach `app_error_log`** either, so the error feed and
+  anything built on it cannot see them. Confirmed by querying it: the only
+  Exchange rows in thirty days are four browser `Failed to fetch` on
+  `/exchange/nearby` from 14 November.
+- `attentionItems.ts` — the "needs you" feed — watches stuck payments, drifted
+  quote schedules and failed mail. **It does not watch scheduled jobs at all.**
+
+So a cron job can fail every hour for two months and the only trace is a
+capped array in the kv store that nobody opens. That is the actual defect
+here, and it is not specific to the Exchange: **no scheduled job in this app
+has a watcher.** There are eleven of them.
+
+**Why it stopped — honestly, the evidence does not survive.** The run log is
+capped at `RUN_HISTORY` entries, which at hourly is about two and a half days,
+and the failures are not in `app_error_log`. So the exact date it broke cannot
+be recovered.
+
+What the data does support: Manchester, Salem and Pelham compiled on 5–6
+October and still hold their businesses. Hudson and Windham have
+`last_compiled_at` **null** — the job has never once succeeded on them. So it
+did not so much stop as never get past the first three towns, and whether
+Overpass has been saturated throughout or something changed in October cannot
+be told from what is retained.
+
+**That is the thing worth fixing first** — not the endpoint. A system that
+cannot say when it broke will not be able to prove the fix worked either.
+
+**Not a live-data task**, except that turning the cron off, or changing what it
+points at, affects production.
+
+---
+
 ## Authorisation sweep of all 431 server handlers — 2026-12-05
+
+> **Note, 2026-12-06.** This section was committed in `a8fe910f5` and pushed to
+> `main`, then disappeared from `main` — one of three commits from another
+> session rewrote this file rather than appending to it. Restored here with the
+> other session's entries left intact. It is the hazard CLAUDE.md §11 describes;
+> append to this file, never rewrite it.
+
+
 
 Done while closing Eric's *"i dont want people having access to things they are
 not suppose to"*. **The server held up.** One real hole, fixed
@@ -2113,14 +2239,14 @@ safely, because customer-facing screens call them:
   **ANSWERED AND FIXED, 2026-12-06.** Eric: *"the labor rates are internal cost
   basis, customers shouldnt see them"*, *"labor rates are internal only"*. All
   three now require `isTrustedStaff` (`requireCostBasisStaff`). It was worse
-  than a network-response leak: `DeckQuotePanel` renders
-  `Labour at ${money(opts.labourRate)}/hr` next to `Margin {n}%`, so the figures
-  were on screen. `DeckQuotePanel` withholds the money block on a 403 rather
-  than computing with a zero margin, which would have understated the job.
-  **What remains:** the customer now sees material lines and no total in the
-  design centre. A customer-facing figure must come from the server pricing the
-  whole job — `tasks/instant-estimate-for-the-customer.md`, which still has
-  open questions for Eric.
+  than a network-response leak: `DeckQuotePanel` renders the hourly rate and
+  the margin percentage on screen, so a customer in the design centre read
+  both. The panel withholds the money block on a 403 rather than computing
+  with a zero margin, which would have understated the job.
+  **What remains:** the customer now sees material lines and no total there. A
+  customer-facing figure has to come from the server pricing the whole job —
+  `tasks/instant-estimate-for-the-customer.md`, which still has open questions.
+
 - **`/product-ads/*` writes** (`create-bulk`, `PUT`/`DELETE /:id`) — called by
   `ProductAdCreatorClient` and `ClientWorkRequestForm` as well as the staff
   `AdStudio`, so a blanket admin check would break a customer form. Needs the

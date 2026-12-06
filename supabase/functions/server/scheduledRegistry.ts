@@ -1,0 +1,330 @@
+/**
+ * Every scheduled job this platform has, declared rather than observed.
+ *
+ * The sibling of `agentRegistry.ts`, for the same reason and after the same
+ * kind of failure. That file exists because "which agents ran" cannot see an
+ * agent that never runs. This one exists because of something worse.
+ *
+ * WHY `cron.job_run_details` IS NOT THE ANSWER, MEASURED 2026-12-06
+ *
+ *     exchange-upkeep, per pg_cron     541 runs, 541 succeeded, 0 other
+ *     exchange-upkeep, per its own log  60 runs,   0 succeeded
+ *
+ * Both are accurate. The scheduled command is `select net.http_post(...)` and
+ * pg_net is ASYNCHRONOUS: it queues the request and returns. So pg_cron
+ * records success for DISPATCHING the work, and never learns what the work
+ * did. On that table all eleven jobs below show 100% success — including the
+ * one that had not compiled a town since October and had failed roughly 1,400
+ * times.
+ *
+ * A watcher reading pg_cron status would therefore be a green light wired to
+ * nothing, which is worse than no watcher at all because somebody would trust
+ * it. **Health comes from the job's own ledger row, written after the work.**
+ *
+ * SO WHAT EACH PIECE IS FOR
+ *
+ *   this file          what SHOULD run, and how patient to be about it
+ *   the run ledger     what each job says it actually DID
+ *   `reconcile()`      the two side by side
+ *
+ * A job here with no ledger rows is a question. A ledger label with no entry
+ * here is drift — somebody scheduled work and told nobody, exactly as
+ * `receipt-reader`, `phoenix-web` and `design-assistant` are drifting on the
+ * AI side today.
+ */
+
+export type JobOwner =
+  | 'exchange'
+  | 'payments'
+  | 'store'
+  | 'people'
+  | 'platform';
+
+export interface DeclaredJob {
+  /** The join key: `cron.job.jobname`, and the ledger's `job`. */
+  job: string;
+  /** One line: what it is for. */
+  label: string;
+  /** The cron expression it is scheduled on, as a human reads it. */
+  schedule: string;
+  /**
+   * Hours of silence before silence is a fault.
+   *
+   * PATIENCE, NOT THE INTERVAL. A job that runs every minute does not need an
+   * alert sixty seconds after one hiccup, and a nightly job is not late at
+   * 00:01. Set generously: a watcher that cries wolf gets ignored, and an
+   * ignored watcher is the state this whole plan exists to leave behind.
+   */
+  staleAfterHours: number;
+  owner: JobOwner;
+  /**
+   * Where a healthy run leaves a trace, so a human can check by hand.
+   * `null` when the job leaves nothing behind — which is itself worth seeing.
+   */
+  evidence: string | null;
+  /** `paused` is a decision somebody made, and is not a fault. */
+  state: 'live' | 'paused';
+  note?: string;
+}
+
+/**
+ * The eleven, read from `cron.job` on 2026-12-06.
+ *
+ * Declared by hand on purpose. If a job is removed from the schedule it must
+ * still appear here and report as silent, because vanishing is the failure
+ * that hides best — the row simply stops existing and nothing notices.
+ */
+export const JOBS: DeclaredJob[] = [
+  {
+    job: 'on-call-escalation',
+    label: 'Escalate an unanswered on-call page',
+    schedule: '* * * * *',
+    staleAfterHours: 1,
+    owner: 'people',
+    evidence: null,
+    state: 'live',
+    note: 'The most frequent job here, and the one whose silence matters most: '
+      + 'it is the path by which an emergency reaches a second person.',
+  },
+  {
+    job: 'payments-reconcile-tick',
+    label: 'Reconcile payments against Stripe',
+    schedule: '*/5 * * * *',
+    staleAfterHours: 1,
+    owner: 'payments',
+    evidence: null,
+    state: 'live',
+  },
+  {
+    job: 'autopilot-tick',
+    label: 'Autopilot campaign tick',
+    schedule: '*/15 * * * *',
+    staleAfterHours: 2,
+    owner: 'platform',
+    evidence: null,
+    state: 'live',
+  },
+  {
+    job: 'store-cron-tick',
+    label: 'Storefront housekeeping',
+    schedule: '*/15 * * * *',
+    staleAfterHours: 2,
+    owner: 'store',
+    evidence: null,
+    state: 'live',
+  },
+  {
+    job: 'query-perf-snapshot',
+    label: 'Capture query performance',
+    schedule: '*/15 * * * *',
+    staleAfterHours: 2,
+    owner: 'platform',
+    evidence: null,
+    state: 'live',
+    note: 'Runs in-database rather than over HTTP, so pg_cron status is '
+      + 'actually meaningful for this one. It is the exception, not the rule.',
+  },
+  {
+    job: 'exchange-upkeep',
+    label: 'Compile the next Phoenix Exchange town',
+    schedule: '7 * * * *',
+    staleAfterHours: 3,
+    owner: 'exchange',
+    evidence: 'exchange:upkeep:runs',
+    state: 'live',
+    note: 'The job this registry was written for. Failing every hour since at '
+      + 'least 2026-12-04 on an Overpass endpoint that is at capacity, while '
+      + 'pg_cron reported 541 consecutive successes.',
+  },
+  {
+    job: 'screening-invitation-expiry',
+    label: 'Expire stale tenant screening invitations',
+    schedule: '7 * * * *',
+    staleAfterHours: 3,
+    owner: 'people',
+    evidence: null,
+    state: 'live',
+  },
+  {
+    job: 'store-watchdog',
+    label: 'Storefront watchdog',
+    schedule: '7 * * * *',
+    staleAfterHours: 3,
+    owner: 'store',
+    evidence: null,
+    state: 'live',
+  },
+  {
+    job: 'compliance-expiry-reminders',
+    label: 'Remind on expiring licences and insurance',
+    schedule: '0 12 * * *',
+    staleAfterHours: 26,
+    owner: 'people',
+    evidence: null,
+    state: 'live',
+  },
+  {
+    job: 'storage-backup-nightly',
+    label: 'Nightly storage backup',
+    schedule: '23 7 * * *',
+    staleAfterHours: 26,
+    owner: 'platform',
+    evidence: null,
+    state: 'live',
+    note: 'A backup that silently stops is only discovered when it is needed.',
+  },
+  {
+    job: 'log-retention-nightly',
+    label: 'Prune the error and AI call logs',
+    schedule: '40 3 * * *',
+    staleAfterHours: 26,
+    owner: 'platform',
+    evidence: null,
+    state: 'live',
+  },
+];
+
+/** One row the job wrote about itself AFTER doing the work. Never pg_cron's. */
+export interface RunFact {
+  job: string;
+  /** `'ok'` means the work happened. Anything else is a failure. */
+  outcome?: string | null;
+  started_at?: string | null;
+  error?: string | null;
+}
+
+export type Health =
+  /** Succeeded inside its patience window. */
+  | 'ok'
+  /** Running, and not succeeding. The Exchange, today. */
+  | 'failing'
+  /** Not running at all inside its patience window. */
+  | 'silent'
+  /** Declared and never once in the ledger. */
+  | 'never-run'
+  /** Switched off deliberately. Not a fault. */
+  | 'paused';
+
+export interface JobStatus extends DeclaredJob {
+  runs: number;
+  failures: number;
+  lastRun: string | null;
+  lastSuccess: string | null;
+  /** Failures since the most recent success. 60 for the Exchange on 2026-12-06. */
+  consecutiveFailures: number;
+  hoursSinceSuccess: number | null;
+  health: Health;
+}
+
+export interface ScheduleReconciliation {
+  windowHours: number;
+  /** Running and not succeeding — the loudest list. */
+  failing: string[];
+  /** Scheduled and not running. */
+  silent: string[];
+  /** Declared and never seen at all. */
+  neverRun: string[];
+  /** In the ledger, not declared here. Somebody scheduled work and told nobody. */
+  undeclared: string[];
+  jobs: JobStatus[];
+}
+
+const hoursBetween = (fromIso: string, to: Date): number =>
+  (to.getTime() - Date.parse(fromIso)) / 3_600_000;
+
+/**
+ * Declared against observed.
+ *
+ * `rows` must come from the jobs' OWN ledger. Passing anything derived from
+ * `cron.job_run_details` makes this function confidently wrong — see the
+ * header. There is a test asserting exactly that case.
+ */
+export function reconcile(
+  rows: readonly RunFact[],
+  windowHours: number,
+  now: Date = new Date(),
+  declared: readonly DeclaredJob[] = JOBS,
+): ScheduleReconciliation {
+  const seen = new Map<string, {
+    runs: number; failures: number; lastRun: string | null; lastSuccess: string | null;
+    /** Kept sorted so consecutive failures can be counted back from newest. */
+    stamps: Array<{ at: string | null; ok: boolean }>;
+  }>();
+
+  for (const row of rows) {
+    const key = String(row?.job ?? '').trim();
+    if (!key) continue;
+    const at = row?.started_at ?? null;
+    const ok = String(row?.outcome ?? '') === 'ok';
+    const cur = seen.get(key) ?? { runs: 0, failures: 0, lastRun: null, lastSuccess: null, stamps: [] };
+    cur.runs += 1;
+    if (!ok) cur.failures += 1;
+    if (at && (!cur.lastRun || at > cur.lastRun)) cur.lastRun = at;
+    if (ok && at && (!cur.lastSuccess || at > cur.lastSuccess)) cur.lastSuccess = at;
+    cur.stamps.push({ at, ok });
+    seen.set(key, cur);
+  }
+
+  const jobs: JobStatus[] = declared.map((d) => {
+    const hit = seen.get(d.job);
+    const runs = hit?.runs ?? 0;
+    const lastRun = hit?.lastRun ?? null;
+    const lastSuccess = hit?.lastSuccess ?? null;
+
+    /* Count back from the newest run until a success. */
+    let consecutiveFailures = 0;
+    if (hit) {
+      const newestFirst = [...hit.stamps].sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
+      for (const s of newestFirst) {
+        if (s.ok) break;
+        consecutiveFailures += 1;
+      }
+    }
+
+    const hoursSinceSuccess = lastSuccess === null ? null : hoursBetween(lastSuccess, now);
+    const hoursSinceRun = lastRun === null ? null : hoursBetween(lastRun, now);
+
+    let health: Health;
+    if (d.state === 'paused') {
+      health = 'paused';
+    } else if (runs === 0) {
+      health = 'never-run';
+    } else if (hoursSinceRun !== null && hoursSinceRun > d.staleAfterHours) {
+      /* It is not running. Different from running badly, and a different fix. */
+      health = 'silent';
+    } else if (hoursSinceSuccess === null || hoursSinceSuccess > d.staleAfterHours) {
+      /* It is running and not working — which pg_cron would call success. */
+      health = 'failing';
+    } else {
+      health = 'ok';
+    }
+
+    return { ...d, runs, failures: hit?.failures ?? 0, lastRun, lastSuccess, consecutiveFailures, hoursSinceSuccess, health };
+  });
+
+  const declaredNames = new Set(declared.map((d) => d.job));
+
+  return {
+    windowHours,
+    failing: jobs.filter((j) => j.health === 'failing').map((j) => j.job),
+    silent: jobs.filter((j) => j.health === 'silent').map((j) => j.job),
+    neverRun: jobs.filter((j) => j.health === 'never-run').map((j) => j.job),
+    undeclared: [...seen.keys()].filter((k) => !declaredNames.has(k)).sort(),
+    jobs,
+  };
+}
+
+/**
+ * The one-line answer, for Phoenix and for the needs-you feed.
+ *
+ * Returns null when there is nothing to say — so a caller can drop it rather
+ * than render "all is well", which trains people to stop reading.
+ */
+export function summarise(r: ScheduleReconciliation): string | null {
+  const parts: string[] = [];
+  if (r.failing.length) parts.push(`${r.failing.length} running and not succeeding (${r.failing.join(', ')})`);
+  if (r.silent.length) parts.push(`${r.silent.length} not running at all (${r.silent.join(', ')})`);
+  if (r.neverRun.length) parts.push(`${r.neverRun.length} never seen (${r.neverRun.join(', ')})`);
+  if (r.undeclared.length) parts.push(`${r.undeclared.length} undeclared (${r.undeclared.join(', ')})`);
+  return parts.length ? parts.join('; ') : null;
+}
