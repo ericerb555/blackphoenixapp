@@ -2254,3 +2254,47 @@ safely, because customer-facing screens call them:
 
 Neither is a data leak today — both would need a signed-in portal account, and
 neither returns customer records. Recorded rather than guessed at.
+
+---
+
+## `scheduledLedger.ts` is merged to main, undeployed, and has no callers — 2026-12-06
+
+Found while finishing the `session/admindash` merge-and-deploy check after two
+sessions were killed mid-command at 11:07.
+
+**The merge and the site are fine.** `session/admindash` == `origin/main` ==
+`9f6867cda`. Vercel reports success, the live entry bundle is
+`main-DsshiPSG-1796573246338.js` whose build epoch is 16:07:26Z — 47 seconds
+after the commit — and the design-centre withholding was verified in the chunk
+that actually holds it, `DeckDesigner-BI0DS1_h-…js`: it serves "Your price
+comes from the office" and carries `labourRate` only behind the staff path.
+`/labor-rates/get` and `/pricing-config/get` both refuse unauthenticated.
+
+**The server is one commit behind, and the gap is inert.** Production
+`/health` reports `commit: c7b50b8d5`, built 15:15:08Z. `baf724491` added
+`supabase/functions/server/scheduledLedger.ts` (172 lines) after that, so it
+is on main and not in production.
+
+Deploying it today would change nothing: **nothing imports it.** The only
+reference anywhere is a comment in `tests/scheduledRegistry.test.ts`. Its call
+sites — the scheduled tick, the by-hand run, and the control page — exist only
+as an *uncommitted* edit to `exchangeUpkeepRoutes.tsx` in the main checkout,
+belonging to the other session that died at 11:07.
+
+**So the order is: that session commits its wiring, then one
+`npm run deploy:server` ships wrapper and callers together.** Deploying the
+module alone just puts another unreachable file in production — the §13
+pattern. Do not deploy it on its own account.
+
+**Also blocked by the same uncommitted work:** local `main` is 28 commits
+behind `origin/main` and `git pull --ff-only` will be refused — four dirty
+files in the main checkout (`buildInfo.generated.ts`,
+`taskDigest.generated.ts`, `known-tables.json`, `tasks/todo.md`) are files the
+merge also changes. The three untracked ones (`scheduledLedger.ts`,
+`scheduledRegistry.ts`, `tests/scheduledRegistry.test.ts`) are byte-identical
+to what is now committed, so they are safe to discard or to keep.
+
+**One repo repair done here:** `.git/refs/remotes/origin/main` was 41 bytes of
+NULs — a ref half-written when the processes were killed, which made every
+`git fetch` fail with `bad object refs/remotes/origin/main` and hid the fact
+that the merge had already reached main. Removed and re-fetched.
