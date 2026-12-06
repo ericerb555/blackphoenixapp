@@ -89,6 +89,29 @@ ahead of stale — then Windham, then Salem and Manchester refresh.
 `exchange_territory`. If Hudson is still NEVER after a day of hourly ticks,
 that is a new problem and the run record will name it.
 
+**2026-12-06, and now it names itself.** Still failing, and no longer only in a
+private log that keeps 2.5 days. The shared scheduled-work ledger went live
+this afternoon and the 21:07 tick wrote:
+
+```
+exchange-upkeep   error   21:07:04   631ms
+  Overpass refused 521: it answered with no usable body.
+  It said: error code: 521
+```
+
+521 rather than the 522 above — Cloudflare's "web server is down" rather than
+"timed out" — so the endpoint is refusing outright now, not merely queueing.
+That still reads as Overpass being unavailable rather than anything we control,
+and the hourly clock is still the backoff it asks for.
+
+**The difference is that it is now visible without anybody going to look.**
+pg_cron recorded that same tick as a success, as it has roughly 1,400 times
+since October; the ledger recorded the failure with the upstream's own words,
+and `attentionItems` raises it. Three weeks of silence is what made this entry
+necessary, and that part is fixed even though the Overpass problem is not.
+Nothing here needs doing — it is a note that the next failure will announce
+itself.
+
 **The Worker name is reconciled** — `api-origin-proxy`, read off the dashboard
 2026-11-14. It had been `blackphoenix-origin-proxy`, a name that has never
 existed in the account, and deploying under it would have created a rival
