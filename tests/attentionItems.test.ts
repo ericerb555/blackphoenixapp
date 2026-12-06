@@ -640,6 +640,7 @@ const sched = (jobs: Array<Record<string, unknown>>) => ({
   silent: jobs.filter((j) => j.health === 'silent').map((j) => j.job as string),
   neverRun: jobs.filter((j) => j.health === 'never-run').map((j) => j.job as string),
   unmonitored: jobs.filter((j) => j.health === 'unmonitored').map((j) => j.job as string),
+  notYetDue: jobs.filter((j) => j.health === 'not-yet-due').map((j) => j.job as string),
   undeclared: [],
   jobs: jobs.map((j) => ({
     job: 'a-job', label: 'A job', schedule: '7 * * * *', staleAfterHours: 3,
@@ -758,4 +759,18 @@ test('a ledger we could not read claims nothing', () => {
      would raise an alarm about the entire schedule. */
   assert.deepEqual(attentionItems({ now: NOW, schedules: null }), []);
   assert.deepEqual(attentionItems({ now: NOW }), []);
+});
+
+test('a job waiting for its first scheduled run raises nothing', () => {
+  /* The state on the afternoon the ledger went live: the per-minute job was
+     reporting, the nightly ones had not had the chance. Reported as faults
+     they advised checking a deploy that had plainly worked. */
+  assert.deepEqual(
+    attentionItems({ now: NOW, schedules: sched([
+      { job: 'on-call-escalation', health: 'ok' },
+      { job: 'storage-backup-nightly', health: 'not-yet-due' },
+      { job: 'compliance-expiry-reminders', health: 'not-yet-due' },
+    ]) }),
+    [],
+  );
 });

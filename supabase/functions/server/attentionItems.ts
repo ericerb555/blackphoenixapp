@@ -212,9 +212,18 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
    * because they were undetectable but because nothing pushed.
    *
    * `undefined` means the reconciliation could not be read, and raises
-   * nothing — same convention as `mail` above. An `unmonitored` job raises
-   * nothing either: it has not been converted to the ledger yet, so its
-   * silence is not evidence of anything. See `DeclaredJob.writesLedger`.
+   * nothing — same convention as `mail` above. Two of the health states raise
+   * nothing either:
+   *
+   *   `unmonitored`  not converted to the ledger, so its silence is not
+   *                  evidence of anything — see `DeclaredJob.writesLedger`
+   *   `not-yet-due`  it reports, but its schedule has not come round since
+   *                  the ledger started, so it is not late yet
+   *
+   * The second was measured the day this went live: the nightly jobs run at
+   * 07:23 and noon, so for most of a day they had written nothing for the
+   * ordinary reason, and raising them would have told Eric to check a deploy
+   * that had plainly worked.
    */
   if (input.schedules) {
     const order: Record<string, number> = { failing: 0, silent: 1, 'never-run': 2 };

@@ -70,6 +70,7 @@ import {
   summarise as summariseSchedules,
   coverage as scheduleCoverage,
 } from "./scheduledRegistry.ts";
+import { ledgerStartedAt } from "./scheduledLedger.ts";
 import { assess } from "./securityPosture.ts";
 import { lastProbeReport } from "./securityPostureStore.ts";
 import { loadDigest, summariseWork } from "./taskDigest.ts";
@@ -359,7 +360,10 @@ async function runTool(
       .limit(5000);
     if (error) throw new Error(error.message);
 
-    const report = reconcileSchedules((data || []) as any[], windowHours);
+    /* So a job whose schedule has not come round since the ledger started is
+       answered as "not late yet" rather than as stopped. */
+    const watchingSince = await ledgerStartedAt();
+    const report = reconcileSchedules((data || []) as any[], windowHours, new Date(), undefined, watchingSince);
     const cover = scheduleCoverage(report);
     return {
       ...report,

@@ -253,3 +253,72 @@ test('an in-flight run does not mask a healthy job', () => {
   assert.equal(p?.health, 'ok', 'a success inside the window still governs');
   assert.equal(p?.consecutiveFailures, 1, 'but the open row is still counted honestly');
 });
+
+/* ── the first day, measured on the day it happened ───────────────────────── */
+
+/**
+ * 2026-12-06. The ledger went live at 20:09 and two jobs reported within three
+ * minutes — the per-minute one and the five-minute one. The other seven were
+ * on slower schedules: `storage-backup-nightly` at 07:23 and
+ * `compliance-expiry-reminders` at noon would write nothing until the next
+ * day.
+ *
+ * Reported as `never-run` they produced an item telling Eric to check whether
+ * the server carrying them was deployed, which it demonstrably was — the two
+ * fast jobs were writing rows through the same code. That is a false alarm of
+ * the exact kind this subsystem exists to stop making.
+ */
+test('a job whose schedule has not come round since the ledger started is not late', () => {
+  const startedWatching = hoursAgo(1);
+  const r = reconcile(
+    [{ job: 'on-call-escalation', outcome: 'ok', started_at: hoursAgo(0.02) }],
+    72, NOW, undefined, startedWatching,
+  );
+
+  /* Patience of 26 hours, watching for 1: nothing is owed yet. */
+  const backup = r.jobs.find((j) => j.job === 'storage-backup-nightly');
+  assert.equal(backup?.health, 'not-yet-due');
+  assert.ok(r.notYetDue.includes('storage-backup-nightly'));
+  assert.equal(r.neverRun.includes('storage-backup-nightly'), false);
+
+  /* And it is NOT an alert. */
+  const line = String(summarise(r) ?? '');
+  assert.equal(line.includes('storage-backup-nightly'), false);
+
+  /* The one that did report is healthy, which is what proves the ledger works
+     and is why the others deserve the benefit of the doubt at all. */
+  assert.equal(r.jobs.find((j) => j.job === 'on-call-escalation')?.health, 'ok');
+});
+
+test('once its patience has elapsed since we started watching, silence IS a fault', () => {
+  /* The grace is bounded by each job's own patience, not open-ended. Watching
+     for 40 hours, a 26-hour job that has never reported has no excuse. */
+  const r = reconcile([], 72, NOW, undefined, hoursAgo(40));
+  assert.ok(r.neverRun.includes('storage-backup-nightly'), 'a nightly job is late after 40 hours');
+  assert.ok(r.neverRun.includes('on-call-escalation'), 'a per-minute job much sooner');
+  assert.equal(r.notYetDue.length, 0);
+  assert.match(String(summarise(r)), /never seen/);
+});
+
+test('an EMPTY ledger gets no grace at all, which is the point', () => {
+  /* Nothing has ever reported, so the ledger cannot show that reporting works.
+     Most likely the server is not deployed — exactly what the feed should say.
+     Granting grace here would hide a failed deploy for a day. */
+  const r = reconcile([], 72, NOW, undefined, null);
+  assert.equal(r.notYetDue.length, 0);
+  assert.ok(r.neverRun.length > 0, 'a declared reporter with an empty ledger is a real question');
+});
+
+test('coverage explains the waiting ones without calling them broken', () => {
+  const r = reconcile(
+    [{ job: 'on-call-escalation', outcome: 'ok', started_at: hoursAgo(0.02) }],
+    72, NOW, undefined, hoursAgo(1),
+  );
+  const c = coverage(r);
+  assert.ok(c.notYetDue > 0);
+  assert.match(String(c.line), /not late/);
+  /* The two in-database jobs are still reported as unmonitored, separately —
+     the two situations must not be collapsed into one sentence. */
+  assert.equal(c.unmonitored, 2);
+  assert.match(String(c.line), /nothing is known about those/);
+});

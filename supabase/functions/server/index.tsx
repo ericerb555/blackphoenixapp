@@ -139,7 +139,7 @@ import { attentionItems, hasUrgent } from "./attentionItems.ts";
    ledger the jobs write themselves — never `cron.job_run_details`, which
    records the dispatch of an async request and not its outcome. */
 import { reconcile as reconcileSchedules } from "./scheduledRegistry.ts";
-import { recentRuns, recordedCronRun } from "./scheduledLedger.ts";
+import { recentRuns, recordedCronRun, ledgerStartedAt } from "./scheduledLedger.ts";
 import { DOMAIN_STATUS_KEY } from "./email-center.tsx";
 import { paymentProgress, paymentHasLanded } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
@@ -17633,7 +17633,7 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       try { return await load(); } catch { return fallback; }
     };
 
-    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets, estimates, runs] = await Promise.all([
+    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets, estimates, runs, watchingSince] = await Promise.all([
       safe(() => kv.getByPrefix('payment:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('quote:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('invoice:') as Promise<any[]>, []),
@@ -17661,6 +17661,9 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
        * ask", and raises nothing.
        */
       safe(() => recentRuns(72) as Promise<any[] | null>, null),
+      /* When the ledger first held anything, so a job whose schedule has not
+         come round since then is not reported as having stopped. */
+      safe(() => ledgerStartedAt(), null),
     ]);
 
     /**
@@ -17689,7 +17692,7 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
        * declares is 26 hours, so three days is comfortably more than any rule
        * consults while staying a cheap query.
        */
-      schedules: runs === null ? null : reconcileSchedules(runs as any[], 72, new Date()),
+      schedules: runs === null ? null : reconcileSchedules(runs as any[], 72, new Date(), undefined, watchingSince as string | null),
       now: new Date(),
     });
 

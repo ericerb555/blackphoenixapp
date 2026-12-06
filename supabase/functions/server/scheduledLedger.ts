@@ -235,6 +235,45 @@ export async function recordedCronRun<T>(
 }
 
 /**
+ * When this ledger first held anything — across the WHOLE table, not a window.
+ *
+ * `reconcile()` uses it to tell "this job has stopped" from "we only started
+ * watching an hour ago and its schedule has not come round". The nightly jobs
+ * run at 07:23 and noon, so without this they read as faults for most of the
+ * first day after the ledger went live and the feed advised checking a deploy
+ * that had plainly worked.
+ *
+ * WHY NOT THE OLDEST ROW IN THE WINDOW. Because once the ledger has been
+ * running longer than the window, the oldest row in it is just the window edge
+ * — which would hand every job a fresh grace period for ever and quietly stop
+ * reporting dead ones.
+ *
+ * NULL WHEN THE TABLE IS EMPTY, deliberately, and that is the one case where
+ * no grace is given. An empty ledger cannot show that reporting works, so a
+ * declared job with nothing in it is a real question — most likely the server
+ * is not deployed, which is what the feed says. The moment ANY job reports,
+ * the ledger has proved itself and the others get judged against this instant.
+ */
+export async function ledgerStartedAt(): Promise<string | null> {
+  try {
+    const { data, error } = await client()
+      .from('scheduled_run_log')
+      .select('started_at')
+      .order('started_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      console.log(`[scheduled-ledger] could not read the ledger start: ${error.message}`);
+      return null;
+    }
+    return (data as any)?.started_at ?? null;
+  } catch (e: any) {
+    console.log(`[scheduled-ledger] could not read the ledger start: ${e?.message ?? e}`);
+    return null;
+  }
+}
+
+/**
  * The rows `reconcile()` needs, newest first.
  *
  * Returns an empty array rather than throwing, so a reporting surface degrades

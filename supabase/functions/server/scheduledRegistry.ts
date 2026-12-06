@@ -266,6 +266,21 @@ export type Health =
   /** Declared as reporting, and never once in the ledger. A real fault. */
   | 'never-run'
   /**
+   * Reporting, nothing yet, and not late — we only started watching recently.
+   *
+   * MEASURED THE DAY THE LEDGER WENT LIVE. `storage-backup-nightly` runs at
+   * 07:23 and `compliance-expiry-reminders` at noon, so for most of a day
+   * after deployment they had written nothing for the ordinary reason that
+   * their schedule had not come round. Without this they read as `never-run`
+   * and the feed told Eric to check whether the server was deployed, which it
+   * demonstrably was.
+   *
+   * A job cannot be late before its own patience window has elapsed since the
+   * ledger started. Not a fault, and not `unmonitored` either — this one is
+   * expected to report, and will.
+   */
+  | 'not-yet-due'
+  /**
    * Not converted to the ledger yet, so nothing is known either way.
    *
    * Distinct from `never-run`, which is a job that PROMISED to report and did
@@ -297,6 +312,8 @@ export interface ScheduleReconciliation {
   neverRun: string[];
   /** Not yet converted to the ledger. Not a fault — a gap. */
   unmonitored: string[];
+  /** Reporting, nothing yet, and not late: we started watching too recently. */
+  notYetDue: string[];
   /** In the ledger, not declared here. Somebody scheduled work and told nobody. */
   undeclared: string[];
   jobs: JobStatus[];
@@ -317,6 +334,16 @@ export function reconcile(
   windowHours: number,
   now: Date = new Date(),
   declared: readonly DeclaredJob[] = JOBS,
+  /**
+   * When this ledger started holding anything — the oldest row the caller
+   * read, or the moment the table was created.
+   *
+   * Given it, a job that has reported nothing is only called `never-run` once
+   * its patience window has passed SINCE WE STARTED WATCHING. Omitted, every
+   * silent job is judged immediately, which is the old behaviour and is wrong
+   * for about a day after the ledger is first switched on.
+   */
+  watchingSince?: Date | string | null,
 ): ScheduleReconciliation {
   const seen = new Map<string, {
     runs: number; failures: number; lastRun: string | null; lastSuccess: string | null;
@@ -337,6 +364,19 @@ export function reconcile(
     cur.stamps.push({ at, ok });
     seen.set(key, cur);
   }
+
+  /*
+   * How long we have been watching, in hours. `null` when the caller did not
+   * say — and then nothing is given grace, which is the older behaviour and
+   * the right default: inventing a start time would hide a genuinely dead job.
+   */
+  const watchedHours = (() => {
+    if (!watchingSince) return null;
+    const t = watchingSince instanceof Date ? watchingSince.getTime() : Date.parse(String(watchingSince));
+    if (!Number.isFinite(t)) return null;
+    return (now.getTime() - t) / 3_600_000;
+  })();
+  const watchedForLessThan = (hours: number) => watchedHours !== null && watchedHours < hours;
 
   const jobs: JobStatus[] = declared.map((d) => {
     const hit = seen.get(d.job);
@@ -366,6 +406,9 @@ export function reconcile(
          starts writing rows it is judged like any other, whatever the
          declaration still says. */
       health = 'unmonitored';
+    } else if (runs === 0 && watchedForLessThan(d.staleAfterHours)) {
+      /* Nothing yet, but nothing is owed yet either. */
+      health = 'not-yet-due';
     } else if (runs === 0) {
       health = 'never-run';
     } else if (hoursSinceRun !== null && hoursSinceRun > d.staleAfterHours) {
@@ -389,6 +432,7 @@ export function reconcile(
     silent: jobs.filter((j) => j.health === 'silent').map((j) => j.job),
     neverRun: jobs.filter((j) => j.health === 'never-run').map((j) => j.job),
     unmonitored: jobs.filter((j) => j.health === 'unmonitored').map((j) => j.job),
+    notYetDue: jobs.filter((j) => j.health === 'not-yet-due').map((j) => j.job),
     undeclared: [...seen.keys()].filter((k) => !declaredNames.has(k)).sort(),
     jobs,
   };
@@ -401,6 +445,10 @@ export function reconcile(
  * than render "all is well", which trains people to stop reading.
  */
 export function summarise(r: ScheduleReconciliation): string | null {
+  /* `notYetDue` is deliberately absent below. A job whose schedule has not
+     come round since the ledger started is not news, and saying so every few
+     minutes for the first day would be the cry-wolf this file exists to
+     avoid. `coverage()` counts them for anyone who asks. */
   const parts: string[] = [];
   if (r.failing.length) parts.push(`${r.failing.length} running and not succeeding (${r.failing.join(', ')})`);
   if (r.silent.length) parts.push(`${r.silent.length} not running at all (${r.silent.join(', ')})`);
@@ -427,18 +475,28 @@ export function coverage(r: ScheduleReconciliation): {
   declared: number;
   reporting: number;
   unmonitored: number;
-  /** Null when every live job reports — then there is nothing to say. */
+  /** Reporting, but their schedule has not come round since we started. */
+  notYetDue: number;
+  /** Null when there is nothing worth saying. */
   line: string | null;
 } {
   const live = r.jobs.filter((j) => j.health !== 'paused');
   const unmonitored = r.unmonitored.length;
   const reporting = live.length - unmonitored;
+  const waiting = r.notYetDue.length;
+  /* Two different sentences, because they are two different situations: a job
+     that cannot report, and a job that has not had the chance yet. */
+  const parts = [
+    unmonitored === 0 ? '' : `${reporting} of ${live.length} scheduled jobs report what they did; `
+      + `${unmonitored} do not yet (${r.unmonitored.join(', ')}), so nothing is known about those.`,
+    waiting === 0 ? '' : `${waiting} (${r.notYetDue.join(', ')}) report but their schedule has not come `
+      + 'round since the ledger started, so they are not late.',
+  ].filter(Boolean);
   return {
     declared: live.length,
     reporting,
     unmonitored,
-    line: unmonitored === 0 ? null
-      : `${reporting} of ${live.length} scheduled jobs report what they did; `
-        + `${unmonitored} do not yet (${r.unmonitored.join(', ')}), so nothing is known about those.`,
+    notYetDue: waiting,
+    line: parts.length ? parts.join(' ') : null,
   };
 }
