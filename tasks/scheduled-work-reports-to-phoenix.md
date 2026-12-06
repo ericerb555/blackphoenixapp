@@ -146,11 +146,29 @@ read back from production on 2026-12-06, and adds the retention it did not
 have: roughly 1,900 rows a day once all eleven report (`on-call-escalation`
 alone is 1,440), against a table whose every read is "the last three days".
 
-**That migration is NOT YET APPLIED.** The `create table if not exists` half is
-a no-op against production, but the file also reschedules
-`log-retention-nightly` to call the new prune function, and that is a change to
-live scheduled work. It needs Eric's go-ahead and should be applied somewhere
-else first — see [[test-before-production]].
+**That migration needs no approval after all, and it is now two files.**
+
+Another session reached the same finding independently and pushed
+`20261206180000_scheduled_run_log.sql` for the table, noting that retention was
+deliberately left out because "a nightly prune is a scheduled job deleting
+production rows and that is Eric's call". Right to leave it out, wrong about
+the state of it: reading `cron.job` back showed `prune_scheduled_run_log`
+already existing with a 90-day default and `log-retention-nightly` already
+calling it as its fourth prune. Applied by hand, never written down — the same
+omission that file exists to fix, one layer down.
+
+So the duplicate table definition was deleted rather than kept beside theirs,
+and what remains is
+`20261206190000_scheduled_run_log_retention.sql` — the part their file names as
+missing. Neither changes production: both only write down what this database
+already does, so there is nothing to approve and nothing to test off production.
+The stale note in 180000 has been corrected in place.
+
+**90 days, not the 30 this plan first chose.** Production said 90 and 90 is the
+better number: this table is the sibling of `ai_call_log`, which keeps 90, and
+the two are asked "when did this start" in the same breath. Different memories
+for the pair would leave an agent failure explicable for three months and a job
+failure for one.
 
 **The attention item has no route, on purpose.** No screen shows scheduled work
 at all; this feed is the first place it has ever appeared. `attentionItems.ts`

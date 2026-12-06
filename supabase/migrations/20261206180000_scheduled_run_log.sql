@@ -46,11 +46,20 @@
 -- 'ok' and 'failed' are enforced in `scheduledLedger.ts` only. Worth adding
 -- deliberately, in its own migration, rather than smuggling in here.
 --
--- *No retention.* The plan calls for "one shared ledger with real retention
--- replacing eleven private ones" and the retention half is not built; see
--- 20261119220000_log_retention_policy_and_nightly_prune.sql for the pattern
--- the other log tables use. Left out rather than invented, because a nightly
--- prune is a scheduled job deleting production rows and that is Eric's call.
+-- *No retention here.* The plan calls for "one shared ledger with real
+-- retention replacing eleven private ones" and this file does not carry it;
+-- see 20261119220000_log_retention_policy_and_nightly_prune.sql for the
+-- pattern the other log tables use. Left out rather than invented, because a
+-- nightly prune is a scheduled job deleting production rows and that is
+-- Eric's call.
+--
+-- CORRECTION, 2026-12-06, same day: that call had already been made. Reading
+-- production back showed `prune_scheduled_run_log` already existing with a
+-- 90-day default and `log-retention-nightly` already calling it as its fourth
+-- prune — applied by hand and never written down, the same omission this file
+-- exists to fix. `20261206190000_scheduled_run_log_retention.sql` records it.
+-- Nothing was decided or started by that file; it only writes down what this
+-- database has been doing.
 
 create table if not exists public.scheduled_run_log (
   id uuid primary key default gen_random_uuid(),
