@@ -35,7 +35,7 @@ import {
   PhoneCall, Trash2, Heart, ShieldCheck, RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import TeamAccessPanel from '../components/owner/TeamAccessPanel';
+import PeopleAndAccessPanel from '../components/owner/PeopleAndAccessPanel';
 import AdminAlertsPanel from '../components/AdminAlertsPanel';
 import ReviewQueuePanel from '../components/owner/ReviewQueuePanel';
 import StoreAutonomyPanel from '../components/owner/StoreAutonomyPanel';
@@ -541,7 +541,7 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
   const tabs = [
     { id: 'overview' as MainTab, label: 'Overview', icon: LayoutDashboard },
     { id: 'companies' as MainTab, label: 'Companies', icon: Building2, badge: companies.length },
-    { id: 'roles' as MainTab, label: 'Team & Access', icon: Key },
+    { id: 'roles' as MainTab, label: 'People & Access', icon: Key },
     /**
      * THE REAL UNREAD COUNT, not the number three.
      *
@@ -1012,15 +1012,7 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
         )}
 
         {/* ROLES TAB */}
-        {activeTab === 'roles' && (
-          <div className="space-y-6">
-            <div>
-              <h2 className="text-2xl font-bold text-white mb-2">Team & Access</h2>
-              <p className="text-gray-400">Invite someone, and set what they can reach. The role is the access.</p>
-            </div>
-            <TeamAccessPanel />
-          </div>
-        )}
+        {activeTab === 'roles' && <PeopleAndAccessPanel />}
 
         {/* ALERTS TAB */}
         {activeTab === 'notifications' && <NotificationRecipientsPanel />}

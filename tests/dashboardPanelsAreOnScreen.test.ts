@@ -139,3 +139,98 @@ test('the receipts panel asks the server for the amount rather than computing it
   assert.match(panel, /capture="environment"/);
   assert.match(panel, /inputMode="decimal"/, 'the number pad for an amount');
 });
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * INVITING SOMEBODY IS FINDABLE, AND THERE IS STILL ONLY ONE WAY TO DO IT
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * Eric, 2026-12-06, asking for a screen that already existed four times over:
+ * *"move everything for inviting all people empolyees,sub.adver,customer
+ * everyone here to be in one spot easy to fine."*
+ *
+ * It was never missing. `CreatePortalPanel` has carried all ten audiences
+ * since it shipped and production holds eleven live invite tokens. It sat
+ * inside the portals admin view under a tab reading "Create Portal", while the
+ * roster sat on the owner dashboard and the sent list sat on both. Four tabs,
+ * two screens, no findable answer.
+ *
+ * So these assert the two things that can quietly come undone: that the
+ * composed panel is actually reachable from the dashboard tab that claims it,
+ * and that composing it did not grow a second invite path or a second place
+ * authority is written. A fourth role screen is the specific mistake here —
+ * two previous ones were pure fiction, one headed "FULLY FUNCTIONAL" with
+ * twenty invented people and no network call at all.
+ */
+test('the owner dashboard can invite anybody, from the tab that says so', () => {
+  const dash = readFileSync('src/app/pages/OwnersDashboard.tsx', 'utf8')
+    .split('\r\n').join('\n');
+
+  assert.match(
+    dash, /id: 'roles' as MainTab, label: 'People & Access'/,
+    'the tab must be named for what it opens, or the invite form is hidden behind "Team & Access" again',
+  );
+  assert.match(
+    dash, /activeTab === 'roles' && <PeopleAndAccessPanel \/>/,
+    'the roles tab must render the composed panel',
+  );
+  assert.match(dash, /import PeopleAndAccessPanel from/, 'and it must be imported');
+});
+
+test('People & Access composes the working panels and writes nothing itself', () => {
+  const panel = readFileSync('src/app/components/owner/PeopleAndAccessPanel.tsx', 'utf8');
+
+  for (const inner of ['CreatePortalPanel', 'SentInvitesPanel', 'TeamAccessPanel']) {
+    assert.ok(
+      panel.includes(`<${inner} />`),
+      `${inner} must be rendered, not reimplemented — it is the one that works`,
+    );
+  }
+
+  /*
+   * Comments stripped before looking for routes, the same way
+   * `migrationSearchPath.test.ts` does it and for the same reason: that file's
+   * header NAMES both routes in prose to explain why it must not call them,
+   * and counting an explanation as a call would fail the test on the very
+   * documentation that keeps it honest.
+   */
+  const code = panel
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\n]*/g, ' ');
+
+  assert.ok(
+    !/fetch\(/.test(code),
+    'this panel must not call the server. One invite path only: POST /owner-provisioning/invites, '
+    + 'which all the existing surfaces already share.',
+  );
+  assert.ok(
+    !/team\/members\/role/.test(code),
+    'authority is written in exactly one place, and it is not here',
+  );
+});
+
+test('all ten audiences are still on the invite form, and tenants are not', () => {
+  const create = readFileSync('src/app/components/portals/CreatePortalPanel.tsx', 'utf8');
+
+  for (const audience of [
+    'customer', 'landlord', 'property_manager', 'condo_manager', 'vendor',
+    'subcontractor', 'employee', 'advertiser', 'investor', 'territory_owner',
+  ]) {
+    assert.match(
+      create, new RegExp(`value: '${audience}'`),
+      `${audience} dropped off the invite form`,
+    );
+  }
+
+  /*
+   * A tenant is invited by their landlord, from the landlord's own portal,
+   * because invitation authority follows the real-world relationship. If this
+   * ever fails, somebody has given Black Phoenix the power to create an
+   * account inside a landlord's property — decide that deliberately, not by
+   * adding a dropdown entry.
+   */
+  assert.ok(
+    !/value: 'tenant'/.test(create),
+    'tenants are invited by their landlord, not by us',
+  );
+});
