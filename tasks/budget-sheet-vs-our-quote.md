@@ -129,6 +129,17 @@ type that proposes every line it could contain and lets lines be struck out —
 so an omission is a decision somebody made, rather than something nobody
 thought of.
 
+**Eric confirmed this on 2026-12-05**, and it is the design rather than an
+inference: *"i know it[']s for deals and projects you would only use what
+applies"*. So the library is deliberately larger than any one job. One standing
+list of everything a job can contain; each deal draws the lines that apply and
+leaves the rest. A line that does not apply is absent from the quote, not
+priced at zero — a zero reads as "free" to a customer and as "done" to a crew.
+
+That also sets the bar for item 3: the library is not finished when it covers a
+typical job, it is finished when it covers the ones that are not typical, which
+is where the forgotten drywell lives.
+
 ## What this does not address
 
 The uploaded plan and photo path — see
