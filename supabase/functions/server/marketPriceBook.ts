@@ -232,6 +232,65 @@ export function priceLine(
   };
 }
 
+/* ── what may be saved ──────────────────────────────────────────────────── */
+
+/** Matches the key rule the deck price book already enforces. */
+const KEY_RULE = /^[a-z0-9:._-]+$/i;
+const MAX_ENTRIES = 400;
+
+/**
+ * Clean a submitted book down to what is safe to store.
+ *
+ * This lives here rather than in the route for the reason the whole module
+ * does: a route cannot be loaded by the test runner, and a price book is
+ * written BY HAND. A stray key or a negative number does not fail loudly — it
+ * quietly distorts every quote made afterwards.
+ *
+ * A rejected entry is DROPPED rather than coerced. Coercing a bad figure to
+ * zero would store the one value this module treats as "no price", turning a
+ * typo into a line a customer is charged nothing for.
+ */
+export function sanitisePriceBook(incoming: unknown): Record<string, MarketPrice> {
+  const out: Record<string, MarketPrice> = {};
+  if (!incoming || typeof incoming !== 'object') return out;
+
+  for (const [rawKey, rawValue] of Object.entries(incoming as Record<string, unknown>).slice(0, MAX_ENTRIES)) {
+    const key = String(rawKey).slice(0, 80);
+    if (!KEY_RULE.test(key)) continue;
+    if (!rawValue || typeof rawValue !== 'object') continue;
+
+    const v = rawValue as Record<string, unknown>;
+
+    /* A market price of zero or less is not a price, it is a gap — and the
+       lookup already treats it as one. Refuse it on the way in too, so the
+       book does not accumulate rows that can never price anything. */
+    const market = Number(v.market);
+    if (!Number.isFinite(market) || market <= 0) continue;
+
+    /* The unit is not optional. A figure of 4.50 means nothing without knowing
+       whether that is per square foot or per square. */
+    const unit = String(v.unit ?? '').trim().slice(0, 24);
+    if (!unit) continue;
+
+    const entry: MarketPrice = { unit, market: Math.round(market * 100) / 100 };
+
+    const source = typeof v.source === 'string' ? v.source.trim().slice(0, 200) : '';
+    if (source) entry.source = source;
+
+    const asOf = typeof v.asOf === 'string' ? v.asOf.trim().slice(0, 32) : '';
+    if (asOf) entry.asOf = asOf;
+
+    const samples = Number(v.samples);
+    if (Number.isFinite(samples) && samples >= 0) entry.samples = Math.floor(samples);
+
+    if (v.includesMaterial === true) entry.includesMaterial = true;
+
+    out[key] = entry;
+  }
+
+  return out;
+}
+
 export interface ScopePricing {
   priced: PricedLine[];
   unpriced: UnpricedLine[];
