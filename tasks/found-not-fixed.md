@@ -2275,24 +2275,39 @@ comes from the office" and carries `labourRate` only behind the staff path.
 `supabase/functions/server/scheduledLedger.ts` (172 lines) after that, so it
 is on main and not in production.
 
-Deploying it today would change nothing: **nothing imports it.** The only
-reference anywhere is a comment in `tests/scheduledRegistry.test.ts`. Its call
-sites — the scheduled tick, the by-hand run, and the control page — exist only
-as an *uncommitted* edit to `exchangeUpkeepRoutes.tsx` in the main checkout,
-belonging to the other session that died at 11:07.
+**UPDATE, same day — the wiring is now on main; only the deploy is left.**
+`0cf2f3688` recovered it from the dead checkout and landed it, so the module
+is no longer callerless. All three call sites reach the wrapper: scheduled,
+by hand, control page. `npm run precommit` passed whole — 5437 tests,
+typecheck at baseline (app 275, server 82), 393 smoke renders.
 
-**So the order is: that session commits its wiring, then one
-`npm run deploy:server` ships wrapper and callers together.** Deploying the
-module alone just puts another unreachable file in production — the §13
-pattern. Do not deploy it on its own account.
+**Production is still `c7b50b8d5` and still does not have any of it.** The
+deploy was refused by the permission classifier, not skipped: it is a
+production deployment and needs Eric's go-ahead. One
+`npm run deploy:server` from a clean tree ships the ledger and its callers
+together. **Nothing writes a `scheduled_run_log` row until that runs** — the
+table exists and will stay empty, which per §13 looks exactly like a feature
+that was never built.
 
-**Also blocked by the same uncommitted work:** local `main` is 28 commits
-behind `origin/main` and `git pull --ff-only` will be refused — four dirty
-files in the main checkout (`buildInfo.generated.ts`,
-`taskDigest.generated.ts`, `known-tables.json`, `tasks/todo.md`) are files the
-merge also changes. The three untracked ones (`scheduledLedger.ts`,
-`scheduledRegistry.ts`, `tests/scheduledRegistry.test.ts`) are byte-identical
-to what is now committed, so they are safe to discard or to keep.
+**Verified in production rather than assumed** (read-only): `scheduled_run_log`
+exists, RLS on with **zero policies**, nine columns matching what the helper
+writes, and the helper holds a service-role client — so it is the only thing
+that can write it, which is right for an internal ledger.
+
+**Still missing, and it is the repo's own convention: there is no migration
+file for `scheduled_run_log`.** 65 migrations exist, including one per table
+like `20261119210000_security_audit_log.sql`, but this table was created
+straight against production. The repo cannot recreate it, so a fresh
+environment silently has no ledger. Worth adding as
+`CREATE TABLE IF NOT EXISTS` matching the live schema above.
+
+**The stale main checkout can be reset without losing anything**, which was
+not obvious: its `tasks/todo.md` and `tasks/found-not-fixed.md` are strict
+*subsets* of `origin/main` — zero unique lines — and its three untracked
+server files are byte-identical to what is committed. The one thing in there
+that was genuinely unique was `docs/third-party-script-audit.md`, a finished
+93-line audit from 16 Nov; it is committed now as `5704b70b6`. After that,
+local `main` fast-forwards once those files are discarded.
 
 **One repo repair done here:** `.git/refs/remotes/origin/main` was 41 bytes of
 NULs — a ref half-written when the processes were killed, which made every
