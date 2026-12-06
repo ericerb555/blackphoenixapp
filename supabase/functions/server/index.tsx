@@ -478,6 +478,9 @@ import {
   dayBookings,
   jobNeedsCrew,
 } from "./scheduleBoard.ts";
+/* What the market charges, and what may be stored as such. The pricing
+   arithmetic is deliberately not in this file — see marketPriceBook.ts. */
+import { sanitisePriceBook } from "./marketPriceBook.ts";
 import { pipelineItemFrom } from "./pipelineHandoff.ts";
 import { afterResponse } from "./afterResponse.ts";
 import { deckSurveyRouter } from "./deck-survey.tsx";
@@ -6958,6 +6961,80 @@ app.put('/make-server-3eae23a6/deck-price-book', async (c) => {
     return c.json({ success: true, prices, lastSaved });
   } catch (error: any) {
     return c.json({ success: false, error: error.message || 'Unable to save the price book.' }, 500);
+  }
+});
+
+/* ── the MARKET price book ──────────────────────────────────────────────────
+   What the market CHARGES per unit of work, which is a different quantity from
+   the book above — that one holds what the company PAYS. Keeping them apart is
+   the point: merging them is how a cost ends up quoted as a price.
+
+   The arithmetic and the validation both live in `marketPriceBook.ts` rather
+   than here, because a route cannot be loaded by the test runner and this
+   decides what a customer is charged.
+
+   Admin on READ as well as write, for the same reason the deck book is: our
+   price is the market figure plus a configured uplift, so handing this to
+   "anyone signed in" hands every customer being quoted the basis of their own
+   markup.
+   ────────────────────────────────────────────────────────────────────────── */
+app.get('/make-server-3eae23a6/market-price-book', async (c) => {
+  try {
+    const actor = await intakeActor(c);
+    if (!actor?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+    if (!(await intakeIsAdmin(actor))) {
+      return c.json({ success: false, error: 'Administrator access is required.' }, 403);
+    }
+    const stored = await kv.get('market_price_book:global') as any;
+    return c.json({
+      success: true,
+      prices: stored?.prices || {},
+      lastSaved: stored?.lastSaved || null,
+      updatedBy: stored?.updatedBy || null,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to load the market price book.' }, 500);
+  }
+});
+
+app.put('/make-server-3eae23a6/market-price-book', async (c) => {
+  try {
+    const actor = await intakeActor(c);
+    if (!actor?.email || !(await intakeIsAdmin(actor))) {
+      return c.json({ success: false, error: 'Administrator access is required to change prices.' }, 403);
+    }
+    const body = await c.req.json().catch(() => ({}));
+
+    /* MERGED, NOT REPLACED.
+     *
+     * The deck book above replaces its map wholesale, which is right for a
+     * screen that loads every row and saves them all back. This book will be
+     * written a row at a time as bids come back, so a wholesale replace from a
+     * partial payload would delete every entry the caller did not happen to be
+     * holding. `replace: true` is there for the screen that genuinely owns the
+     * whole table. */
+    const cleaned = sanitisePriceBook(body?.prices);
+    const replace = body?.replace === true;
+    const existing = replace ? {} : ((await kv.get('market_price_book:global') as any)?.prices || {});
+    const prices = { ...existing, ...cleaned };
+
+    const lastSaved = new Date().toISOString();
+    await kv.set('market_price_book:global', { prices, lastSaved, updatedBy: actor.email });
+    console.log(
+      `[market-price-book] ${actor.email} saved ${Object.keys(cleaned).length} of ` +
+      `${Object.keys(body?.prices || {}).length} submitted; book now ${Object.keys(prices).length}`,
+    );
+    /* The submitted count and the stored count are both reported, because a
+       silently dropped row is the failure mode of a hand-written book. */
+    return c.json({
+      success: true,
+      prices,
+      saved: Object.keys(cleaned).length,
+      submitted: Object.keys(body?.prices || {}).length,
+      lastSaved,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, error: error.message || 'Unable to save the market price book.' }, 500);
   }
 });
 

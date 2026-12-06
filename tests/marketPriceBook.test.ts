@@ -24,6 +24,7 @@ import {
   priceScope,
   DEFAULT_UPLIFT_PERCENT,
   MAX_UPLIFT_PERCENT,
+  sanitisePriceBook,
   type MarketPriceBook,
 } from '../supabase/functions/server/marketPriceBook.ts';
 
@@ -160,4 +161,64 @@ test('an absent book prices nothing and claims nothing', () => {
   }
   assert.equal(marketPriceFor(null, 'install-siding'), null);
   assert.equal(marketPriceFor(book, ''), null);
+});
+
+/* ── what may be saved ──────────────────────────────────────────────────── */
+
+test('a bad entry is dropped, never coerced to zero', () => {
+  const cleaned = sanitisePriceBook({
+    'install-siding': { unit: 'sq ft', market: 4.5 },
+    'negative':       { unit: 'sq ft', market: -2 },
+    'zero':           { unit: 'sq ft', market: 0 },
+    'not-a-number':   { unit: 'sq ft', market: 'abc' },
+    'no-unit':        { market: 9.99 },
+    'blank-unit':     { unit: '   ', market: 9.99 },
+  });
+  assert.deepEqual(Object.keys(cleaned), ['install-siding']);
+  /* Coercing to zero would store the one value the lookup reads as "no price",
+     which is how a typo becomes a line the customer is charged nothing for. */
+  assert.equal('zero' in cleaned, false);
+  assert.equal('negative' in cleaned, false);
+});
+
+test('a unit is required, because 4.50 means nothing on its own', () => {
+  const cleaned = sanitisePriceBook({ 'x': { market: 4.5 } });
+  assert.deepEqual(cleaned, {});
+});
+
+test('stray keys cannot reach the book', () => {
+  const cleaned = sanitisePriceBook({
+    'ok-key_1.2':        { unit: 'ea', market: 1 },
+    'bad key with space':{ unit: 'ea', market: 1 },
+    '../../etc/passwd':  { unit: 'ea', market: 1 },
+    '<script>':          { unit: 'ea', market: 1 },
+  });
+  assert.deepEqual(Object.keys(cleaned), ['ok-key_1.2']);
+});
+
+test('provenance is kept and trimmed, and money is rounded to the cent', () => {
+  const cleaned = sanitisePriceBook({
+    'hang-drywall': {
+      unit: ' sq ft ', market: 3.2049, samples: 2.9,
+      source: '  7 Fernwood Ave budget  ', asOf: ' 2026-12-05 ', includesMaterial: true,
+    },
+  });
+  const e = cleaned['hang-drywall'];
+  assert.equal(e.unit, 'sq ft');
+  assert.equal(e.market, 3.2);
+  assert.equal(e.samples, 2, 'samples is a count, so it floors rather than rounds up');
+  assert.equal(e.source, '7 Fernwood Ave budget');
+  assert.equal(e.asOf, '2026-12-05');
+  assert.equal(e.includesMaterial, true);
+});
+
+test('includesMaterial defaults to absent rather than false-y guesswork', () => {
+  const cleaned = sanitisePriceBook({ 'a': { unit: 'ea', market: 1, includesMaterial: 'yes' } });
+  assert.equal('includesMaterial' in cleaned['a'], false, 'only a real boolean true sets it');
+});
+
+test('rubbish in gives an empty book, not a crash', () => {
+  for (const junk of [null, undefined, 'string', 42, []]) {
+    assert.deepEqual(sanitisePriceBook(junk), {});
+  }
 });
