@@ -137,6 +137,15 @@ async function recordRun(run: UpkeepRun): Promise<void> {
 }
 
 /**
+ * The one `reason` that means the clock did it, named rather than typed twice.
+ *
+ * The cron route passes this; the by-hand and control-page routes pass their
+ * own words. A typo here would silently stop the ledger recording anything,
+ * so it is one constant used by both the caller and the check below.
+ */
+const SCHEDULED_REASON = "scheduled";
+
+/**
  * The same tick, recorded in the shared scheduled-work ledger.
  *
  * WHY A WRAPPER RATHER THAN A LINE INSIDE `recordRun`
@@ -153,13 +162,30 @@ async function recordRun(run: UpkeepRun): Promise<void> {
  * and replacing both at once would make any regression impossible to pin on
  * either.
  *
- * `succeeded` is the argument that matters here. THIS TICK DOES NOT THROW WHEN
+ * The verdict is the argument that matters here. THIS TICK DOES NOT THROW WHEN
  * IT FAILS — it returns `{ ok: false, error }`, because Overpass refusing is
- * an outcome rather than an exception. Without that third argument the job
- * that this entire subsystem was built to catch would report as healthy every
- * hour, which is how it stayed invisible since October.
+ * an outcome rather than an exception. Without it the job that this entire
+ * subsystem was built to catch would report as healthy every hour, which is
+ * how it stayed invisible since October.
+ *
+ * ONLY THE SCHEDULER'S RUNS GO IN THE LEDGER.
+ *
+ * `reason` already told the private log whether a person or the clock caused a
+ * run — its own note says "otherwise a person pressing the button looks
+ * exactly like a clock that is working". That matters more now, because
+ * `reconcile()` asks "has this job succeeded inside its patience window" and
+ * answers the needs-you feed with it. A row written when Eric pressed the
+ * button on the control page would mark the job healthy, so a schedule that
+ * had stopped firing would look alive for as long as anybody kept pressing —
+ * which is this subsystem reporting a green light about something it is not
+ * watching.
+ *
+ * The work, the private log and the response are identical either way. Only
+ * the shared ledger is withheld. `compliance-expiry-reminders` draws the same
+ * line from its own dual-entry route.
  */
 function runUpkeep(reason: string): Promise<UpkeepRun> {
+  if (reason !== SCHEDULED_REASON) return runUpkeepInner(reason);
   return recordedCronRun(
     "exchange-upkeep",
     () => runUpkeepInner(reason),
@@ -361,7 +387,7 @@ exchangeUpkeepRoutes.post(`${PREFIX}/exchange/cron-tick`, async (c) => {
   });
 
   try {
-    const run = await runUpkeep("scheduled");
+    const run = await runUpkeep(SCHEDULED_REASON);
     return c.json({ success: true, run, summary: describeRun(run) });
   } finally {
     // Released even on a throw, or one crash locks the clock out for twenty
