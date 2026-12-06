@@ -50,6 +50,33 @@ question on this page**, and today nothing decides it.
 3. **Their 15% is profit on cost**, which is ~13% of revenue. Our 20% sits on
    top of already-doubled materials, so the realised margin is far above 20%.
 
+### The comparison is sell-price against cost, and that matters
+
+**Added 2026-12-05, after checking what the config actually resolves to.**
+
+Two corrections to the figures above, both of which make the gap smaller than
+it reads.
+
+**The 100% material markup is Eric's own decision, not a misconfiguration.**
+`pricingDefaults.ts` records it in his words — *Eric said "materials is 100%
+mark up"* — and explains that the twelve category rates had to be restated by
+hand to make it true. It was flagged here as a driver of the gap, which it is,
+but it is a deliberate one.
+
+**Their sheet is a BUDGET at cost plus 15%. Ours is a SELL price.** So this
+compares what we would charge a customer against what another builder expects
+the job to cost him. Those are not the same quantity. If their customer quote
+also marks materials up — and most builders' do — the real gap between the two
+*quotes* is materially smaller than the 1.58×–2.23× shown above. Nothing in the
+sheet says whether $380 a square for vinyl is their cost or their sell, and
+without that the comparison cannot be closed.
+
+**What survives both corrections** is the labour check, because that one is
+like for like: their drywall labour of $3.20/sqft against our 0.05 hr/sqft put
+us 14% UNDER a local builder's own cost. That was a real finding and it is what
+the rate change on 2026-12-05 fixed — we now price that work at $3.58/sqft,
+12% over their cost, which is the market-plus-ten rule behaving.
+
 ### Caveat, stated plainly
 
 The split into labour / material / soft / supply-and-install is **mine**, read
@@ -139,6 +166,60 @@ priced at zero — a zero reads as "free" to a customer and as "done" to a crew.
 That also sets the bar for item 3: the library is not finished when it covers a
 typical job, it is finished when it covers the ones that are not typical, which
 is where the forgotten drywell lives.
+
+## The pricing model this settles on — decided 2026-12-05
+
+Eric: *"i want to be 10 percent over average"*, and when asked whether siding is
+subbed or self-performed: *"sub it out, we do some ourselves"*.
+
+Those two answers together resolve a tension that was about to be built in
+wrong, so the reasoning is written out rather than just the rule.
+
+### Price comes from the market. Cost depends on who does the work.
+
+```
+LINE PRICE  = market unit price x 1.10        <- the same either way
+OUR COST    = the sub's bid            (subbed out)
+            = hours x wage + burden    (self-performed)
+MARGIN      = price - cost
+```
+
+The customer is charged the same for siding whether a sub hangs it or our own
+crew does. What changes is what it costs us, and therefore what we make. That
+is the right way round: doing the work ourselves earns more, rather than
+quoting the customer less.
+
+### Why hours must NOT be used to hit the price
+
+`hoursPer` is productivity. It also drives scheduling, crew capacity and job
+costing, and [[examine-every-finished-job-to-correct-hours]] says finished jobs
+correct it. So if hours were back-solved to land on a price, the next finished
+job would "correct" them and move the customer's price as a side effect. Hours
+stay honest; the market price carries the ten percent.
+
+It also avoids counting the uplift twice. Labour rates were set on 2026-12-05
+to market + 10%; if a unit price derived from those rates were then marked up
+10% again, every self-performed line would quietly be 21% over market.
+
+### What that needs that does not exist yet
+
+- **A market unit-price book.** `deck_price_book:global` is the right shape — a
+  `prices` map, written by an existing admin route — but it is deck-specific
+  and, checked 2026-12-05, **has never been written: zero entries**. This needs
+  to be general, one entry per task, holding the MARKET unit price. Siding's
+  first entry is $4.50/sqft, read off the Haverhill sheet.
+- **`bidOut` driving cost, not price.** `ScopeLine` already carries `bidOut`
+  and `bidAmount`. They should decide what the line COSTS us, and never what it
+  is sold for.
+- **Hours, separately, for the trades we self-perform.** Still needed — just
+  not for pricing.
+
+### The open number
+
+Siding market labour is $4.50/sqft, so the price is $4.95. How long a square
+actually takes our crew is still unanswered, and it decides the margin rather
+than the price — at 0.05 hr/sqft the effective recovery is about $99/hr against
+a $65 rate, which is the gap worth knowing.
 
 ## What this does not address
 
