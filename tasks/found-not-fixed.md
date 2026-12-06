@@ -2067,3 +2067,59 @@ ignored, which is why it cost a week.
    to fail here, and a probe pointed at it would cry wolf for ever.
 
 **Not a live-data task.** All three are code in this repo.
+
+---
+
+## Authorisation sweep of all 431 server handlers — 2026-12-05
+
+Done while closing Eric's *"i dont want people having access to things they are
+not suppose to"*. **The server held up.** One real hole, fixed
+(`POST /notifications/admin-alert` spread the caller's body onto the alerts
+panel — see `tests/adminAlertInjection.test.ts`).
+
+### How the sweep went, because the method matters more than the number
+
+A regex over named guard helpers reported **214** handlers with no
+authorisation. Better patterns took it to 126, then 87. **Nearly every one was
+a false positive**, and each in a different way:
+
+| looked unguarded | actually |
+|---|---|
+| `GET /kv/get-by-prefix` | `requireKvStaff` |
+| `GET /time-tracking/employees` | `requireAdmin` |
+| `GET /customers` | `customerAdmin` |
+| `PUT /compliance/:orgId` | `complianceOrgIds` — staff, or your own org |
+| `POST /plan-tiers/:id/stripe-price` | inline `['owner','admin',…].includes(role)` |
+| `PATCH /territory/customers/:id/status` | delegates to a factory that checks |
+| `GET /messaging/conversations/:userId` | filters by the VIEWER, ignores the path id |
+| `GET /invoices`, `/work-requests` | role-aware: records for staff, a projection for a customer |
+
+There is also a tiered global gate — `authTier(path, method)` in `index.tsx`
+returns public / user / admin, and `AUTH_ENFORCE` is **on**, proven by request:
+13 of 15 sensitive endpoints answer `Sign in required.` to the public key, and
+the two that answer (`giveaways`, `business-profiles`) are public by design.
+
+**So do not re-run a grep and panic.** A count is not a finding. The real
+surface is: tier `user` in the global gate AND no check of any kind in the
+handler — and that has to be confirmed by reading the handler, because guards
+hide in factories, inline role arrays and shared helpers.
+
+### What is NOT fixed, and needs Eric's call before it can be
+
+Three endpoints are open to any signed-in account and I could not close them
+safely, because customer-facing screens call them:
+
+- **`GET /labor-rates/get`, `GET /pricing-config/get`, `GET /labor-tasks/get`** —
+  our labour rates and pricing configuration. Called by `DeckQuotePanel`,
+  `FlooringTakeoff`, `OpeningsTakeoff` and `RoomDesigner`, which customers use
+  in the design centre. **Eric's go-ahead needed**: are these rates safe for a
+  customer to read (they price their own job), or are they our internal cost
+  basis — in which case the design centre needs the server to return priced
+  output instead of the rate table? See [[customers-never-see-our-discounted-pricing]].
+- **`/product-ads/*` writes** (`create-bulk`, `PUT`/`DELETE /:id`) — called by
+  `ProductAdCreatorClient` and `ClientWorkRequestForm` as well as the staff
+  `AdStudio`, so a blanket admin check would break a customer form. Needs the
+  client path separated from the staff one first.
+
+Neither is a data leak today — both would need a signed-in portal account, and
+neither returns customer records. Recorded rather than guessed at.

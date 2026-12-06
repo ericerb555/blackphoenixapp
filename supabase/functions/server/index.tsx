@@ -5744,12 +5744,58 @@ app.post('/make-server-3eae23a6/payment-gateways', async (c) => { try { const us
 // ── ADMIN ALERTS — cross-device notification system ───────────────────────────
 // Work requests submitted from any device are stored here and fetched by the admin panel.
 
+/**
+ * Raise an alert on the admin panel.
+ *
+ * WHY THIS IS NOT BEHIND AN ADMIN CHECK
+ *
+ * Its only caller is `ClientWorkRequestForm`, which a CUSTOMER submits — the
+ * alert is how the office finds out a work request arrived. Requiring staff
+ * here would silence exactly the notification the route exists for.
+ *
+ * WHAT IS CONSTRAINED INSTEAD: THE BODY
+ *
+ * This spread the caller's whole JSON into the stored record
+ * (`...stripBase64(body)`), so any signed-in account could post an alert
+ * saying anything — a fabricated `critical` security warning among them —
+ * onto the one screen whose entire job is to say what needs attention.
+ * `AdminAlertsPanel` already carries the reason that matters, about the
+ * demo alerts it used to invent: a made-up security alert either triggers a
+ * response to an attack that never happened, or it teaches the owner that the
+ * panel can be ignored. Both destroy the only thing the panel is for — and
+ * this is now the Alerts tab on every administrator's dashboard.
+ *
+ * So the fields are named rather than spread, `type` and `priority` are held
+ * to known values, free text is capped, and `source` records who actually
+ * posted it instead of whatever the body claimed.
+ */
+const ALERT_TYPES = new Set(['approval', 'error', 'warning', 'info', 'urgent', 'pending']);
+const ALERT_PRIORITIES = new Set(['critical', 'high', 'medium', 'low']);
+const alertText = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
+
 app.post('/make-server-3eae23a6/notifications/admin-alert', async (c) => {
   try {
     const body = await c.req.json();
+    const actor = c.get('actor');
+    const type = String(body?.type || 'info').toLowerCase();
+    const priority = String(body?.priority || 'medium').toLowerCase();
     const alert = {
       id: `alert_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      ...stripBase64(body),
+      /* Named, not spread. `critical` has to be earned, so an unknown
+         priority lands as `medium` rather than at the top of the list. */
+      type: ALERT_TYPES.has(type) ? type : 'info',
+      priority: ALERT_PRIORITIES.has(priority) ? priority : 'medium',
+      category: alertText(body?.category, 60) || 'General',
+      title: alertText(body?.title, 200) || 'Alert',
+      description: alertText(body?.description, 2000),
+      /* Only when the caller actually said. `AdminAlertsPanel` reads this as
+         `a.actionRequired ?? true`, so writing a hard `false` for an absent
+         field would quietly demote every alert that used to need acting on. */
+      ...(typeof body?.actionRequired === 'boolean' ? { actionRequired: body.actionRequired } : {}),
+      metadata: stripBase64(body?.metadata ?? {}),
+      /* Who posted it, from the token the auth gate already resolved — never
+         from a field, which is the whole point. */
+      source: String(actor?.email || '').toLowerCase() || 'unauthenticated',
       timestamp: new Date().toISOString(),
       status: 'unread',
     };
