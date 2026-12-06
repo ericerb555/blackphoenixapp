@@ -78,40 +78,50 @@ test('a job never seen at all is its own state, not a failure', () => {
 
 /* ── the rollout, and why ten green jobs must not turn red at once ──────── */
 
-test('a job not yet writing the ledger is unmonitored, not broken', () => {
-  /* THE FALSE-ALARM TEST. A job that has not been converted writes no rows, so
-     it looks exactly like one that has stopped. If that read as a fault,
-     switching the watcher on would have put an item in front of Eric for every
-     unconverted job — all of them running perfectly — and a feed that is wrong
-     on its first day is a feed nobody opens again. */
-  const r = reconcile([], 72, NOW);
+test('EVERY declared job now reports, by one route or the other', () => {
+  /* Pinned deliberately. Nine report through `recordedCronRun` in the server;
+     `query-perf-snapshot` and `log-retention-nightly` never reach the server
+     and are wrapped in the database instead. `reconcile()` does not know or
+     care which — a row is a row. If this figure drops, somebody un-wired a
+     job rather than a flag drifting. */
+  assert.equal(JOBS.filter((j) => j.writesLedger).length, 11);
+  assert.equal(reconcile([], 72, NOW).unmonitored.length, 0);
 
-  /* PINNED ON PURPOSE. Nine of the eleven report; the two that do not are
-     `query-perf-snapshot` and `log-retention-nightly`, which are plain
-     `select` statements that never reach the server and so have no handler to
-     wrap. If this figure moves, it should be because somebody converted one of
-     those deliberately — not because a flag drifted. */
-  assert.deepEqual(r.unmonitored, ['query-perf-snapshot', 'log-retention-nightly']);
-  assert.equal(r.jobs.find((j) => j.job === 'query-perf-snapshot')?.health, 'unmonitored');
-  assert.equal(r.unmonitored.includes('exchange-upkeep'), false, 'that one does report');
+  const c = coverage(reconcile([], 72, NOW));
+  assert.equal(c.unmonitored, 0);
+  assert.equal(c.reporting, 11);
+  assert.equal(c.declared, 11);
+});
 
-  /* And none of it is a fault. */
+test('a job that does NOT write the ledger is unmonitored, not broken', () => {
+  /* THE FALSE-ALARM RULE, kept alive on a synthetic declaration now that no
+     live job is in this state. The next job somebody adds will be, and its
+     silence must not read as a fault: an unconverted job writes no rows, so it
+     looks exactly like one that has stopped, and a feed that is wrong on its
+     first day is a feed nobody opens again. */
+  const declared = [
+    {
+      job: 'a-new-unwired-tick', label: 'Something added but not yet reporting',
+      schedule: '*/5 * * * *', staleAfterHours: 1, owner: 'platform' as const,
+      evidence: null, state: 'live' as const, writesLedger: false,
+    },
+  ];
+  const r = reconcile([], 72, NOW, declared);
+
+  assert.deepEqual(r.unmonitored, ['a-new-unwired-tick']);
+  assert.equal(r.jobs[0].health, 'unmonitored');
   assert.equal(r.failing.length, 0);
   assert.equal(r.silent.length, 0);
+  assert.equal(r.neverRun.length, 0);
 
-  /* `summarise` is the alert path and must stay quiet about them. */
-  const line = String(summarise(r) ?? '');
-  assert.equal(line.includes('query-perf-snapshot'), false, 'an unconverted job is not an alert');
-  assert.equal(line.includes('log-retention-nightly'), false);
-  assert.match(line, /never seen/, 'the nine that promised to report and have not ARE named');
+  /* Not an alert. */
+  assert.equal(summarise(r), null);
 
-  /* `coverage` is the asked path, and must NOT stay quiet — otherwise the gap
-     is invisible and an unwatched job looks like a healthy one. */
+  /* But counted, so the gap reads as a gap rather than as silence. */
   const c = coverage(r);
-  assert.equal(c.unmonitored, 2);
-  assert.equal(c.reporting, 9);
-  assert.equal(c.declared, 11);
-  assert.match(String(c.line), /9 of 11/);
+  assert.equal(c.unmonitored, 1);
+  assert.equal(c.reporting, 0);
+  assert.match(String(c.line), /nothing is known about those/);
 });
 
 test('an unconverted job that starts reporting is judged like any other', () => {
@@ -317,8 +327,8 @@ test('coverage explains the waiting ones without calling them broken', () => {
   const c = coverage(r);
   assert.ok(c.notYetDue > 0);
   assert.match(String(c.line), /not late/);
-  /* The two in-database jobs are still reported as unmonitored, separately —
-     the two situations must not be collapsed into one sentence. */
-  assert.equal(c.unmonitored, 2);
-  assert.match(String(c.line), /nothing is known about those/);
+  /* Every job reports now, so there is nothing unmonitored to mention — and
+     "waiting for its first run" must not be described as "cannot report". */
+  assert.equal(c.unmonitored, 0);
+  assert.equal(String(c.line).includes('nothing is known about those'), false);
 });

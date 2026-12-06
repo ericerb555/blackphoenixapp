@@ -117,8 +117,8 @@ jobs run autonomously and there is no such place.
    says otherwise, must report as failing.**
 5. [x] Into `attentionItems`, as `scheduled-jobs-not-working`.
 6. [x] Into Phoenix beside the agent report, as the `scheduled_work` tool.
-7. [x] Convert the remaining jobs — **nine of eleven now report.** The two
-   that do not are not oversights; see below.
+7. [x] Convert the remaining jobs — **all eleven now report**, by two routes:
+   nine through `recordedCronRun` in the server, two wrapped in the database.
 
 Steps 1–5 deliver the value. 6 and 7 are completion.
 
@@ -250,25 +250,51 @@ first would write a run for every rejected probe and record a 403 as the job
 failing — and on `on-call-escalation`, which runs every minute, that would have
 been the first thing switched off.
 
-### The two in-database jobs
+### The two in-database jobs — done, 2026-12-06, on Eric's go-ahead
 
-`query-perf-snapshot` is `select public.capture_query_perf()` and
-`log-retention-nightly` is four `select public.prune_*()` calls. They never
-reach the server, so there is no handler to wrap. They stay
-`writesLedger: false` and report as `unmonitored`, which is honest, and
-`coverage()` says "9 of 11 scheduled jobs report what they did".
+*"yes do the last two."*
 
-**For those two, and only those two, `cron.job_run_details` tells the truth.**
-The whole reason it lies about the other nine is that `net.http_post` is
-asynchronous, so its success means "the request was queued". A plain `select`
-has no such gap: pg_cron runs the function and its recorded status IS the
-outcome.
+`query-perf-snapshot` was `select public.capture_query_perf()` and
+`log-retention-nightly` four `select public.prune_*()` calls. They never reach
+the server, so there was no handler to wrap. They are now wrapped IN THE
+DATABASE — `run_query_perf_snapshot()` and `run_log_retention_nightly()`, with
+a shared `scheduled_run_begin`/`scheduled_run_finish` pair holding the
+open-before-the-work logic once. Both schedules point at the wrappers; same
+expressions, same times. See
+`20261206220000_in_database_jobs_write_the_ledger.sql`.
 
-That exception is deliberately **not** implemented. Reading pg_cron for some
-jobs and not others puts the exact mistake this plan exists to prevent one `if`
-away from returning, and the safer shape is to have each SQL function insert
-its own row the way the handlers do — a migration, not a filter. Left as the
-next piece of work rather than guessed at.
+**The alternative was rejected on purpose.** For these two, and only these two,
+`cron.job_run_details` genuinely tells the truth — the reason it lies about the
+other nine is that `net.http_post` is asynchronous, so its success means "the
+request was queued", and a plain `select` has no such gap. But a watcher that
+believed pg_cron for SOME jobs would be one careless edit away from believing
+it for all of them. `reconcile()` now needs no special case at all: it reads
+the ledger, and a row is a row whoever wrote it.
+
+**The one way these differ from the TypeScript wrapper: they do not re-raise.**
+`recordedCronRun` re-throws after recording, so the HTTP response stays honest.
+pg_cron runs each job in a SINGLE TRANSACTION, so raising here would roll back
+the very row that recorded the failure — a perfectly invisible failure, this
+subsystem's own fault reproduced by carelessness about transaction boundaries.
+The wrappers catch, record, and return. pg_cron logs them as successful, which
+costs nothing because nothing was ever entitled to believe it about these jobs.
+A test asserts the absence of that `raise`, because it looks exactly like an
+oversight and somebody will eventually "fix" it.
+
+**Two things measured while doing it:**
+
+`now()` is useless for timing inside a function — it is the transaction's start
+time and never advances, so the first run of both wrappers recorded `0ms` and
+an identical `started_at`. A duration that is always zero is worse than none:
+it reads as "this work was instant" rather than "this was not measured". Both
+use `clock_timestamp()`, and the snapshot then measured 169ms.
+
+Zero statements captured is a FAILURE for the snapshot, unlike the prunes where
+all-zeros is a normal night. `captured_at` defaults to `now()` so a conflict
+can never cause a zero, and a healthy run takes about fifty rows (196 across
+four runs in an hour). Zero means pg_stat_statements gave nothing — reset,
+dropped or unreadable — which presents as a perfectly clean run of a snapshot
+recording nothing.
 
 ### A test holds the declaration to the wiring
 
@@ -279,9 +305,32 @@ three states: `false` is honest ignorance, `true` with wiring is the goal, and
 and requires a `recordedCronRun` call naming every job that claims to report,
 and the absence of one for every job that claims not to.
 
-### Still true, and still Eric's call
+### Deployed and proven, 2026-12-06
 
-Nothing here is deployed. `npm run deploy:server` is what makes all nine
-report; until then the ledger stays empty and the nine read as `never-run`,
-which the attention item words as "set up to record what it does and never has.
-Check the server carrying it is deployed."
+The server went out at 20:08 UTC and the ledger worked on the first tick after
+the function's cold boot at 20:09:41. The proof that mattered came at 21:07:
+
+```
+exchange-upkeep   error   631ms
+  Overpass refused 521: it answered with no usable body.
+  It said: error code: 521
+```
+
+pg_cron recorded that same tick as a success, as it had roughly 1,400 times
+since October. That tick returned NORMALLY with `{ ok: false }` — so without
+the verdict argument it would have been stored as `ok` and the watcher would
+have been a green light wired to nothing, which is the fault it replaced.
+
+`store-watchdog` reported `ok` with "store clock alive" in the same minute,
+confirming the other call: a watchdog is judged on whether it performed its
+check, not on what it found.
+
+**One flaw only a real deploy could have shown.** Seven of the nine had not
+reported, because their schedules had not come round — `storage-backup-nightly`
+at 07:23, `compliance-expiry-reminders` at noon. They read as `never-run` and
+the feed advised checking a deploy that had plainly worked. Hence
+`not-yet-due`: a job cannot be late before its own patience window has elapsed
+since the ledger started. Bounded by `staleAfterHours`, so after forty hours a
+nightly job has no excuse; and an EMPTY ledger gets no grace at all, because
+then nothing has shown that reporting works and "not deployed" is the right
+answer.
