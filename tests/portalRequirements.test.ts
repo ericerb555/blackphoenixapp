@@ -11,6 +11,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   PORTAL_TYPES, requirementsFor, capabilitiesFor, portalIsGated, taxPathOf,
   reconcileRequirements, requirementsComplete, isPortalType,
@@ -212,4 +213,40 @@ test('complete means every REQUIRED item is complete', () => {
     { required: false, status: 'pending' },
   ]), true, 'an optional item does not hold the gate shut');
   assert.equal(requirementsComplete(null as any), true);
+});
+
+/* ── the invite form and this file must agree about what a portal is ─────── */
+
+test('EVERY AUDIENCE THE INVITE FORM OFFERS IS A PORTAL TYPE THE SERVER KNOWS', () => {
+  /*
+   * The one thing the tests above cannot see, because they only look at this
+   * side of the wire.
+   *
+   * `CreatePortalPanel` is the dropdown Eric actually invites people from, and
+   * whatever it puts in `portalType` is posted to
+   * `/owner-provisioning/invites`, which builds the intake with
+   * `requirementsFor(portalType)`. `isPortalType` rejects anything not in
+   * `PORTAL_TYPES`, and a rejection is not an error — it returns an empty
+   * list. So renaming an option to 'propertymanager', or adding 'contractor'
+   * because it reads better in the dropdown, would invite a real person into a
+   * portal type the server has never heard of, ask them for nothing, and
+   * report success. Silently, which is the only kind of failure this
+   * subsystem has ever had.
+   *
+   * Read out of the component rather than imported: an edge function cannot
+   * import from `src/`, which is the same reason `capabilityRegistry.ts` lives
+   * where it does.
+   */
+  const panel = readFileSync('src/app/components/portals/CreatePortalPanel.tsx', 'utf8');
+  const offered = [...panel.matchAll(/\{\s*value:\s*'([a-z_]+)'/g)].map((m) => m[1]);
+
+  assert.ok(offered.length >= 10, `expected the ten audiences, found ${offered.length}`);
+
+  for (const audience of offered) {
+    assert.ok(
+      isPortalType(audience),
+      `the invite form offers '${audience}', which is not in PORTAL_TYPES — `
+      + 'an invite sent for it would ask the person for nothing and still say it worked',
+    );
+  }
 });
