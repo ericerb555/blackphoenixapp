@@ -173,6 +173,50 @@ addOnGrantsRouter.get("/make-server-3eae23a6/addon-grants", async (c) => {
 });
 
 /**
+ * Every extra that could be granted, once, across every audience.
+ *
+ * `/plan-addons` answers per audience and requires one, so a screen offering
+ * "grant any extra to this account" would have to ask ten times and stitch the
+ * answers together. This is the same prefix scan the grant route already does
+ * to validate, exposed so the control can offer real ids instead of a text box
+ * — and a text box is how you get a grant stored for an add-on that does not
+ * exist.
+ */
+addOnGrantsRouter.get("/make-server-3eae23a6/addon-grants/catalogue", async (c) => {
+  const who = await actor(c);
+  if (!who) return c.json({ success: false, error: "Sign in required." }, 401);
+  if (!who.isStaff) return c.json({ success: false, error: "Staff access is required." }, 403);
+
+  const rows = ((await kv.getByPrefix("plan_addon:")) as any[] || []).filter(Boolean);
+
+  /*
+   * The same add-on is published per audience, so the same id arrives several
+   * times. Collapsed by id, keeping the first readable name, and carrying the
+   * audiences it belongs to so the control can say who it is normally sold to.
+   */
+  const byId = new Map<string, { id: string; name: string; audiences: string[] }>();
+  for (const row of rows) {
+    const id = String(row?.id || "").trim();
+    if (!id) continue;
+    const audience = String(row?.audience || "").trim();
+    const found = byId.get(id);
+    if (found) {
+      if (audience && !found.audiences.includes(audience)) found.audiences.push(audience);
+      continue;
+    }
+    byId.set(id, {
+      id,
+      name: String(row?.name || id).trim() || id,
+      audiences: audience ? [audience] : [],
+    });
+  }
+
+  const addOns = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+  addOns.forEach((a) => a.audiences.sort());
+  return c.json({ success: true, count: addOns.length, addOns });
+});
+
+/**
  * Withdraw a grant. The record stays.
  */
 addOnGrantsRouter.delete("/make-server-3eae23a6/addon-grants/:id", async (c) => {

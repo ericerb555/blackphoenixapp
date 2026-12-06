@@ -180,7 +180,7 @@ test('the owner dashboard can invite anybody, from the tab that says so', () => 
 test('People & Access composes the working panels and writes nothing itself', () => {
   const panel = readFileSync('src/app/components/owner/PeopleAndAccessPanel.tsx', 'utf8');
 
-  for (const inner of ['CreatePortalPanel', 'SentInvitesPanel', 'TeamAccessPanel']) {
+  for (const inner of ['CreatePortalPanel', 'SentInvitesPanel', 'TeamAccessPanel', 'AddOnGrantsPanel']) {
     assert.ok(
       panel.includes(`<${inner} />`),
       `${inner} must be rendered, not reimplemented — it is the one that works`,
@@ -207,6 +207,34 @@ test('People & Access composes the working panels and writes nothing itself', ()
     !/team\/members\/role/.test(code),
     'authority is written in exactly one place, and it is not here',
   );
+});
+
+test('the grant control lets the server decide, and cannot touch what anybody pays', () => {
+  /*
+   * Two properties worth pinning on a screen that gives product away.
+   *
+   * It must not work out for itself whether a grant has expired: the server
+   * answers that with `stands`, and a browser comparing the date is how two
+   * answers to one question come about. And it must stay nowhere near
+   * `addOnIds`, which is the PAID set the Stripe webhook writes and a
+   * conversion bills from — the whole point of a granted extra is that it is
+   * usable and is not revenue.
+   */
+  const panel = readFileSync('src/app/components/owner/AddOnGrantsPanel.tsx', 'utf8');
+  const code = panel
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\n]*/g, ' ');
+
+  assert.match(code, /row\.stands/, 'it renders the server verdict');
+  assert.ok(
+    !/new Date\([^)]*expiresAt/.test(code),
+    'it must not judge an expiry itself — the server owns that answer',
+  );
+  assert.ok(
+    !/addOnIds/.test(code),
+    'nothing here may go near the paid set',
+  );
+  assert.match(code, /method: 'DELETE'/, 'withdrawing goes through the route that keeps the record');
 });
 
 test('all ten audiences are still on the invite form, and tenants are not', () => {

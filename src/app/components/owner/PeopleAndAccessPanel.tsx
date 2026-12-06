@@ -48,17 +48,24 @@
  * directly.
  */
 import { useState } from 'react';
-import { UserPlus, Send, Key } from 'lucide-react';
+import { UserPlus, Send, Key, Gift } from 'lucide-react';
 import CreatePortalPanel from '../portals/CreatePortalPanel';
 import SentInvitesPanel from '../portals/SentInvitesPanel';
 import TeamAccessPanel from './TeamAccessPanel';
+import AddOnGrantsPanel from './AddOnGrantsPanel';
 
-type Section = 'invite' | 'sent' | 'team';
+type Section = 'invite' | 'sent' | 'team' | 'extras';
 
 const SECTIONS: { id: Section; label: string; icon: typeof UserPlus; blurb: string }[] = [
   { id: 'invite', label: 'Invite someone', icon: UserPlus, blurb: 'Any of the ten portals. They finish their own profile at first sign-in.' },
   { id: 'sent', label: 'Sent invites', icon: Send, blurb: 'What went out, who has not accepted yet, and resending.' },
   { id: 'team', label: 'Team & roles', icon: Key, blurb: 'The real roster. The role is the access.' },
+  /*
+   * The per-person half of "what features do they get". The plan is the rule;
+   * this is the exception an administrator can make at any moment, and it never
+   * touches what anybody pays.
+   */
+  { id: 'extras', label: 'Granted extras', icon: Gift, blurb: 'Give one account something its plan does not include, without billing them for it.' },
 ];
 
 export default function PeopleAndAccessPanel() {
@@ -108,6 +115,7 @@ export default function PeopleAndAccessPanel() {
       {section === 'invite' && <CreatePortalPanel />}
       {section === 'sent' && <SentInvitesPanel />}
       {section === 'team' && <TeamAccessPanel />}
+      {section === 'extras' && <AddOnGrantsPanel />}
     </div>
   );
 }
