@@ -2123,3 +2123,70 @@ safely, because customer-facing screens call them:
 
 Neither is a data leak today — both would need a signed-in portal account, and
 neither returns customer records. Recorded rather than guessed at.
+
+---
+
+## Phoenix Exchange is empty, and the job that fills it cannot run
+
+**Found 2026-12-06**, checking the Exchange at Eric's request.
+
+**It is built.** 25 server modules, all mounted; twelve pages in `routes.tsx`
+— listing, directory, category, claim, account, places, towns, business deals,
+and three review screens. None of that is the problem.
+
+**It holds no businesses.** Production, read 2026-12-06:
+
+```
+listings / directory / towns / claims / deals rows : 0
+exchange:* rows                                    : 3   (a lock, a run log, a refusal marker)
+exchange_ai:* rows                                 : 4   (assistant usage counters)
+```
+
+The only evidence anyone has ever touched it is the assistant counters —
+about fifteen calls across October and November, one of them Eric's.
+
+**The ingest has never succeeded.** `exchange-upkeep` is cron job 12, active,
+`7 * * * *`, and the run log holds **60 runs between 2026-12-04 and
+2026-12-06 with zero successes**. Every one of them:
+
+    Overpass refused 521/522 … hudson-nh
+    "Hudson has never been compiled, so it holds no businesses."
+
+**The cause is upstream, and it is not ours.** The chain is
+`exchangeIngestRun.ts` → `https://api.theblackphoenixcompany.com/__osm/interpreter`
+→ `cloudflare/origin-proxy.js:112` → `https://overpass-api.de/api/interpreter`.
+
+Our Worker is healthy — probed 2026-12-06, it answers 405 to a GET and 401 to
+a POST with no secret, which is exactly right. The public Overpass endpoint is
+not. Probed directly with a User-Agent:
+
+    502 — "This Overpass API server is currently at capacity. All query
+    workers are busy and the request queue is full… This public endpoint is
+    intended for browser-based and human-operated tools."
+
+So the Exchange's only source of businesses is a free shared service that is
+saturated and that says in its own error message it is not meant for automated
+use. Hammering it hourly is both ineffective and poor citizenship — its advice
+is exponential backoff, and we retry on a fixed hourly cron regardless.
+
+**What is already right, so nobody rebuilds it.** `exchangeIngestRun.ts`
+already tells 429 apart from 502/504/521/522/524 and explains why the
+distinction matters — one means we are being throttled, the other means the
+far end is busy. The error strings are accurate and led straight to the cause.
+The fault is the choice of endpoint, not the handling.
+
+**The decision is Eric's, because it costs money or time:**
+
+1. a commercial Overpass provider, or a dedicated mirror — reliable, has a bill;
+2. self-host Overpass — no bill, real infrastructure to run;
+3. bulk OSM extracts (Geofabrik) processed on our own schedule — no live
+   dependency at all, and a better fit for compiling a town once rather than
+   querying it hourly;
+4. keep the public endpoint but back off properly and accept that a town may
+   take days — only honest if the Exchange is not being sold on yet.
+
+**Until one is chosen the Exchange cannot fill itself**, and every hour the
+cron adds another failed row to the log.
+
+**Not a live-data task**, except that turning the cron off, or changing what it
+points at, affects production.
