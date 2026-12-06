@@ -386,7 +386,7 @@ import { PORTAL_UPGRADE_PRICES } from "./portalUpgradePrices.ts";
 import {
   notPurchasableReason, resolveEntitlement, publicTier, priceIdFor, readInterval,
   isPurchasable, AUDIENCES, selectableAddOns, type PlanAddOn,
-  heldAddOnIds, holdsAddOn, paysForAddOn, ON_CALL_ADD_ON_ID, publicAddOn, addOnCharge,
+  heldAddOnIds, accessibleAddOnIds, holdsAddOn, paysForAddOn, ON_CALL_ADD_ON_ID, publicAddOn, addOnCharge,
   addOnsForTier, monthlyFigure, pricedViewFor, priceIdOfAddOn,
 } from "./planTier.ts";
 import { supersededIds, supersedesMessage } from "./addOnGroups.ts";
@@ -12441,7 +12441,13 @@ app.get('/make-server-3eae23a6/my-plan', async (c) => {
      * on it, because it arrives in a browser. The server asks the same
      * question of the same grant when it matters.
      */
-    const addOns = heldAddOnIds(grant, tierRecord);
+    /*
+     * The ACCESSIBLE set, not the paid one: this list decides what the screen
+     * draws, and an extra an administrator granted is one the account really
+     * has. Leaving it out would hide a feature from the person using it. By
+     * its own note above, nothing here decides money.
+     */
+    const addOns = accessibleAddOnIds(grant, tierRecord);
     const onCall = holdsAddOn(ON_CALL_ADD_ON_ID, grant, tierRecord);
 
     /**

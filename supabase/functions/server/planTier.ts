@@ -792,15 +792,22 @@ export function holdsOnCallFeature(
 }
 
 /**
- * Which extras this account actually holds.
+ * Which extras this account is PAYING for — bought, or included in its tier.
  *
- * Two ways to hold one, and both count: bought alongside the subscription, or
- * included in the tier at no extra cost. Missing the second would mean the
- * dearest plan — the one most likely to bundle on-call — behaving as though it
- * had never paid for it.
+ * Two ways to hold one that way, and both count: bought alongside the
+ * subscription, or included in the tier at no extra cost. Missing the second
+ * would mean the dearest plan — the one most likely to bundle on-call —
+ * behaving as though it had never paid for it.
  *
  * Read from the grant the webhook wrote, so it reflects the subscription that
  * is actually being paid for rather than anything a browser remembers.
+ *
+ * NOT THE SET TO ASK FOR ACCESS, as of 2026-12-06. An administrator can now
+ * give an account an extra without it being paid for, and those live in
+ * `grantedAddOnIds`. This function deliberately does not see them, because
+ * `paysForAddOn` is built on it and a comped extra appearing here would read
+ * as revenue and could be billed for. Use `accessibleAddOnIds` to decide what
+ * somebody may USE, and this one only where money is the question.
  */
 export function heldAddOnIds(
   grant: FeatureGrant | null | undefined,
@@ -813,6 +820,46 @@ export function heldAddOnIds(
     ? tier!.includedAddOns!.map((a) => String(a || '').trim()).filter(Boolean)
     : [];
   return [...new Set([...bought, ...included])];
+}
+
+/**
+ * The extras an administrator has GIVEN this account, which nobody is paying
+ * for.
+ *
+ * Eric's standing rule is that an administrator can grant something whenever
+ * one is needed, and further grants on top, at any moment. This is that, for
+ * add-ons.
+ *
+ * WHY A SEPARATE FIELD AND NOT `addOnIds`
+ *
+ * Because `addOnIds` means PAID FOR. It is what the Stripe webhook writes from
+ * the checkout's metadata, it is what `paysForAddOn` reports, and it is what a
+ * conversion would bill from — the file already warns that seeding it for a
+ * trial is a trap for exactly this reason. Putting a gift in there would
+ * invoice somebody for a gift, and would make comped access look like revenue
+ * on every screen that counts it.
+ *
+ * So a grant buys access and never implies payment. It survives a subscription
+ * ending, because it was never the subscription that provided it; an
+ * administrator who wants it gone takes it away.
+ */
+export function grantedAddOnIds(grant: FeatureGrant | null | undefined): string[] {
+  return Array.isArray(grant?.grantedAddOnIds)
+    ? [...new Set(grant!.grantedAddOnIds!.map((a) => String(a || '').trim()).filter(Boolean))]
+    : [];
+}
+
+/**
+ * Everything this account may USE: paid for, included, or granted.
+ *
+ * The set to ask for access. `heldAddOnIds` is the set to ask about money, and
+ * the two are different on purpose — see the note on each.
+ */
+export function accessibleAddOnIds(
+  grant: FeatureGrant | null | undefined,
+  tier: Partial<PlanTier> | null | undefined,
+): string[] {
+  return [...new Set([...heldAddOnIds(grant, tier), ...grantedAddOnIds(grant)])];
 }
 
 /**
@@ -884,6 +931,19 @@ export function holdsAddOn(
 ): boolean {
   const id = String(addOnId || '').trim();
   if (!id) return false;
+
+  /**
+   * An administrator's grant answers first, and answers yes.
+   *
+   * Before the entitlement is consulted at all, because the whole point is to
+   * give somebody something their plan does not come with — including an
+   * account with no subscription to resolve. Checking the entitlement first
+   * would make the grant work only for people who did not need it.
+   *
+   * It does not reach `paysForAddOn`, which is the other half of the rule: a
+   * granted extra is usable and is not revenue.
+   */
+  if (grantedAddOnIds(grant).includes(id)) return true;
 
   if (resolveEntitlement(grant).source === 'trial') {
     /**
@@ -1135,6 +1195,12 @@ export interface FeatureGrant {
    * way it clears the tier when a subscription ends.
    */
   addOnIds?: string[];
+  /**
+   * Extras an administrator has given this account, which nobody is paying
+   * for. Never written by the Stripe webhook, never billed from, and not
+   * cleared when a subscription ends — see `grantedAddOnIds`.
+   */
+  grantedAddOnIds?: string[];
 }
 
 export interface Entitlement {
