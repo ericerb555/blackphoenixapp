@@ -50,6 +50,33 @@ question on this page**, and today nothing decides it.
 3. **Their 15% is profit on cost**, which is ~13% of revenue. Our 20% sits on
    top of already-doubled materials, so the realised margin is far above 20%.
 
+### The comparison is sell-price against cost, and that matters
+
+**Added 2026-12-05, after checking what the config actually resolves to.**
+
+Two corrections to the figures above, both of which make the gap smaller than
+it reads.
+
+**The 100% material markup is Eric's own decision, not a misconfiguration.**
+`pricingDefaults.ts` records it in his words — *Eric said "materials is 100%
+mark up"* — and explains that the twelve category rates had to be restated by
+hand to make it true. It was flagged here as a driver of the gap, which it is,
+but it is a deliberate one.
+
+**Their sheet is a BUDGET at cost plus 15%. Ours is a SELL price.** So this
+compares what we would charge a customer against what another builder expects
+the job to cost him. Those are not the same quantity. If their customer quote
+also marks materials up — and most builders' do — the real gap between the two
+*quotes* is materially smaller than the 1.58×–2.23× shown above. Nothing in the
+sheet says whether $380 a square for vinyl is their cost or their sell, and
+without that the comparison cannot be closed.
+
+**What survives both corrections** is the labour check, because that one is
+like for like: their drywall labour of $3.20/sqft against our 0.05 hr/sqft put
+us 14% UNDER a local builder's own cost. That was a real finding and it is what
+the rate change on 2026-12-05 fixed — we now price that work at $3.58/sqft,
+12% over their cost, which is the market-plus-ten rule behaving.
+
 ### Caveat, stated plainly
 
 The split into labour / material / soft / supply-and-install is **mine**, read
