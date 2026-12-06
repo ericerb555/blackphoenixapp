@@ -15,6 +15,7 @@ import {
   JOBS,
   reconcile,
   summarise,
+  coverage,
   type RunFact,
 } from '../supabase/functions/server/scheduledRegistry.ts';
 
@@ -63,10 +64,79 @@ test('running-and-failing is told apart from not-running-at-all', () => {
 });
 
 test('a job never seen at all is its own state, not a failure', () => {
+  /* Derived from the registry rather than listed, so converting the next job
+     does not need this test edited — only the rule matters here. The counts
+     themselves are pinned deliberately in the rollout test below. */
   const r = reconcile([], 72, NOW);
-  assert.equal(r.neverRun.length, JOBS.filter((j) => j.state === 'live').length);
   assert.equal(r.failing.length, 0, 'never-run must not be reported as failing');
-  assert.equal(r.jobs.find((j) => j.job === 'store-watchdog')?.health, 'never-run');
+  assert.deepEqual(
+    [...r.neverRun].sort(),
+    JOBS.filter((j) => j.state === 'live' && j.writesLedger).map((j) => j.job).sort(),
+    'only a job that promised to report can be guilty of not reporting',
+  );
+});
+
+/* ── the rollout, and why ten green jobs must not turn red at once ──────── */
+
+test('a job not yet writing the ledger is unmonitored, not broken', () => {
+  /* THE FALSE-ALARM TEST. A job that has not been converted writes no rows, so
+     it looks exactly like one that has stopped. If that read as a fault,
+     switching the watcher on would have put an item in front of Eric for every
+     unconverted job — all of them running perfectly — and a feed that is wrong
+     on its first day is a feed nobody opens again. */
+  const r = reconcile([], 72, NOW);
+
+  /* PINNED ON PURPOSE. Nine of the eleven report; the two that do not are
+     `query-perf-snapshot` and `log-retention-nightly`, which are plain
+     `select` statements that never reach the server and so have no handler to
+     wrap. If this figure moves, it should be because somebody converted one of
+     those deliberately — not because a flag drifted. */
+  assert.deepEqual(r.unmonitored, ['query-perf-snapshot', 'log-retention-nightly']);
+  assert.equal(r.jobs.find((j) => j.job === 'query-perf-snapshot')?.health, 'unmonitored');
+  assert.equal(r.unmonitored.includes('exchange-upkeep'), false, 'that one does report');
+
+  /* And none of it is a fault. */
+  assert.equal(r.failing.length, 0);
+  assert.equal(r.silent.length, 0);
+
+  /* `summarise` is the alert path and must stay quiet about them. */
+  const line = String(summarise(r) ?? '');
+  assert.equal(line.includes('query-perf-snapshot'), false, 'an unconverted job is not an alert');
+  assert.equal(line.includes('log-retention-nightly'), false);
+  assert.match(line, /never seen/, 'the nine that promised to report and have not ARE named');
+
+  /* `coverage` is the asked path, and must NOT stay quiet — otherwise the gap
+     is invisible and an unwatched job looks like a healthy one. */
+  const c = coverage(r);
+  assert.equal(c.unmonitored, 2);
+  assert.equal(c.reporting, 9);
+  assert.equal(c.declared, 11);
+  assert.match(String(c.line), /9 of 11/);
+});
+
+test('an unconverted job that starts reporting is judged like any other', () => {
+  /* The declaration is a rollout note, not a licence. Once rows appear the
+     normal rules apply, so a stale `writesLedger: false` cannot be used to
+     keep a genuinely broken job off the list. */
+  const r = reconcile([
+    { job: 'store-watchdog', outcome: 'error', started_at: hoursAgo(0.2) },
+  ], 24, NOW);
+  const w = r.jobs.find((j) => j.job === 'store-watchdog');
+  assert.equal(w?.health, 'failing', 'it reported, so it is judged');
+  assert.equal(r.unmonitored.includes('store-watchdog'), false);
+  assert.ok(r.failing.includes('store-watchdog'));
+});
+
+test('coverage says nothing once every live job reports', () => {
+  /* The end state of step 7. The line must disappear rather than read
+     "11 of 11", for the same reason summarise returns null on a quiet day. */
+  const allReporting = JOBS.map((j) => ({
+    job: j.job, outcome: 'ok', started_at: hoursAgo(0.1),
+  }));
+  const c = coverage(reconcile(allReporting, 24, NOW));
+  assert.equal(c.line, null);
+  assert.equal(c.unmonitored, 0);
+  assert.equal(c.reporting, 11);
 });
 
 test('a healthy job inside its patience window is quiet', () => {
@@ -122,6 +192,7 @@ test('every declared job is well formed', () => {
     assert.match(j.schedule, /^[\d*/,\-\s]+$/, `${j.job} schedule looks wrong: ${j.schedule}`);
     assert.ok(j.staleAfterHours > 0, `${j.job} needs positive patience`);
     assert.ok(['live', 'paused'].includes(j.state));
+    assert.equal(typeof j.writesLedger, 'boolean', `${j.job} must declare whether it reports`);
   }
   assert.equal(JOBS.length, 11, 'eleven jobs were scheduled on 2026-12-06; update deliberately');
 });
@@ -144,6 +215,7 @@ test('a paused job is a decision, not a fault', () => {
   const declared = [{
     job: 'paused-thing', label: 'Switched off on purpose', schedule: '0 * * * *',
     staleAfterHours: 2, owner: 'platform' as const, evidence: null, state: 'paused' as const,
+    writesLedger: false,
   }];
   const r = reconcile([], 24, NOW, declared);
   assert.equal(r.jobs[0].health, 'paused');
@@ -180,4 +252,73 @@ test('an in-flight run does not mask a healthy job', () => {
   const p = r.jobs.find((j) => j.job === 'payments-reconcile-tick');
   assert.equal(p?.health, 'ok', 'a success inside the window still governs');
   assert.equal(p?.consecutiveFailures, 1, 'but the open row is still counted honestly');
+});
+
+/* ── the first day, measured on the day it happened ───────────────────────── */
+
+/**
+ * 2026-12-06. The ledger went live at 20:09 and two jobs reported within three
+ * minutes — the per-minute one and the five-minute one. The other seven were
+ * on slower schedules: `storage-backup-nightly` at 07:23 and
+ * `compliance-expiry-reminders` at noon would write nothing until the next
+ * day.
+ *
+ * Reported as `never-run` they produced an item telling Eric to check whether
+ * the server carrying them was deployed, which it demonstrably was — the two
+ * fast jobs were writing rows through the same code. That is a false alarm of
+ * the exact kind this subsystem exists to stop making.
+ */
+test('a job whose schedule has not come round since the ledger started is not late', () => {
+  const startedWatching = hoursAgo(1);
+  const r = reconcile(
+    [{ job: 'on-call-escalation', outcome: 'ok', started_at: hoursAgo(0.02) }],
+    72, NOW, undefined, startedWatching,
+  );
+
+  /* Patience of 26 hours, watching for 1: nothing is owed yet. */
+  const backup = r.jobs.find((j) => j.job === 'storage-backup-nightly');
+  assert.equal(backup?.health, 'not-yet-due');
+  assert.ok(r.notYetDue.includes('storage-backup-nightly'));
+  assert.equal(r.neverRun.includes('storage-backup-nightly'), false);
+
+  /* And it is NOT an alert. */
+  const line = String(summarise(r) ?? '');
+  assert.equal(line.includes('storage-backup-nightly'), false);
+
+  /* The one that did report is healthy, which is what proves the ledger works
+     and is why the others deserve the benefit of the doubt at all. */
+  assert.equal(r.jobs.find((j) => j.job === 'on-call-escalation')?.health, 'ok');
+});
+
+test('once its patience has elapsed since we started watching, silence IS a fault', () => {
+  /* The grace is bounded by each job's own patience, not open-ended. Watching
+     for 40 hours, a 26-hour job that has never reported has no excuse. */
+  const r = reconcile([], 72, NOW, undefined, hoursAgo(40));
+  assert.ok(r.neverRun.includes('storage-backup-nightly'), 'a nightly job is late after 40 hours');
+  assert.ok(r.neverRun.includes('on-call-escalation'), 'a per-minute job much sooner');
+  assert.equal(r.notYetDue.length, 0);
+  assert.match(String(summarise(r)), /never seen/);
+});
+
+test('an EMPTY ledger gets no grace at all, which is the point', () => {
+  /* Nothing has ever reported, so the ledger cannot show that reporting works.
+     Most likely the server is not deployed — exactly what the feed should say.
+     Granting grace here would hide a failed deploy for a day. */
+  const r = reconcile([], 72, NOW, undefined, null);
+  assert.equal(r.notYetDue.length, 0);
+  assert.ok(r.neverRun.length > 0, 'a declared reporter with an empty ledger is a real question');
+});
+
+test('coverage explains the waiting ones without calling them broken', () => {
+  const r = reconcile(
+    [{ job: 'on-call-escalation', outcome: 'ok', started_at: hoursAgo(0.02) }],
+    72, NOW, undefined, hoursAgo(1),
+  );
+  const c = coverage(r);
+  assert.ok(c.notYetDue > 0);
+  assert.match(String(c.line), /not late/);
+  /* The two in-database jobs are still reported as unmonitored, separately —
+     the two situations must not be collapsed into one sentence. */
+  assert.equal(c.unmonitored, 2);
+  assert.match(String(c.line), /nothing is known about those/);
 });

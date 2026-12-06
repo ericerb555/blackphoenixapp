@@ -44,6 +44,9 @@ import { ensureOrganization } from "./organizations.tsx";
 import { pageContacts, pagingConfigured } from "./onCallPaging.tsx";
 import { notifyStaffInBackground } from "./staff-notifications.tsx";
 import { dueAction, escalationGoesToExchange, isStale } from "./onCallEscalation.ts";
+/* The shared scheduled-work ledger. Declared in `scheduledRegistry.ts`, which
+   explains why pg_cron cannot answer whether this job is working. */
+import { recordedCronRun } from "./scheduledLedger.ts";
 import { platformRates } from "./onCallPlatformRates.tsx";
 import { callChargeLines } from "./onCallCharges.ts";
 
@@ -766,7 +769,18 @@ onCallRouter.post(`${PREFIX}/on-call/escalate-due`, async (c) => {
     return c.json({ success: false, error: "Not authorised." }, 403);
   }
 
+  /**
+   * Recorded from here on, and NOT above.
+   *
+   * Both refusals above are answers about the CALLER, not about this job. A
+   * probe with no secret, or an unconfigured server, would otherwise write a
+   * row saying the escalation sweep failed — and this is the job whose silence
+   * matters most, because it is the path by which an emergency reaches a
+   * second person. A watcher that cried 403 every minute would be the first
+   * thing switched off.
+   */
   try {
+    const swept = await recordedCronRun("on-call-escalation", async () => {
     const now = new Date();
     const index = ((await kv.get(CALL_INDEX)) as string[]) || [];
     // A bounded window. Everything older than the stale ceiling is skipped
@@ -849,7 +863,12 @@ onCallRouter.post(`${PREFIX}/on-call/escalate-due`, async (c) => {
       console.log(`[OnCall] escalated ${call.id}: ${due.reason}`);
     }
 
-    return c.json({ success: true, examined: rows.length, acted });
+      return { examined: rows.length, acted };
+    }, (r) => (r.acted.length
+      ? `${r.acted.length} escalated or paged of ${r.examined} open calls`
+      : `nothing due, ${r.examined} open calls examined`));
+
+    return c.json({ success: true, ...swept });
   } catch (error: any) {
     console.log(`[OnCall] escalate-due failed: ${error?.message || error}`);
     return c.json({ success: false, error: error?.message || "Escalation sweep failed." }, 500);

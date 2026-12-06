@@ -1,0 +1,156 @@
+/**
+ * The wrapper every scheduled job goes through, and the four ways it could
+ * quietly lie.
+ *
+ * `scheduledLedger.ts` imports `npm:@supabase/supabase-js` and reads
+ * `Deno.env`, so it cannot be imported here. Asserted against the source, the
+ * way this repo's other server-shape tests are — which is the right level
+ * anyway: every property below is a property of the CONTROL FLOW, and a
+ * regression in any of them is silent in production.
+ *
+ * Each one was a real possibility while this was being written:
+ *
+ *   1. a job that returns normally with no verdict reads as failed
+ *   2. a job that fails without throwing reads as healthy  <- the Exchange
+ *   3. a thrown error is recorded but swallowed, so the route answers 200
+ *   4. the ledger's own failure takes the job down with it
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+
+const src = readFileSync('supabase/functions/server/scheduledLedger.ts', 'utf8');
+
+/** The body of `recordedCronRun`, so these assertions cannot pass on some other function. */
+const wrapper = (() => {
+  const start = src.indexOf('export async function recordedCronRun');
+  assert.ok(start > 0, 'recordedCronRun has gone');
+  /* To the next top-level export, or the end. */
+  const next = src.indexOf('\nexport ', start + 10);
+  return src.slice(start, next === -1 ? undefined : next);
+})();
+
+test('a run that returns normally and declares no verdict is a success', () => {
+  /* The default has to be success. If it were failure, converting a job would
+     make a working job look broken, and nobody would convert the next one. */
+  assert.match(wrapper, /verdict \? verdict\(result\) : true/);
+});
+
+test('a job that fails WITHOUT throwing is recorded as failed', () => {
+  /* The Exchange returns { ok: false } rather than throwing. This is the
+     property that makes the whole subsystem worth having: without it the one
+     job it was built to catch reports healthy every hour. */
+  assert.match(wrapper, /answer === true.*run\.ok/s);
+  assert.match(wrapper, /else \{\s*await run\.failed\(/s);
+});
+
+test('the failure reason is carried through, not reduced to a boolean', () => {
+  /* `error` is the column the feed shows. A verdict that returned only
+     true/false would record "it failed" and throw away why. */
+  assert.match(wrapper, /typeof answer === 'string'/);
+  assert.match(wrapper, /answer\.trim\(\)/, 'a blank reason must fall back, not be stored as empty');
+});
+
+test('a thrown error is recorded AND re-thrown', () => {
+  /* Recording must not swallow. If the throw were dropped the route would
+     answer 200 on a failed tick, and the caller — including a human pressing
+     the button — would be told it worked. */
+  assert.match(wrapper, /catch \(err\) \{\s*await run\.failed\(err\);\s*throw err;/s);
+});
+
+test('a broken describe() cannot fail a run that worked', () => {
+  /* The work already happened. A summary is decoration on the record of it,
+     and must never be able to turn a good run into a bad row. */
+  assert.match(wrapper, /summary = describe\?\.\(result\)/);
+  const describeBlock = wrapper.slice(wrapper.indexOf('summary = describe'));
+  assert.match(describeBlock.slice(0, 400), /catch \(e: any\) \{[\s\S]{0,200}console\.log/);
+});
+
+test('a broken verdict() does NOT read as success', () => {
+  /* The opposite default from describe(), deliberately. An unanswerable
+     question about health is closer to a fault than to a pass, and silently
+     passing would hide exactly the jobs whose state is hardest to determine. */
+  const verdictCatch = wrapper.slice(wrapper.indexOf('verdict ? verdict(result)'));
+  assert.match(verdictCatch.slice(0, 500), /answer = 'the health check/);
+  assert.doesNotMatch(verdictCatch.slice(0, 500), /answer = true;/);
+});
+
+test('nothing in the ledger throws at the job', () => {
+  /* A watcher that can break the thing it watches is worse than no watcher.
+     Every exported function swallows its own failure and says so on the
+     console; only the WORK's error is ever re-thrown. */
+  assert.match(src, /NOTHING HERE THROWS/);
+  const thrown = [...src.matchAll(/^\s*throw /gm)].map((m) => m[0].trim());
+  assert.deepEqual(thrown, ['throw'], 'the only throw must be the re-throw of the job\u2019s own error');
+});
+
+test('the wrapper is documented as going AFTER the authorisation check', () => {
+  /* These routes are reachable without a session and guard themselves with a
+     shared secret. Opening the row first would write a run for every rejected
+     probe, and a 403 would be recorded as this job failing. */
+  /* The doc block above the function, which `wrapper` deliberately excludes. */
+  const doc = src.slice(0, src.indexOf('export async function recordedCronRun'));
+  const block = doc.slice(doc.lastIndexOf('/**'));
+  assert.match(block, /AFTER THE AUTHORISATION CHECK, NEVER BEFORE/);
+  assert.match(block, /403 would be recorded as/);
+});
+
+/* ── the declaration must match the wiring ────────────────────────────────── */
+
+/**
+ * `writesLedger: true` is a CLAIM, and an unchecked claim is the worst of the
+ * three states.
+ *
+ * `false` is honest ignorance and reports as `unmonitored`. `true` with the
+ * wiring in place is the goal. `true` with no wiring is a lie that reads as a
+ * fault for ever — `never-run` — which would be read as "the deploy has not
+ * landed" and waited out indefinitely.
+ *
+ * So every job declaring that it reports must have a `recordedCronRun` call
+ * naming it, somewhere in the server source.
+ */
+test('every job declaring writesLedger has a call that actually records it', () => {
+  const registry = readFileSync('supabase/functions/server/scheduledRegistry.ts', 'utf8');
+
+  /* Read the declarations out of the registry rather than restating them, so a
+     job added later is covered without this test being touched. */
+  const declared = [...registry.matchAll(/job:\s*'([^']+)'[\s\S]*?writesLedger:\s*(true|false)/g)]
+    .map((m) => ({ job: m[1], writes: m[2] === 'true' }));
+  assert.ok(declared.length >= 11, `only parsed ${declared.length} jobs out of the registry`);
+
+  /* Every server source file, so a conversion can live wherever its route
+     does — these are spread across six files. */
+  const dir = 'supabase/functions/server';
+  const sources = readdirSync(dir)
+    .filter((f) => f.endsWith('.ts') || f.endsWith('.tsx'))
+    .map((f) => readFileSync(`${dir}/${f}`, 'utf8'))
+    .join('\n');
+
+  /*
+   * Index arithmetic rather than a regex, because the name is often on the
+   * line after the call:
+   *
+   *     await recordedCronRun(
+   *       "store-cron-tick",
+   *
+   * so a same-line match would report four of these as unwired.
+   */
+  const recordsJob = (src: string, job: string): boolean => {
+    let i = src.indexOf('recordedCronRun(');
+    while (i !== -1) {
+      const near = src.slice(i, i + 120);
+      if (near.includes(`"${job}"`) || near.includes(`'${job}'`)) return true;
+      i = src.indexOf('recordedCronRun(', i + 1);
+    }
+    return false;
+  };
+
+  for (const { job, writes } of declared) {
+    const recorded = recordsJob(sources, job);
+    if (writes) {
+      assert.ok(recorded, `${job} declares writesLedger: true but nothing calls recordedCronRun for it`);
+    } else {
+      assert.ok(!recorded, `${job} is wired to the ledger but still declares writesLedger: false`);
+    }
+  }
+});

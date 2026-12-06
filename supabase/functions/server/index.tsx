@@ -135,6 +135,11 @@ import {
 } from "./tokenRevocation.ts";
 import { priceLockOf, pricePatchConflicts } from "./quotePriceLock.ts";
 import { attentionItems, hasUrgent } from "./attentionItems.ts";
+/* The scheduled-work watcher. `reconcile` is pure; `recentRuns` reads the
+   ledger the jobs write themselves — never `cron.job_run_details`, which
+   records the dispatch of an async request and not its outcome. */
+import { reconcile as reconcileSchedules } from "./scheduledRegistry.ts";
+import { recentRuns, recordedCronRun, ledgerStartedAt } from "./scheduledLedger.ts";
 import { DOMAIN_STATUS_KEY } from "./email-center.tsx";
 import { paymentProgress, paymentHasLanded } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
@@ -6532,7 +6537,21 @@ app.post('/make-server-3eae23a6/compliance/run-reminders', async (c) => {
   if (!secret) secret = Deno.env.get('COMPLIANCE_CRON_SECRET') || '';
 
   const offered = c.req.header('X-Compliance-Cron-Secret') || '';
-  if (!secret || offered !== secret) {
+  /**
+   * WAS THIS THE SCHEDULER, OR A PERSON?
+   *
+   * It decides whether the run goes in the scheduled-work ledger, and the
+   * distinction is the whole point of that ledger. `reconcile()` asks "has
+   * this job succeeded inside its patience window" — so a row written when an
+   * administrator pressed the button would mark the job healthy, and a
+   * schedule that had stopped firing would look alive for as long as somebody
+   * kept running it by hand. A person pressing a button must never be able to
+   * answer a question about the clock.
+   *
+   * The work is identical either way. Only the recording differs.
+   */
+  const bySchedule = Boolean(secret && offered === secret);
+  if (!bySchedule) {
     // Also reachable by an administrator, so it can be run by hand without
     // anybody needing to hold the scheduler's secret.
     const actor = await intakeActor(c);
@@ -6542,6 +6561,7 @@ app.post('/make-server-3eae23a6/compliance/run-reminders', async (c) => {
   }
 
   try {
+    const runReminders = async () => {
     const today = new Date();
     const all = ((await kv.getByPrefix('org_compliance:')) as any[]) || [];
     const sentKeys = new Set(((await kv.get('compliance_reminders_sent')) as string[]) || []);
@@ -6612,7 +6632,20 @@ app.post('/make-server-3eae23a6/compliance/run-reminders', async (c) => {
     }
 
     console.log(`[Compliance] reminders: ${sent} sent, ${skipped} orgs skipped, ${lapsed.length} lapsed`);
-    return c.json({ success: true, sent, skipped, lapsed: lapsed.length });
+      return { sent, skipped, lapsed: lapsed.length };
+    };
+
+    const out = bySchedule
+      ? await recordedCronRun(
+        'compliance-expiry-reminders',
+        runReminders,
+        (r) => (r.sent
+          ? `${r.sent} reminder${r.sent === 1 ? '' : 's'} sent, ${r.lapsed} lapsed, ${r.skipped} skipped`
+          : `nothing due; ${r.lapsed} lapsed, ${r.skipped} skipped`),
+      )
+      : await runReminders();
+
+    return c.json({ success: true, sent: out.sent, skipped: out.skipped, lapsed: out.lapsed });
   } catch (error: any) {
     console.error('[Compliance] reminder run failed:', error);
     return c.json({ success: false, error: error?.message || 'The reminder run failed.' }, 500);
@@ -17600,7 +17633,7 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       try { return await load(); } catch { return fallback; }
     };
 
-    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets, estimates] = await Promise.all([
+    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets, estimates, runs, watchingSince] = await Promise.all([
       safe(() => kv.getByPrefix('payment:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('quote:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('invoice:') as Promise<any[]>, []),
@@ -17619,6 +17652,18 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       safe(() => kv.getByPrefix('time_employee:') as Promise<any[]>, []),
       /* Junk prices somebody asked us to confirm. */
       safe(() => kv.getByPrefix('estimate:') as Promise<any[]>, []),
+      /*
+       * What the scheduled jobs say they have been doing, for the last three
+       * days. NULL ON FAILURE rather than [], and the difference matters more
+       * here than anywhere else in this list: an empty array reads as "no job
+       * has run", which would raise an alarm about every job on the schedule
+       * on the strength of one timed-out query. Absent reads as "we could not
+       * ask", and raises nothing.
+       */
+      safe(() => recentRuns(72) as Promise<any[] | null>, null),
+      /* When the ledger first held anything, so a job whose schedule has not
+         come round since then is not reported as having stopped. */
+      safe(() => ledgerStartedAt(), null),
     ]);
 
     /**
@@ -17642,6 +17687,12 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       employees,
       timesheets: timesheets || [],
       estimates: estimates || [],
+      /*
+       * 72 hours, matching the window read above. The longest patience any job
+       * declares is 26 hours, so three days is comfortably more than any rule
+       * consults while staying a cheap query.
+       */
+      schedules: runs === null ? null : reconcileSchedules(runs as any[], 72, new Date(), undefined, watchingSince as string | null),
       now: new Date(),
     });
 
@@ -18042,12 +18093,32 @@ app.post('/make-server-3eae23a6/payments/cron-reconcile', async (c) => {
     return c.json({ success: false, error: 'Unauthorized.' }, 401);
   }
 
+  /* Recorded past the secret check only: a 401 is about the caller, not about
+     whether this tick did its work. */
   try {
     const body = await c.req.json().catch(() => ({}));
     const minAgeMs = Number((body as any)?.minAgeMs);
-    const outcome = await reconcilePendingPayments({
-      minAgeMs: Number.isFinite(minAgeMs) && minAgeMs >= 0 ? minAgeMs : 10 * 60 * 1000,
-    });
+    const outcome = await recordedCronRun(
+      'payments-reconcile-tick',
+      () => reconcilePendingPayments({
+        minAgeMs: Number.isFinite(minAgeMs) && minAgeMs >= 0 ? minAgeMs : 10 * 60 * 1000,
+      }),
+      (r) => (r.settled
+        ? `settled ${r.settled} of ${r.examined} pending`
+        : `nothing to settle, ${r.examined} examined`),
+      /*
+       * `ok: false` MEANS THE TICK COULD NOT RUN AT ALL — Stripe unreachable,
+       * the key wrong — and that is a failure of this job.
+       *
+       * Individual payments that error or refuse confirmation are NOT counted
+       * here, deliberately. Those are facts about one customer's payment, not
+       * about the clock, and `attentionItems` already watches stuck payments
+       * and raises them with the amount attached. Failing the job on one bad
+       * payment would hold this job red until that payment was resolved and
+       * would report the same problem twice in two places.
+       */
+      (r) => r.ok || r.error || 'the reconcile tick could not run',
+    );
     if (!outcome.ok) {
       console.log(`[payments] reconcile tick could not run: ${outcome.error}`);
       return c.json({ success: false, error: outcome.error }, 500);
@@ -25132,8 +25203,38 @@ app.post('/make-server-3eae23a6/storage-backup/run', async (c) => {
     return c.json({ success: false, error: 'Unauthorized.' }, 401);
   }
 
+  /* Recorded past the secret check only: a 401 is about the caller. */
   try {
-    const manifest = await runStorageBackup();
+    const manifest = await recordedCronRun(
+      'storage-backup-nightly',
+      () => runStorageBackup(),
+      /*
+       * THE COUNT IS THE POINT, for the one job whose failure is discovered
+       * only when somebody needs it. "The backup ran" and "the backup copied
+       * the photographs" are different claims, and a run that indexed nothing
+       * reads identically to a healthy one unless the number is on the row.
+       */
+      (m: any) => {
+        const objects = Number(m?.objects || 0);
+        const copied = Number(m?.copied ?? m?.uploaded ?? 0);
+        return objects
+          ? `${objects} objects indexed${copied ? `, ${copied} copied` : ''}`
+          : 'ran, but indexed no objects';
+      },
+      /*
+       * Zero objects is a FAILURE, not a quiet night.
+       *
+       * This platform's buckets are never empty — the trash-estimate photos,
+       * the house captures, the gallery and the reels all live in them. A run
+       * that found nothing has lost its credentials, been pointed at the wrong
+       * project, or had the bucket list come back empty, and every one of
+       * those presents as a clean successful backup of nothing at all. That is
+       * the failure nobody sees until they need the backup.
+       */
+      (m: any) => (Number(m?.objects || 0) > 0
+        ? true
+        : 'the backup completed but indexed no objects, so nothing was protected'),
+    );
     return c.json({ success: true, manifest: { ...manifest, index: undefined }, indexed: manifest.objects });
   } catch (error: any) {
     console.error('[storage-backup] run failed:', error?.message || error);

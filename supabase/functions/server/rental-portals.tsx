@@ -62,6 +62,9 @@ import {
   workRequestScope,
 } from "./conditionsReport.ts";
 import { areasFromQuote, pricingRefusal } from "./reportPricing.ts";
+/* The shared scheduled-work ledger. `scheduledRegistry.ts` explains why
+   pg_cron reports this sweep as succeeding whatever it actually did. */
+import { recordedCronRun } from "./scheduledLedger.ts";
 import {
   SCREENING_CONSENT_TEXT, screeningLinkExpiry, screeningLinkState, submissionRefusal,
 } from "./screeningLink.ts";
@@ -3071,7 +3074,10 @@ rentalRouter.post('/make-server-3eae23a6/cron/screening/expire-invitations', asy
     return c.json({ success: false, error: 'Unauthorized.' }, 401);
   }
 
+  /* Recorded from past the secret check. A 401 describes the caller, not this
+     sweep, and a row for every probe would read as the sweep failing. */
   try {
+    const swept = await recordedCronRun('screening-invitation-expiry', async () => {
     // Every order, from the orders themselves rather than per landlord: the
     // sweep must reach an order whose landlord's index has drifted, and an
     // order that no index points at is exactly the kind that would otherwise
@@ -3164,17 +3170,42 @@ rentalRouter.post('/make-server-3eae23a6/cron/screening/expire-invitations', asy
     if (expired || refused || purged || refunded || refundsOwed || reported) {
       console.log(`[screening] sweep: ${expired} expired, ${refused} refused, ${purged} purged, ${kept} kept, ${refunded} refunded, ${refundsOwed} refunds stuck, ${reported} stale reported, of ${rows.length} orders`);
     }
-    return c.json({
-      success: true,
-      scanned: rows.length,
-      expired,
-      refused,
-      purged,
-      refunded,
-      refundsStuck: refundsOwed,
-      staleReported: reported,
-      retention: retentionDays >= SCREENING_MIN_RETENTION_DAYS ? { days: retentionDays, kept } : { configured: false },
-    });
+      return {
+        scanned: rows.length,
+        expired,
+        refused,
+        purged,
+        refunded,
+        refundsStuck: refundsOwed,
+        staleReported: reported,
+        retention: retentionDays >= SCREENING_MIN_RETENTION_DAYS ? { days: retentionDays, kept } : { configured: false },
+      };
+    }, (r) => {
+      const did = [
+        r.expired ? `${r.expired} expired` : '',
+        r.purged ? `${r.purged} purged` : '',
+        r.refunded ? `${r.refunded} refunded` : '',
+        r.staleReported ? `${r.staleReported} stale reported` : '',
+      ].filter(Boolean);
+      return did.length
+        ? `${did.join(', ')}, of ${r.scanned} orders`
+        : `nothing due, ${r.scanned} orders examined`;
+    }, (r) => (
+      /*
+       * A STUCK REFUND MAKES THE SWEEP A FAILURE, not a success with a note.
+       *
+       * The thirty-day clock in RSA 540-A:3 VIII runs from when the applicant
+       * paid, not from when anybody noticed. A refund this pass could not
+       * issue is money owed against a deadline already running, and the sweep
+       * exists to be the backstop for exactly that. Reporting it green would
+       * make the backstop silent, which is the whole fault being fixed here.
+       */
+      r.refundsStuck
+        ? `${r.refundsStuck} screening refund${r.refundsStuck === 1 ? '' : 's'} could not be issued; a statutory refund deadline may be running`
+        : true
+    ));
+
+    return c.json({ success: true, ...swept });
   } catch (error: any) {
     console.log(`[screening] expiry sweep error: ${error}`);
     return c.json({ success: false, error: error.message || 'The expiry sweep failed.' }, 500);

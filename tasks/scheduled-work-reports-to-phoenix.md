@@ -106,18 +106,76 @@ jobs run autonomously and there is no such place.
 
 ## Order of work
 
-1. `scheduledRegistry.ts` + tests — pure, declares all eleven.
-2. `scheduled_run_log` table + a tiny helper the jobs call.
-3. Convert `exchange-upkeep` first, because it is the one known to fail — a
+1. [x] `scheduledRegistry.ts` + tests — pure, declares all eleven.
+2. [x] `scheduled_run_log` table + a tiny helper the jobs call.
+3. [x] Convert `exchange-upkeep` first, because it is the one known to fail — a
    watcher whose first subject is already broken proves itself immediately.
-4. `reconcile()` for schedules + tests, including the pg_cron trap as an
+   **Written, not yet deployed**: `npm run deploy:server` is what makes it
+   true, and until then the ledger stays empty.
+4. [x] `reconcile()` for schedules + tests, including the pg_cron trap as an
    explicit assertion: **a job that pg_cron calls succeeded, but whose ledger
    says otherwise, must report as failing.**
-5. Into `attentionItems`.
-6. Into Phoenix beside the agent report.
-7. Convert the remaining ten jobs.
+5. [x] Into `attentionItems`, as `scheduled-jobs-not-working`.
+6. [x] Into Phoenix beside the agent report, as the `scheduled_work` tool.
+7. [x] Convert the remaining jobs — **nine of eleven now report.** The two
+   that do not are not oversights; see below.
 
 Steps 1–5 deliver the value. 6 and 7 are completion.
+
+## What 1–5 turned up that the plan had not foreseen
+
+**Ten green jobs would all have turned red at once.** `reconcile()` had no way
+to tell "this job stopped reporting" from "this job was never asked to report",
+and only the Exchange has been converted. Switching the feed on would have put
+ten items in front of Eric about jobs that are all running perfectly — and a
+feed that is wrong ten times on its first day is a feed nobody opens again,
+which is the exact state this plan exists to leave behind.
+
+So `DeclaredJob.writesLedger` declares whether a job has been converted, and an
+unconverted one reports `unmonitored` rather than as a fault. It is not a way
+of looking away: `coverage()` counts them and says "1 of 11 scheduled jobs
+report what they did", which is the honest state of the rollout and is what
+Phoenix should answer with in step 6. It is also self-correcting — a job marked
+`false` that starts writing rows is judged by the normal rules from its first
+row on, so a stale declaration cannot hide a real failure.
+
+**The table existed in production and in no migration.** Applied by hand and
+never written down, so a fresh database came up without the one table this
+whole subsystem reads. `20261206120000_scheduled_run_log.sql` now records it as
+read back from production on 2026-12-06, and adds the retention it did not
+have: roughly 1,900 rows a day once all eleven report (`on-call-escalation`
+alone is 1,440), against a table whose every read is "the last three days".
+
+**That migration needs no approval after all, and it is now two files.**
+
+Another session reached the same finding independently and pushed
+`20261206180000_scheduled_run_log.sql` for the table, noting that retention was
+deliberately left out because "a nightly prune is a scheduled job deleting
+production rows and that is Eric's call". Right to leave it out, wrong about
+the state of it: reading `cron.job` back showed `prune_scheduled_run_log`
+already existing with a 90-day default and `log-retention-nightly` already
+calling it as its fourth prune. Applied by hand, never written down — the same
+omission that file exists to fix, one layer down.
+
+So the duplicate table definition was deleted rather than kept beside theirs,
+and what remains is
+`20261206190000_scheduled_run_log_retention.sql` — the part their file names as
+missing. Neither changes production: both only write down what this database
+already does, so there is nothing to approve and nothing to test off production.
+The stale note in 180000 has been corrected in place.
+
+**90 days, not the 30 this plan first chose.** Production said 90 and 90 is the
+better number: this table is the sibling of `ai_call_log`, which keeps 90, and
+the two are asked "when did this start" in the same breath. Different memories
+for the pair would leave an agent failure explicable for three months and a job
+failure for one.
+
+**The attention item has no route, on purpose.** No screen shows scheduled work
+at all; this feed is the first place it has ever appeared. `attentionItems.ts`
+has its own rule that a light with nowhere to go is a nag, and a link to a page
+that does not mention schedules would be worse than the detail line, which at
+least names the job and how many times it has failed. The route belongs in the
+same change as the panel.
 
 ## What this does not do
 
@@ -135,3 +193,95 @@ now"*. Worth noting now because the domain is already carrying mail —
 server's own `/health`, and [[all-email-shares-one-from-address]] records that
 one unverified domain takes out every send silently. So adding mailboxes has to
 be planned around a sending setup that already works, not beside it.
+
+## Step 7, and the two jobs that cannot be converted this way
+
+Nine of the eleven are HTTP calls into this server and now run inside
+`recordedCronRun`:
+
+| job | verdict beyond "it did not throw" |
+|---|---|
+| exchange-upkeep | `ok: false` is a failure — the original case |
+| store-cron-tick | per-job `errors` inside a tick that returned normally |
+| screening-invitation-expiry | a refund it could not issue, against a statutory clock |
+| storage-backup-nightly | **zero objects indexed** |
+| payments-reconcile-tick | `ok: false` only; one bad payment is not the clock's fault |
+| on-call-escalation, autopilot-tick, compliance-expiry-reminders, store-watchdog | threw, or did not |
+
+**The wrapper, not eight copies of a try/catch.** `recordedCronRun` is the one
+place that decides what gets recorded, because the primitive has three ways to
+get it wrong and all of them are silent: a missed `ok()` on one early return
+makes a working job look dead for ever, a missed `failed()` in a catch makes a
+broken one look healthy, and a ledger error escaping makes the watcher the
+outage. exchange-upkeep's own bespoke wrapper was folded into it rather than
+left beside it, so there is one way and not two.
+
+### What the conversions turned up
+
+**A verdict is not a boolean.** It returns `true` or the sentence explaining the
+failure, because the ledger has an `error` column and the feed shows it. A
+boolean would have recorded "it failed" and discarded the only useful half.
+
+**Four jobs fail without throwing**, and each would have reported perfectly
+healthy for ever. The storage backup is the one worth naming: a run that
+indexes zero objects completes normally and looks identical to a good night.
+This platform's buckets are never empty, so zero means lost credentials, the
+wrong project, or an empty bucket list — and it is the one job whose failure is
+otherwise discovered only when somebody needs the backup.
+
+**A hand run must not answer a question about the clock.**
+`compliance-expiry-reminders` can be run by an administrator as well as by the
+scheduler. `reconcile()` asks "has this succeeded inside its patience window",
+so a row written when a person pressed the button would mark the job healthy,
+and a dead schedule would look alive for as long as somebody kept pressing. It
+now records only when the scheduler's secret matched. **exchange-upkeep still
+records hand runs** — inherited from the first conversion, and it wants the
+same treatment.
+
+**The watchdog finding a stopped clock is a SUCCESS.** `store-watchdog` takes no
+verdict deliberately: it did exactly what it is for. Failing it would blame the
+messenger and, worse, put the watchdog on the broken list while
+`store-cron-tick` — the job actually at fault — sat there reporting its own
+silence correctly.
+
+**The row opens after the authorisation check, never before.** These routes are
+reachable without a session and guard themselves with a shared secret. Opening
+first would write a run for every rejected probe and record a 403 as the job
+failing — and on `on-call-escalation`, which runs every minute, that would have
+been the first thing switched off.
+
+### The two in-database jobs
+
+`query-perf-snapshot` is `select public.capture_query_perf()` and
+`log-retention-nightly` is four `select public.prune_*()` calls. They never
+reach the server, so there is no handler to wrap. They stay
+`writesLedger: false` and report as `unmonitored`, which is honest, and
+`coverage()` says "9 of 11 scheduled jobs report what they did".
+
+**For those two, and only those two, `cron.job_run_details` tells the truth.**
+The whole reason it lies about the other nine is that `net.http_post` is
+asynchronous, so its success means "the request was queued". A plain `select`
+has no such gap: pg_cron runs the function and its recorded status IS the
+outcome.
+
+That exception is deliberately **not** implemented. Reading pg_cron for some
+jobs and not others puts the exact mistake this plan exists to prevent one `if`
+away from returning, and the safer shape is to have each SQL function insert
+its own row the way the handlers do — a migration, not a filter. Left as the
+next piece of work rather than guessed at.
+
+### A test holds the declaration to the wiring
+
+`writesLedger: true` is a claim, and an unchecked claim is the worst of the
+three states: `false` is honest ignorance, `true` with wiring is the goal, and
+`true` with nothing behind it reports `never-run` for ever — which reads as
+"the deploy has not landed" and gets waited out. So a test parses the registry
+and requires a `recordedCronRun` call naming every job that claims to report,
+and the absence of one for every job that claims not to.
+
+### Still true, and still Eric's call
+
+Nothing here is deployed. `npm run deploy:server` is what makes all nine
+report; until then the ledger stays empty and the nine read as `never-run`,
+which the attention item words as "set up to record what it does and never has.
+Check the server carrying it is deployed."

@@ -70,11 +70,25 @@ test('all three reads are behind it', () => {
 });
 
 test('the stale reason on the save route was corrected, not left to mislead', () => {
+  /*
+   * `\s*\n` rather than a bare `\n`, which is not pedantry.
+   *
+   * git on Windows with the default `core.autocrlf=true` checks these files
+   * out CRLF while the repository stores LF, so a pattern whose `\n` has
+   * nothing to absorb the preceding `\r` behaves differently depending on who
+   * cloned the repo. Both assertions below were wrong in that checkout, and in
+   * opposite directions: the match FAILED on a correct file, and the negative
+   * check PASSED VACUOUSLY — it could never have caught the stale note it
+   * exists to catch. The second is the dangerous one.
+   *
+   * The other source-shape tests in this suite already write `\s*\n\s*` for
+   * this reason; these two were the exception.
+   */
   assert.ok(
-    !/Reading stays open to any signed-in user because the\n\s*\/\/ pipeline prices work with them\./.test(server),
+    !/Reading stays open to any signed-in user because the\s*\n\s*\/\/ pipeline prices work with them\./.test(server),
     'the note still claims the read must stay open',
   );
-  assert.match(server, /the pipeline prices from\n\s*\/\/ `kv\.get\('labor_rates:global'\)` inside this process/);
+  assert.match(server, /the pipeline prices from\s*\n\s*\/\/ `kv\.get\('labor_rates:global'\)` inside this process/);
 });
 
 /* ── who that admits and who it keeps out ────────────────────────────────── */

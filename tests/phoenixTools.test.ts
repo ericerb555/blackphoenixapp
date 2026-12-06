@@ -53,6 +53,19 @@ test('no tool is named for an action', () => {
     'growth_signals',
     'leads', 'open_module', 'pending_actions',
     'propose_action', 'quotes_and_invoices', 'recent_ai_calls',
+    // Added deliberately 2026-12-06, after the Exchange compiler had failed
+    // roughly 1,400 times over several weeks and nothing said so. Eric: "dont
+    // we have a ai assistant looking over this?" He did, for AI agents, and
+    // the schedule had no equivalent — so asked "is anything broken" this
+    // assistant could answer about every agent and nothing about the eleven
+    // jobs that run the business on a clock.
+    //
+    // A READ, like everything else here. It reads the row each job writes
+    // about itself, and the description forbids answering from
+    // cron.job_run_details — which reports all eleven as succeeding because
+    // the commands are async net.http_post calls, so it records the dispatch
+    // and never the outcome.
+    'scheduled_work',
     // Added deliberately 2026-11-11. The probe ran weekly into a workflow log,
     // so asked "are we secure" this assistant could see errors and model spend
     // and nothing about whether the controls held. It reports the stored result

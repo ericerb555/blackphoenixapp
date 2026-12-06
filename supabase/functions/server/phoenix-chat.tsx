@@ -61,6 +61,16 @@ import {
   searchCapabilities, openDirective, publicCapability, visibleTo,
 } from "./capabilityRegistry.ts";
 import { AGENTS, findAgent, reconcile } from "./agentRegistry.ts";
+/* Scheduled work, the sibling of the agent registry above. Aliased because
+   `summarise` is already taken by aiLedgerView and the two answer about
+   different subjects — conflating them is exactly the mistake to avoid. */
+import {
+  JOBS,
+  reconcile as reconcileSchedules,
+  summarise as summariseSchedules,
+  coverage as scheduleCoverage,
+} from "./scheduledRegistry.ts";
+import { ledgerStartedAt } from "./scheduledLedger.ts";
 import { assess } from "./securityPosture.ts";
 import { lastProbeReport } from "./securityPostureStore.ts";
 import { loadDigest, summariseWork } from "./taskDigest.ts";
@@ -321,6 +331,50 @@ async function runTool(
       note: 'Silence is not proof of a fault. An agent here with no calls may be broken or may '
         + 'simply not have been opened — agent_answer on a delegable one settles it; anything else '
         + 'needs somebody to use the screen. On 2026-11-11 ten of twelve silent agents were fine.',
+    };
+  }
+
+  if (name === 'scheduled_work') {
+    /**
+     * 72 HOURS, against the agent registry's week.
+     *
+     * Different subject, different window. An agent can be silent for a week
+     * and be perfectly fine — nobody opened that screen. A scheduled job has
+     * no such excuse: the most patient one here declares 26 hours, so three
+     * days is already more than any rule consults, and a longer window would
+     * only drag in failures that have since been fixed.
+     */
+    const windowHours = Math.min(720, Math.max(1, Number(input?.hours) || 72));
+
+    /*
+     * The jobs' OWN rows. Not `cron.job_run_details`, which would make this
+     * tool confidently wrong — see `scheduledRegistry.ts`. If this select is
+     * ever changed to read that table, the answer becomes a green light wired
+     * to nothing.
+     */
+    const { data, error } = await admin()
+      .from('scheduled_run_log')
+      .select('job, outcome, started_at, error')
+      .gte('started_at', new Date(Date.now() - windowHours * 3600_000).toISOString())
+      .order('started_at', { ascending: false })
+      .limit(5000);
+    if (error) throw new Error(error.message);
+
+    /* So a job whose schedule has not come round since the ledger started is
+       answered as "not late yet" rather than as stopped. */
+    const watchingSince = await ledgerStartedAt();
+    const report = reconcileSchedules((data || []) as any[], windowHours, new Date(), undefined, watchingSince);
+    const cover = scheduleCoverage(report);
+    return {
+      ...report,
+      declared: JOBS.length,
+      summary: summariseSchedules(report),
+      coverage: cover,
+      note: 'pg_cron reports every one of these jobs as succeeding and is wrong about all of '
+        + 'them: the commands are async net.http_post calls, so it records the dispatch and '
+        + 'never the outcome. Health here comes only from the row each job writes after doing '
+        + 'the work.'
+        + (cover.line ? ` ${cover.line} Do not say the schedule is healthy — say what you can see.` : ''),
     };
   }
 

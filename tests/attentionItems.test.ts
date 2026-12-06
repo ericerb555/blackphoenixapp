@@ -619,3 +619,158 @@ test('rubbish and absence say nothing', () => {
   assert.deepEqual(estItems([null, undefined, {}, 'junk', { status: 'confirmation-requested' }]), [],
     'a record with no id is not a request');
 });
+
+/* ── scheduled work that has stopped working ──────────────────────────────── */
+
+/*
+ * Eric, 2026-12-06: "dont we have a ai assistant looking over this?" — after
+ * the Phoenix Exchange compiler had failed roughly 1,400 times over several
+ * weeks with nothing saying so.
+ *
+ * There WAS a watcher, for AI agents, and it worked. It just had to be asked,
+ * from a chat screen that had not been opened since 19 November. So these
+ * tests are mostly about the two ways this light could be useless: staying
+ * quiet when something is broken, and crying wolf about the ten jobs that have
+ * not been converted to report yet.
+ */
+
+const sched = (jobs: Array<Record<string, unknown>>) => ({
+  windowHours: 72,
+  failing: jobs.filter((j) => j.health === 'failing').map((j) => j.job as string),
+  silent: jobs.filter((j) => j.health === 'silent').map((j) => j.job as string),
+  neverRun: jobs.filter((j) => j.health === 'never-run').map((j) => j.job as string),
+  unmonitored: jobs.filter((j) => j.health === 'unmonitored').map((j) => j.job as string),
+  notYetDue: jobs.filter((j) => j.health === 'not-yet-due').map((j) => j.job as string),
+  undeclared: [],
+  jobs: jobs.map((j) => ({
+    job: 'a-job', label: 'A job', schedule: '7 * * * *', staleAfterHours: 3,
+    owner: 'platform', evidence: null, state: 'live', writesLedger: true,
+    runs: 1, failures: 0, lastRun: null, lastSuccess: null,
+    consecutiveFailures: 0, hoursSinceSuccess: null, health: 'ok',
+    ...j,
+  })),
+}) as any;
+
+test('a job running and not succeeding reaches the owner without being asked', () => {
+  const items = attentionItems({
+    now: NOW,
+    schedules: sched([{
+      job: 'exchange-upkeep', label: 'Compile the next Phoenix Exchange town',
+      health: 'failing', consecutiveFailures: 60, hoursSinceSuccess: null, runs: 60, failures: 60,
+    }]),
+  });
+
+  assert.deepEqual(kinds(items), ['scheduled-jobs-not-working']);
+  const it = items[0];
+  assert.equal(it.severity, 'urgent');
+  assert.equal(it.count, 1);
+  /* The job must be NAMED. "Some jobs are unhealthy" is a line people dismiss. */
+  assert.match(String(it.detail), /Compile the next Phoenix Exchange town/);
+  assert.match(String(it.detail), /60 times in a row/);
+  assert.match(String(it.detail), /never succeeded/);
+  /* And it must say that the obvious place to check disagrees, because it does
+     and it is wrong — somebody finding green in pg_cron would otherwise
+     conclude this light was broken. */
+  assert.match(String(it.detail), /pg_cron/);
+});
+
+test('ten jobs that do not report yet raise nothing at all', () => {
+  /* THE TEST THAT KEEPS THE LIGHT WORTH LOOKING AT. On the day this shipped
+     one job of eleven wrote the ledger. If the other ten counted as faults,
+     the feed's first act would have been ten wrong alarms. */
+  const items = attentionItems({
+    now: NOW,
+    schedules: sched([
+      { job: 'on-call-escalation', health: 'unmonitored', writesLedger: false, runs: 0 },
+      { job: 'store-watchdog', health: 'unmonitored', writesLedger: false, runs: 0 },
+      { job: 'autopilot-tick', health: 'unmonitored', writesLedger: false, runs: 0 },
+    ]),
+  });
+  assert.deepEqual(items, []);
+});
+
+test('a paused or healthy schedule is silent', () => {
+  assert.deepEqual(
+    attentionItems({ now: NOW, schedules: sched([
+      { job: 'payments-reconcile-tick', health: 'ok' },
+      { job: 'old-thing', health: 'paused' },
+    ]) }),
+    [],
+  );
+});
+
+test('a job that has stopped running is told apart from one that is failing', () => {
+  /* Different faults, different sentences: a broken dependency versus a
+     schedule that has stopped. The detail has to send him to the right one. */
+  const items = attentionItems({
+    now: NOW,
+    schedules: sched([{
+      job: 'storage-backup-nightly', label: 'Nightly storage backup',
+      schedule: '23 7 * * *', health: 'silent', hoursSinceSuccess: 50,
+    }]),
+  });
+  assert.equal(items[0].severity, 'urgent');
+  assert.match(String(items[0].detail), /stopped running altogether/);
+  assert.match(String(items[0].detail), /23 7 \* \* \*/);
+});
+
+test('a converted job that has never reported is soon, not urgent', () => {
+  /* The likeliest cause is that the server carrying the ledger write has not
+     been deployed yet. That is a thing to check, not an outage to chase, and
+     calling it urgent would make the first deploy of this feature look like a
+     production incident. */
+  const items = attentionItems({
+    now: NOW,
+    schedules: sched([{
+      job: 'exchange-upkeep', label: 'Compile the next Phoenix Exchange town',
+      health: 'never-run', runs: 0,
+    }]),
+  });
+  assert.equal(items[0].severity, 'soon');
+  assert.match(String(items[0].detail), /deployed/);
+  assert.equal(hasUrgent(items), false);
+});
+
+test('several broken jobs are one item that names the worst', () => {
+  /* One subsystem, one line. Eric opens the same place whichever job it is, and
+     three lines about the schedule would crowd out the quote nobody has sent. */
+  const items = attentionItems({
+    now: NOW,
+    schedules: sched([
+      { job: 'a', label: 'Never reported', health: 'never-run', runs: 0 },
+      { job: 'b', label: 'Stopped running', health: 'silent', hoursSinceSuccess: 40 },
+      { job: 'c', label: 'Failing hourly', health: 'failing', consecutiveFailures: 9, hoursSinceSuccess: 12 },
+    ]),
+  });
+
+  assert.equal(items.length, 1);
+  assert.equal(items[0].count, 3);
+  /* `failing` is named, not whichever happened to be first in the array. */
+  assert.match(String(items[0].detail), /Failing hourly/);
+  assert.match(String(items[0].detail), /9 times in a row/);
+  assert.match(String(items[0].detail), /has not succeeded in 12 hours/);
+  assert.match(String(items[0].detail), /2 others too/);
+  assert.match(items[0].title, /3 scheduled jobs are not doing their work/);
+});
+
+test('a ledger we could not read claims nothing', () => {
+  /* Same convention as `mail`: a question we could not ask is not bad news.
+     An empty array would mean "no job has run", which on one timed-out query
+     would raise an alarm about the entire schedule. */
+  assert.deepEqual(attentionItems({ now: NOW, schedules: null }), []);
+  assert.deepEqual(attentionItems({ now: NOW }), []);
+});
+
+test('a job waiting for its first scheduled run raises nothing', () => {
+  /* The state on the afternoon the ledger went live: the per-minute job was
+     reporting, the nightly ones had not had the chance. Reported as faults
+     they advised checking a deploy that had plainly worked. */
+  assert.deepEqual(
+    attentionItems({ now: NOW, schedules: sched([
+      { job: 'on-call-escalation', health: 'ok' },
+      { job: 'storage-backup-nightly', health: 'not-yet-due' },
+      { job: 'compliance-expiry-reminders', health: 'not-yet-due' },
+    ]) }),
+    [],
+  );
+});

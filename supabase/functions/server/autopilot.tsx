@@ -28,6 +28,9 @@ import { Hono } from "npm:hono@4.13.19";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { publishForUser } from "./social-media.tsx";
+/* The shared scheduled-work ledger — see `scheduledRegistry.ts` for why
+   pg_cron cannot say whether this tick is working. */
+import { recordedCronRun } from "./scheduledLedger.ts";
 
 export const autopilotRouter = new Hono();
 
@@ -611,7 +614,10 @@ autopilotRouter.post("/autopilot/cron-tick", async (c) => {
     return c.json({ success: false, error: "Unauthorized." }, 401);
   }
 
+  /* Recorded from past the secret check, never before it: a 401 is a fact
+     about the caller, and recording it would read as this tick failing. */
   try {
+    const out = await recordedCronRun("autopilot-tick", async () => {
     const keys = await kv.getKeysByPrefix("autopilot:index:");
     const userIds = keys
       .map((k) => k.slice("autopilot:index:".length))
@@ -635,7 +641,18 @@ autopilotRouter.post("/autopilot/cron-tick", async (c) => {
       }
       if (Object.keys(perCampaign).length) summary[userId] = perCampaign;
     }
-    return c.json({ success: true, users: userIds.length, advanced: summary });
+      return { users: userIds.length, advanced: summary };
+    }, (r) => {
+      /* Campaigns advanced, not users scanned. Zero users with campaigns is a
+         perfectly healthy tick on a quiet account, and counting the scan would
+         report work that did not happen. */
+      const advanced = Object.keys(r.advanced).length;
+      return advanced
+        ? `advanced campaigns for ${advanced} of ${r.users} accounts`
+        : `nothing to advance across ${r.users} accounts`;
+    });
+
+    return c.json({ success: true, users: out.users, advanced: out.advanced });
   } catch (error) {
     console.log(`[Autopilot] cron-tick error: ${error}`);
     return c.json({ success: false, error: String((error as any)?.message || error) }, 500);

@@ -31,6 +31,27 @@
  * here is drift — somebody scheduled work and told nobody, exactly as
  * `receipt-reader`, `phoenix-web` and `design-assistant` are drifting on the
  * AI side today.
+ *
+ * THE TWO IN-DATABASE JOBS, AND THE ONE PLACE pg_cron IS ACTUALLY RIGHT
+ *
+ * Nine of the eleven are HTTP calls into this server, and those now report
+ * themselves through `recordedCronRun`. Two are not: `query-perf-snapshot` is
+ * `select public.capture_query_perf()` and `log-retention-nightly` is four
+ * `select public.prune_*()` calls. They never reach the server, so there is no
+ * handler to wrap, and they stay `writesLedger: false` — reported as
+ * `unmonitored`, which is honest.
+ *
+ * For THOSE TWO, and only those two, `cron.job_run_details` tells the truth.
+ * The whole reason it lies about the other nine is that `net.http_post` is
+ * asynchronous, so success means "the request was queued". A plain `select`
+ * has no such gap: pg_cron runs the function, and its recorded status IS the
+ * outcome.
+ *
+ * That exception is deliberately NOT implemented yet. Reading pg_cron for some
+ * jobs and not others puts the exact mistake this file exists to prevent one
+ * `if` away from being reintroduced, and the safer shape — having each SQL
+ * function insert its own row, the way the handlers do — is a migration rather
+ * than a filter. Written down in the plan instead of guessed at here.
  */
 
 export type JobOwner =
@@ -64,6 +85,28 @@ export interface DeclaredJob {
   evidence: string | null;
   /** `paused` is a decision somebody made, and is not a fault. */
   state: 'live' | 'paused';
+  /**
+   * Has this job been converted to write the shared ledger yet?
+   *
+   * THE ROLLOUT FIELD, AND THE REASON THE WATCHER IS BELIEVABLE ON DAY ONE.
+   *
+   * Eleven jobs are declared here and they are being converted one at a time,
+   * starting with the Exchange because it is the one already known to fail.
+   * Until a job calls `beginScheduledRun` it writes no rows, so it looks
+   * exactly like a job that has stopped — and a watcher switched on today
+   * would have raised ten alarms about jobs that are all running fine. Ten
+   * false alarms on the first day is how a feed gets ignored for ever, which
+   * is the state this whole subsystem exists to leave behind.
+   *
+   * So `false` means NOTHING IS KNOWN, reported as `unmonitored` rather than
+   * as a fault. It is not an excuse: `coverage()` counts them, so the gap is
+   * visible as a gap instead of as silence.
+   *
+   * It is also self-correcting. A job marked `false` that turns out to be
+   * writing rows is judged by the normal rules from its first row on — a
+   * stale declaration cannot be used to look the other way.
+   */
+  writesLedger: boolean;
   note?: string;
 }
 
@@ -83,6 +126,7 @@ export const JOBS: DeclaredJob[] = [
     owner: 'people',
     evidence: null,
     state: 'live',
+    writesLedger: true,
     note: 'The most frequent job here, and the one whose silence matters most: '
       + 'it is the path by which an emergency reaches a second person.',
   },
@@ -94,6 +138,7 @@ export const JOBS: DeclaredJob[] = [
     owner: 'payments',
     evidence: null,
     state: 'live',
+    writesLedger: true,
   },
   {
     job: 'autopilot-tick',
@@ -103,6 +148,7 @@ export const JOBS: DeclaredJob[] = [
     owner: 'platform',
     evidence: null,
     state: 'live',
+    writesLedger: true,
   },
   {
     job: 'store-cron-tick',
@@ -112,6 +158,7 @@ export const JOBS: DeclaredJob[] = [
     owner: 'store',
     evidence: null,
     state: 'live',
+    writesLedger: true,
   },
   {
     job: 'query-perf-snapshot',
@@ -121,6 +168,11 @@ export const JOBS: DeclaredJob[] = [
     owner: 'platform',
     evidence: null,
     state: 'live',
+    /* STILL FALSE, AND NOT BECAUSE IT WAS FORGOTTEN. This job is
+       `select public.capture_query_perf()` — it never enters the server, so
+       there is no handler to wrap and `recordedCronRun` cannot reach it. It
+       needs the SQL function to write its own row. See the note below. */
+    writesLedger: false,
     note: 'Runs in-database rather than over HTTP, so pg_cron status is '
       + 'actually meaningful for this one. It is the exception, not the rule.',
   },
@@ -132,6 +184,10 @@ export const JOBS: DeclaredJob[] = [
     owner: 'exchange',
     evidence: 'exchange:upkeep:runs',
     state: 'live',
+    /* The first one converted, on purpose: a watcher whose opening subject is
+       already broken proves itself on the first tick instead of asking to be
+       trusted. `exchangeUpkeepRoutes.tsx` wraps the tick in the ledger. */
+    writesLedger: true,
     note: 'The job this registry was written for. Failing every hour since at '
       + 'least 2026-12-04 on an Overpass endpoint that is at capacity, while '
       + 'pg_cron reported 541 consecutive successes.',
@@ -144,6 +200,7 @@ export const JOBS: DeclaredJob[] = [
     owner: 'people',
     evidence: null,
     state: 'live',
+    writesLedger: true,
   },
   {
     job: 'store-watchdog',
@@ -153,6 +210,7 @@ export const JOBS: DeclaredJob[] = [
     owner: 'store',
     evidence: null,
     state: 'live',
+    writesLedger: true,
   },
   {
     job: 'compliance-expiry-reminders',
@@ -162,6 +220,7 @@ export const JOBS: DeclaredJob[] = [
     owner: 'people',
     evidence: null,
     state: 'live',
+    writesLedger: true,
   },
   {
     job: 'storage-backup-nightly',
@@ -171,6 +230,7 @@ export const JOBS: DeclaredJob[] = [
     owner: 'platform',
     evidence: null,
     state: 'live',
+    writesLedger: true,
     note: 'A backup that silently stops is only discovered when it is needed.',
   },
   {
@@ -181,6 +241,9 @@ export const JOBS: DeclaredJob[] = [
     owner: 'platform',
     evidence: null,
     state: 'live',
+    /* FALSE for the same reason as query-perf-snapshot: this one is four
+       `select public.prune_*()` calls and never reaches the server. */
+    writesLedger: false,
   },
 ];
 
@@ -200,8 +263,31 @@ export type Health =
   | 'failing'
   /** Not running at all inside its patience window. */
   | 'silent'
-  /** Declared and never once in the ledger. */
+  /** Declared as reporting, and never once in the ledger. A real fault. */
   | 'never-run'
+  /**
+   * Reporting, nothing yet, and not late — we only started watching recently.
+   *
+   * MEASURED THE DAY THE LEDGER WENT LIVE. `storage-backup-nightly` runs at
+   * 07:23 and `compliance-expiry-reminders` at noon, so for most of a day
+   * after deployment they had written nothing for the ordinary reason that
+   * their schedule had not come round. Without this they read as `never-run`
+   * and the feed told Eric to check whether the server was deployed, which it
+   * demonstrably was.
+   *
+   * A job cannot be late before its own patience window has elapsed since the
+   * ledger started. Not a fault, and not `unmonitored` either — this one is
+   * expected to report, and will.
+   */
+  | 'not-yet-due'
+  /**
+   * Not converted to the ledger yet, so nothing is known either way.
+   *
+   * Distinct from `never-run`, which is a job that PROMISED to report and did
+   * not. This one never promised. Ten of the eleven are here today; see
+   * `DeclaredJob.writesLedger`.
+   */
+  | 'unmonitored'
   /** Switched off deliberately. Not a fault. */
   | 'paused';
 
@@ -224,6 +310,10 @@ export interface ScheduleReconciliation {
   silent: string[];
   /** Declared and never seen at all. */
   neverRun: string[];
+  /** Not yet converted to the ledger. Not a fault — a gap. */
+  unmonitored: string[];
+  /** Reporting, nothing yet, and not late: we started watching too recently. */
+  notYetDue: string[];
   /** In the ledger, not declared here. Somebody scheduled work and told nobody. */
   undeclared: string[];
   jobs: JobStatus[];
@@ -244,6 +334,16 @@ export function reconcile(
   windowHours: number,
   now: Date = new Date(),
   declared: readonly DeclaredJob[] = JOBS,
+  /**
+   * When this ledger started holding anything — the oldest row the caller
+   * read, or the moment the table was created.
+   *
+   * Given it, a job that has reported nothing is only called `never-run` once
+   * its patience window has passed SINCE WE STARTED WATCHING. Omitted, every
+   * silent job is judged immediately, which is the old behaviour and is wrong
+   * for about a day after the ledger is first switched on.
+   */
+  watchingSince?: Date | string | null,
 ): ScheduleReconciliation {
   const seen = new Map<string, {
     runs: number; failures: number; lastRun: string | null; lastSuccess: string | null;
@@ -264,6 +364,19 @@ export function reconcile(
     cur.stamps.push({ at, ok });
     seen.set(key, cur);
   }
+
+  /*
+   * How long we have been watching, in hours. `null` when the caller did not
+   * say — and then nothing is given grace, which is the older behaviour and
+   * the right default: inventing a start time would hide a genuinely dead job.
+   */
+  const watchedHours = (() => {
+    if (!watchingSince) return null;
+    const t = watchingSince instanceof Date ? watchingSince.getTime() : Date.parse(String(watchingSince));
+    if (!Number.isFinite(t)) return null;
+    return (now.getTime() - t) / 3_600_000;
+  })();
+  const watchedForLessThan = (hours: number) => watchedHours !== null && watchedHours < hours;
 
   const jobs: JobStatus[] = declared.map((d) => {
     const hit = seen.get(d.job);
@@ -287,6 +400,15 @@ export function reconcile(
     let health: Health;
     if (d.state === 'paused') {
       health = 'paused';
+    } else if (!d.writesLedger && runs === 0) {
+      /* It was never asked to report, so its silence says nothing. The
+         `runs === 0` half is what makes this self-correcting: the moment a job
+         starts writing rows it is judged like any other, whatever the
+         declaration still says. */
+      health = 'unmonitored';
+    } else if (runs === 0 && watchedForLessThan(d.staleAfterHours)) {
+      /* Nothing yet, but nothing is owed yet either. */
+      health = 'not-yet-due';
     } else if (runs === 0) {
       health = 'never-run';
     } else if (hoursSinceRun !== null && hoursSinceRun > d.staleAfterHours) {
@@ -309,6 +431,8 @@ export function reconcile(
     failing: jobs.filter((j) => j.health === 'failing').map((j) => j.job),
     silent: jobs.filter((j) => j.health === 'silent').map((j) => j.job),
     neverRun: jobs.filter((j) => j.health === 'never-run').map((j) => j.job),
+    unmonitored: jobs.filter((j) => j.health === 'unmonitored').map((j) => j.job),
+    notYetDue: jobs.filter((j) => j.health === 'not-yet-due').map((j) => j.job),
     undeclared: [...seen.keys()].filter((k) => !declaredNames.has(k)).sort(),
     jobs,
   };
@@ -321,10 +445,58 @@ export function reconcile(
  * than render "all is well", which trains people to stop reading.
  */
 export function summarise(r: ScheduleReconciliation): string | null {
+  /* `notYetDue` is deliberately absent below. A job whose schedule has not
+     come round since the ledger started is not news, and saying so every few
+     minutes for the first day would be the cry-wolf this file exists to
+     avoid. `coverage()` counts them for anyone who asks. */
   const parts: string[] = [];
   if (r.failing.length) parts.push(`${r.failing.length} running and not succeeding (${r.failing.join(', ')})`);
   if (r.silent.length) parts.push(`${r.silent.length} not running at all (${r.silent.join(', ')})`);
   if (r.neverRun.length) parts.push(`${r.neverRun.length} never seen (${r.neverRun.join(', ')})`);
   if (r.undeclared.length) parts.push(`${r.undeclared.length} undeclared (${r.undeclared.join(', ')})`);
   return parts.length ? parts.join('; ') : null;
+}
+
+/**
+ * How much of the schedule is actually being watched.
+ *
+ * SEPARATE FROM `summarise` ON PURPOSE. That function answers "what is
+ * broken" and feeds the needs-you list, where an unconverted job must not
+ * appear: nothing is wrong with it, and ten such lines on the first day would
+ * teach Eric to stop reading the feed — the exact outcome this subsystem
+ * exists to prevent.
+ *
+ * This answers a different question — "how much of this can you actually see"
+ * — which belongs in a reply to someone asking, never in an alert. Without it
+ * the rollout gap would be invisible, and an unmonitored job would be
+ * indistinguishable from a healthy one to a person reading a green screen.
+ */
+export function coverage(r: ScheduleReconciliation): {
+  declared: number;
+  reporting: number;
+  unmonitored: number;
+  /** Reporting, but their schedule has not come round since we started. */
+  notYetDue: number;
+  /** Null when there is nothing worth saying. */
+  line: string | null;
+} {
+  const live = r.jobs.filter((j) => j.health !== 'paused');
+  const unmonitored = r.unmonitored.length;
+  const reporting = live.length - unmonitored;
+  const waiting = r.notYetDue.length;
+  /* Two different sentences, because they are two different situations: a job
+     that cannot report, and a job that has not had the chance yet. */
+  const parts = [
+    unmonitored === 0 ? '' : `${reporting} of ${live.length} scheduled jobs report what they did; `
+      + `${unmonitored} do not yet (${r.unmonitored.join(', ')}), so nothing is known about those.`,
+    waiting === 0 ? '' : `${waiting} (${r.notYetDue.join(', ')}) report but their schedule has not come `
+      + 'round since the ledger started, so they are not late.',
+  ].filter(Boolean);
+  return {
+    declared: live.length,
+    reporting,
+    unmonitored,
+    notYetDue: waiting,
+    line: parts.length ? parts.join(' ') : null,
+  };
 }
