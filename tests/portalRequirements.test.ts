@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import {
   PORTAL_TYPES, requirementsFor, capabilitiesFor, portalIsGated, taxPathOf,
   reconcileRequirements, requirementsComplete, isPortalType,
+  portalTypeForApplication,
 } from '../supabase/functions/server/portalRequirements.ts';
 
 const ids = (portal: string, context?: any) =>
@@ -249,4 +250,83 @@ test('EVERY AUDIENCE THE INVITE FORM OFFERS IS A PORTAL TYPE THE SERVER KNOWS', 
       + 'an invite sent for it would ask the person for nothing and still say it worked',
     );
   }
+});
+
+/* ── which portal an application becomes ─────────────────────────────────── */
+
+const becomes = (applicationType: string) => portalTypeForApplication({ applicationType });
+
+test('A LANDLORD WHO APPLIES GETS A LANDLORD PORTAL, not a property manager one', () => {
+  /*
+   * The bug this function was moved out of `index.tsx` to expose. One line
+   * matched 'property', 'landlord' and 'condo' and returned `property_manager`
+   * for all three, which took away rent, renewals, leases and inviting their
+   * own tenants, and handed them a turn on the on-call rota instead.
+   *
+   * `SignUpOptionsModal` sends `applicationType: "landlord"` deliberately —
+   * there is a comment there about not letting them fall through to a customer
+   * portal — so this is the spelling that actually arrives.
+   */
+  assert.equal(becomes('landlord'), 'landlord');
+  assert.equal(becomes('Landlord'), 'landlord', 'case must not decide a portal');
+  assert.equal(becomes('landlord-signup'), 'landlord', 'hyphens arrive normalised');
+});
+
+test('AN INVESTOR WHO APPLIES IS NOT FILED AS A CUSTOMER', () => {
+  /*
+   * There was no investor branch at all, so `applicationType: "investor"` —
+   * which `InvestorApplication.tsx` sends, from a routed page — fell through
+   * to the final `return 'customer'`. The one account type with accreditation
+   * and real legal weight behind it was the one being quietly downgraded.
+   */
+  assert.equal(becomes('investor'), 'investor');
+});
+
+test('the condo association and its manager are not the same portal', () => {
+  assert.equal(becomes('condo_association'), 'condo_association');
+  assert.equal(becomes('condo-association'), 'condo_association', 'as the signup spells it');
+  assert.equal(becomes('condo_manager'), 'condo_manager');
+  assert.equal(becomes('condo'), 'condo_manager', 'a bare condo is the manager applying');
+});
+
+test('EVERY OTHER MAPPING IS EXACTLY AS IT WAS — the move changed nothing else', () => {
+  /*
+   * The point of this one is the move, not the rule: these are the answers the
+   * version in `index.tsx` gave, asserted so that lifting it into a testable
+   * file cannot have altered anybody's portal as a side effect.
+   */
+  assert.equal(becomes('vendor'), 'vendor');
+  assert.equal(becomes('subcontractor'), 'subcontractor');
+  assert.equal(becomes('service_provider'), 'subcontractor');
+  assert.equal(becomes('contractor'), 'subcontractor');
+  assert.equal(becomes('advertiser'), 'advertiser');
+  assert.equal(becomes('property_manager'), 'property_manager');
+  assert.equal(becomes('territory_owner'), 'territory_owner');
+  assert.equal(becomes('employee'), 'employee');
+  assert.equal(becomes('field_technician'), 'employee', "'tech' still means employee");
+  assert.equal(becomes('general'), 'customer');
+  assert.equal(becomes(''), 'customer');
+});
+
+test('every portal an application can become is a portal that exists', () => {
+  /*
+   * Otherwise the approval writes a `portal_access` record for a type with no
+   * capability list and no requirements, and the person lands nowhere.
+   */
+  for (const spelling of [
+    'vendor', 'subcontractor', 'service_provider', 'advertiser', 'landlord',
+    'condo_association', 'condo', 'property_manager', 'territory_owner',
+    'employee', 'investor', 'general', '', 'something nobody has thought of',
+  ]) {
+    const portal = becomes(spelling);
+    assert.ok(isPortalType(portal), `'${spelling}' became '${portal}', which is not a portal`);
+    assert.ok(capabilitiesFor(portal).length > 0, `'${portal}' has no capability list`);
+  }
+});
+
+test('a missing or rubbish application does not throw', () => {
+  assert.equal(portalTypeForApplication(null), 'customer');
+  assert.equal(portalTypeForApplication(undefined), 'customer');
+  assert.equal(portalTypeForApplication({}), 'customer');
+  assert.equal(portalTypeForApplication({ type: 'vendor' }), 'vendor', '`type` is read as well');
 });

@@ -121,7 +121,7 @@ import { buildQuoteLinkEmail, buildQuoteLinkSms, buildPaymentRequestEmail, build
 import { buildPaymentReceiptEmail, buildPaymentReceiptSms } from "./paymentReceiptEmail.ts";
 import { acceptanceFromDeposit } from "./depositAcceptance.ts";
 import { acceptanceStampOf, withAcceptanceStamp, stampAlreadyApplied } from "./acceptanceMirror.ts";
-import { requirementsFor, requirementsComplete, portalIsGated, capabilitiesFor } from "./portalRequirements.ts";
+import { requirementsFor, requirementsComplete, portalIsGated, capabilitiesFor, portalTypeForApplication } from "./portalRequirements.ts";
 import { isRosterKey, mergeRoster, reconcilerFor } from "./rosterMerge.ts";
 import { activationNotice } from "./inviteAccepted.ts";
 import { cardFeeOn, methodCarriesCardFee, CARD_FEE_LABEL, CARD_FEE_LABEL_SHORT, CARD_FEE_RATE, CARD_FEE_FIXED } from "./cardFee.ts";
@@ -3671,16 +3671,14 @@ app.get('/make-server-3eae23a6/me/permissions', async (c) => {
   }
 });
 
-function intakePortalType(application: any) {
-  const source = String(application.applicationType || application.type || '').toLowerCase().replace(/[\s-]+/g, '_');
-  if (source.includes('vendor')) return 'vendor';
-  if (source.includes('subcontractor') || source.includes('service_provider') || source.includes('contractor')) return 'subcontractor';
-  if (source.includes('advertiser')) return 'advertiser';
-  if (source.includes('property') || source.includes('landlord') || source.includes('condo')) return 'property_manager';
-  if (source.includes('territory')) return 'territory_owner';
-  if (source.includes('employee') || source.includes('tech')) return 'employee';
-  return 'customer';
-}
+/**
+ * Which portal an application becomes. The rule itself now lives in
+ * `portalRequirements.ts` — a `.ts` file the test runner can load — because
+ * while it was here it had no test, and it was quietly sending landlords to a
+ * property manager's portal and investors to a customer's. The name is kept so
+ * the eight call sites below read as they always did.
+ */
+const intakePortalType = (application: any) => portalTypeForApplication(application);
 
 /**
  * Every portal that has been granted, and to whom.
