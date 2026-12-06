@@ -88,6 +88,64 @@ export function isPortalType(v: unknown): v is PortalType {
 }
 
 /**
+ * Which portal an APPLICATION becomes when it is approved.
+ *
+ * MOVED HERE FROM `index.tsx` ON 2026-12-06, FOR THE SAME REASON `intakeTasks`
+ * WAS: a `.tsx` file cannot be loaded by the node test runner, so this rule —
+ * which decides which portal a real person is let into — had no test and a bug
+ * nobody could see.
+ *
+ * THE BUG IT HAD
+ *
+ * One line matched 'property', 'landlord' and 'condo' and returned
+ * `property_manager` for all three. So a landlord who signed up got a property
+ * manager's portal. `SignUpOptionsModal` already sends
+ * `applicationType: "landlord"` on purpose, with a comment explaining that
+ * without it they would fall through to a customer portal and lose "the one
+ * thing a landlord portal is for" — and then this function took it away again.
+ *
+ * What they lost: tracking rent, renewals and leases, and inviting their own
+ * tenants. What they gained: "Take your turn on the on-call rota", which is a
+ * contractor's duty. Both portals exist with their own capability lists, and
+ * production holds real `landlord` grants from the invite path, so the two were
+ * never meant to be the same thing.
+ *
+ * AND A SECOND ONE, FOUND WHILE MOVING IT: there was no `investor` branch at
+ * all. `InvestorApplication.tsx` sends `applicationType: "investor"`, is routed
+ * at 'investor-application', and fell through every test to the final
+ * `return 'customer'` — so an approved investor got a customer portal, which
+ * is the one kind of account with accreditation and real legal weight behind
+ * it. `condo_association` was missing for the same reason. Both are added
+ * here, deliberately and with tests, rather than left because the landlord was
+ * the bug being chased.
+ *
+ * ORDER IS THE WHOLE IMPLEMENTATION, so it is spelled out rather than clever:
+ * 'landlord' before 'property' because a landlord is not a property manager,
+ * and 'condo_association' before 'condo' because the association is not its
+ * manager. Spellings arrive normalised — spaces and hyphens become
+ * underscores — so 'condo-association' reaches here as 'condo_association'.
+ *
+ * An unrecognised application becomes a customer, which is the least it can be
+ * and the only portal that asks nothing of anybody.
+ */
+export function portalTypeForApplication(application: unknown): PortalType {
+  const a = (application ?? {}) as { applicationType?: unknown; type?: unknown };
+  const source = str(a.applicationType || a.type).toLowerCase().replace(/[\s-]+/g, '_');
+
+  if (source.includes('vendor')) return 'vendor';
+  if (source.includes('subcontractor') || source.includes('service_provider') || source.includes('contractor')) return 'subcontractor';
+  if (source.includes('advertiser')) return 'advertiser';
+  if (source.includes('landlord')) return 'landlord';
+  if (source.includes('condo_association')) return 'condo_association';
+  if (source.includes('condo')) return 'condo_manager';
+  if (source.includes('property')) return 'property_manager';
+  if (source.includes('territory')) return 'territory_owner';
+  if (source.includes('employee') || source.includes('tech')) return 'employee';
+  if (source.includes('investor')) return 'investor';
+  return 'customer';
+}
+
+/**
  * Which path somebody is on, defaulting to W-4.
  *
  * Absent means nobody has chosen yet, and the employee path is the safe
