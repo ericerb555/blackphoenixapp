@@ -109,7 +109,7 @@ test('the wrapper is documented as going AFTER the authorisation check', () => {
  * So every job declaring that it reports must have a `recordedCronRun` call
  * naming it, somewhere in the server source.
  */
-test('every job declaring writesLedger has a call that actually records it', () => {
+test('every job declaring writesLedger is actually recorded somewhere', () => {
   const registry = readFileSync('supabase/functions/server/scheduledRegistry.ts', 'utf8');
 
   /* Read the declarations out of the registry rather than restating them, so a
@@ -118,23 +118,35 @@ test('every job declaring writesLedger has a call that actually records it', () 
     .map((m) => ({ job: m[1], writes: m[2] === 'true' }));
   assert.ok(declared.length >= 11, `only parsed ${declared.length} jobs out of the registry`);
 
-  /* Every server source file, so a conversion can live wherever its route
-     does — these are spread across six files. */
-  const dir = 'supabase/functions/server';
-  const sources = readdirSync(dir)
-    .filter((f) => f.endsWith('.ts') || f.endsWith('.tsx'))
-    .map((f) => readFileSync(`${dir}/${f}`, 'utf8'))
-    .join('\n');
-
   /*
-   * Index arithmetic rather than a regex, because the name is often on the
-   * line after the call:
+   * TWO LEGITIMATE WAYS TO BE RECORDED, and the test has to know both or it
+   * reports a working job as unwired.
    *
-   *     await recordedCronRun(
-   *       "store-cron-tick",
+   *   the nine HTTP jobs   `recordedCronRun("<job>")` in the server source
+   *   the two SQL jobs     a wrapper function in a migration, because they
+   *                        never reach the server at all
    *
-   * so a same-line match would report four of these as unwired.
+   * What is NOT acceptable is a job claiming `writesLedger: true` with neither
+   * — that reports `never-run` for ever, which reads as "the deploy has not
+   * landed" and gets waited out indefinitely.
    */
+  const dir = 'supabase/functions/server';
+  /* Each file searched on its own rather than concatenated: joining them can
+     make a match out of the end of one file and the start of the next. */
+  const serverFiles = readdirSync(dir)
+    .filter((f) => f.endsWith('.ts') || f.endsWith('.tsx'))
+    .map((f) => readFileSync(`${dir}/${f}`, 'utf8'));
+
+  const migDir = 'supabase/migrations';
+  const migrationFiles = readdirSync(migDir)
+    .filter((f) => f.endsWith('.sql'))
+    .map((f) => readFileSync(`${migDir}/${f}`, 'utf8'));
+
+  /* Index arithmetic rather than a regex, because the name is often on the
+     line after the call:
+         await recordedCronRun(
+           "store-cron-tick",
+     so a same-line match would report four of these as unwired. */
   const recordsJob = (src: string, job: string): boolean => {
     let i = src.indexOf('recordedCronRun(');
     while (i !== -1) {
@@ -145,15 +157,61 @@ test('every job declaring writesLedger has a call that actually records it', () 
     return false;
   };
 
+  /* A SQL wrapper proves itself by opening a row for the job by name. */
+  const sqlRecordsJob = (src: string, job: string): boolean => {
+    let i = src.indexOf('scheduled_run_begin(');
+    while (i !== -1) {
+      const near = src.slice(i, i + 80);
+      if (near.includes(`'${job}'`)) return true;
+      i = src.indexOf('scheduled_run_begin(', i + 1);
+    }
+    return false;
+  };
+
   for (const { job, writes } of declared) {
-    const recorded = recordsJob(sources, job);
+    const viaServer = serverFiles.some((src) => recordsJob(src, job));
+    const viaSql = migrationFiles.some((src) => sqlRecordsJob(src, job));
     if (writes) {
-      assert.ok(recorded, `${job} declares writesLedger: true but nothing calls recordedCronRun for it`);
+      assert.ok(
+        viaServer || viaSql,
+        `${job} declares writesLedger: true but nothing records it — no recordedCronRun call and no SQL wrapper`,
+      );
     } else {
-      assert.ok(!recorded, `${job} is wired to the ledger but still declares writesLedger: false`);
+      assert.ok(
+        !viaServer && !viaSql,
+        `${job} is wired to the ledger but still declares writesLedger: false`,
+      );
     }
   }
 });
+
+test('the in-database wrappers do not re-raise, because that would erase the row', () => {
+  /*
+   * THE OPPOSITE OF THE TYPESCRIPT SIDE, and the reason is transactional.
+   *
+   * `recordedCronRun` re-throws so the HTTP response stays honest. pg_cron
+   * runs each job in ONE transaction, so a wrapper that raised would roll back
+   * the very row recording the failure — a perfectly invisible failure, which
+   * is the fault this whole subsystem exists to end.
+   *
+   * Asserted because the missing `raise` looks exactly like an oversight and
+   * somebody will eventually "fix" it.
+   */
+  const mig = readFileSync(
+    'supabase/migrations/20261206220000_in_database_jobs_write_the_ledger.sql', 'utf8');
+
+  /* Both wrappers catch and record. */
+  const handlers = [...mig.matchAll(/exception when others then/g)];
+  assert.equal(handlers.length, 2, 'both in-database jobs catch their own failure');
+
+  /* And neither re-raises anywhere in the file. */
+  assert.doesNotMatch(mig, /^\s*raise\s*;/m, 'a bare `raise` would roll back the ledger row');
+
+  /* The reasoning is written down, not just implemented. */
+  assert.match(mig, /DO NOT RE-RAISE/);
+  assert.match(mig, /roll back/);
+});
+
 
 /* ── a person pressing a button must not answer for the clock ─────────────── */
 

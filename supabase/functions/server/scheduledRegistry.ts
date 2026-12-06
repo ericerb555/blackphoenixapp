@@ -32,26 +32,28 @@
  * `receipt-reader`, `phoenix-web` and `design-assistant` are drifting on the
  * AI side today.
  *
- * THE TWO IN-DATABASE JOBS, AND THE ONE PLACE pg_cron IS ACTUALLY RIGHT
+ * ALL ELEVEN REPORT, BY TWO DIFFERENT ROUTES
  *
- * Nine of the eleven are HTTP calls into this server, and those now report
- * themselves through `recordedCronRun`. Two are not: `query-perf-snapshot` is
- * `select public.capture_query_perf()` and `log-retention-nightly` is four
- * `select public.prune_*()` calls. They never reach the server, so there is no
- * handler to wrap, and they stay `writesLedger: false` — reported as
- * `unmonitored`, which is honest.
+ * Nine are HTTP calls into this server and report through `recordedCronRun` in
+ * `scheduledLedger.ts`. Two never reach the server at all —
+ * `query-perf-snapshot` was `select public.capture_query_perf()` and
+ * `log-retention-nightly` four `select public.prune_*()` calls — so they are
+ * wrapped IN THE DATABASE by `run_query_perf_snapshot()` and
+ * `run_log_retention_nightly()`, which write the same rows to the same table.
+ * See 20261206220000_in_database_jobs_write_the_ledger.sql.
  *
- * For THOSE TWO, and only those two, `cron.job_run_details` tells the truth.
- * The whole reason it lies about the other nine is that `net.http_post` is
- * asynchronous, so success means "the request was queued". A plain `select`
- * has no such gap: pg_cron runs the function, and its recorded status IS the
- * outcome.
+ * `reconcile()` therefore needs no special case: it reads the ledger, and a
+ * row is a row whoever wrote it. There is no `if` anywhere deciding which
+ * source to believe for which job — which was the risk in the alternative,
+ * because for those two `cron.job_run_details` genuinely does tell the truth
+ * (a plain `select` has no async gap) and a watcher that trusted pg_cron for
+ * SOME jobs would be one careless edit away from trusting it for all of them.
  *
- * That exception is deliberately NOT implemented yet. Reading pg_cron for some
- * jobs and not others puts the exact mistake this file exists to prevent one
- * `if` away from being reintroduced, and the safer shape — having each SQL
- * function insert its own row, the way the handlers do — is a migration rather
- * than a filter. Written down in the plan instead of guessed at here.
+ * The in-database wrappers differ from the TypeScript one in exactly one way,
+ * and it is important: they do NOT re-raise after recording a failure. pg_cron
+ * runs each job in a single transaction, so raising would roll back the very
+ * row that records the failure and the failure would vanish. The migration
+ * says so at length.
  */
 
 export type JobOwner =
@@ -168,11 +170,11 @@ export const JOBS: DeclaredJob[] = [
     owner: 'platform',
     evidence: null,
     state: 'live',
-    /* STILL FALSE, AND NOT BECAUSE IT WAS FORGOTTEN. This job is
-       `select public.capture_query_perf()` — it never enters the server, so
-       there is no handler to wrap and `recordedCronRun` cannot reach it. It
-       needs the SQL function to write its own row. See the note below. */
-    writesLedger: false,
+    /* Reports since 2026-12-06, but NOT through `recordedCronRun` — this job
+       never enters the server. `run_query_perf_snapshot()` wraps it in the
+       database and writes the row itself; see
+       20261206220000_in_database_jobs_write_the_ledger.sql. */
+    writesLedger: true,
     note: 'Runs in-database rather than over HTTP, so pg_cron status is '
       + 'actually meaningful for this one. It is the exception, not the rule.',
   },
@@ -241,9 +243,9 @@ export const JOBS: DeclaredJob[] = [
     owner: 'platform',
     evidence: null,
     state: 'live',
-    /* FALSE for the same reason as query-perf-snapshot: this one is four
-       `select public.prune_*()` calls and never reaches the server. */
-    writesLedger: false,
+    /* Reports since 2026-12-06, through `run_log_retention_nightly()` in the
+       database rather than through `recordedCronRun`. */
+    writesLedger: true,
   },
 ];
 
