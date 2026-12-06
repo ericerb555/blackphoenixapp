@@ -175,3 +175,35 @@ test('the employer list and the burden field ask for a path that exists', () => 
   assert.match(hr, /\/employers`/);
   assert.ok(!/\/time\/employers/.test(hr), 'the caller is asking for the old path');
 });
+
+/**
+ * Eric, 2026-12-05: *"the employee portal need to be adjusted still they
+ * should only show real active jobs"*.
+ *
+ * `allWorkRequests()` already drops finished work, so the gap was at the other
+ * end: a `pending` enquiry — the public form, nobody on it, no date — counted
+ * as a work order, and the admin branch returned every request in the
+ * business. Measured against production that day: eight requests, seven
+ * `pending` with nobody assigned, one `assigned`. An owner opening the portal
+ * was shown eight jobs, seven of which were nobody's.
+ */
+test('only jobs somebody is actually on reach the portal', () => {
+  assert.match(
+    workOrders,
+    /ACTIVE_JOB_STATUSES\.includes\(String\(r\?\.status \|\| ""\)\.toLowerCase\(\)\)/,
+    'a pending enquiry still counts as a work order',
+  );
+  /* The admin branch is inside the filter, not beside it: an owner reconciling
+     timesheets sees other people's work, but not seven unassigned enquiries. */
+  assert.match(
+    workOrders,
+    /\)\s*\)\s*\.filter\(isActiveJob\)/,
+    'the admin branch skips the active-job filter',
+  );
+  /* Imported, not restated. A second copy of the list drifts from the board's. */
+  assert.match(
+    time,
+    /import \{ ACTIVE_JOB_STATUSES \} from "\.\/scheduleBoard\.ts"/,
+    'the status list is copied rather than shared',
+  );
+});
