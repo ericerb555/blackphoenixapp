@@ -11,7 +11,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   PORTAL_TYPES, requirementsFor, capabilitiesFor, portalIsGated, taxPathOf,
   reconcileRequirements, requirementsComplete, isPortalType,
@@ -322,6 +323,89 @@ test('every portal an application can become is a portal that exists', () => {
     assert.ok(isPortalType(portal), `'${spelling}' became '${portal}', which is not a portal`);
     assert.ok(capabilitiesFor(portal).length > 0, `'${portal}' has no capability list`);
   }
+});
+
+test('EVERY applicationType THE APP ACTUALLY SENDS LANDS WHERE IT SHOULD', () => {
+  /*
+   * The test that would have caught all three bugs above, and the one that
+   * catches the next form somebody adds.
+   *
+   * A signup form chooses its own `applicationType` string, and the server
+   * decides a portal from it. Nothing connected the two, so a form could send
+   * a spelling the mapping had never heard of and the applicant would be
+   * filed as a customer — silently, because falling through to `customer` is
+   * indistinguishable from meaning it. That is exactly what happened to
+   * investor, and to condo_manager before its form existed at all.
+   *
+   * So: every spelling sent anywhere in `src/`, with the portal it must
+   * become, written out. A new form fails this until its spelling is added
+   * here and in the mapping — which is the point.
+   */
+  const EXPECTED: Record<string, string> = {
+    employee: 'employee',
+    field_technician: 'employee',
+    vendor: 'vendor',
+    subcontractor: 'subcontractor',
+    service_provider: 'subcontractor',
+    advertiser: 'advertiser',
+    investor: 'investor',
+    landlord: 'landlord',
+    property_manager: 'property_manager',
+    condo_association: 'condo_association',
+    condo_manager: 'condo_manager',
+    territory_owner: 'territory_owner',
+    /* The deliberate one: a general enquiry is a customer. */
+    general: 'customer',
+  };
+
+  const sent = new Set<string>();
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) { walk(path); continue; }
+      if (!/\.(ts|tsx)$/.test(entry.name)) continue;
+      for (const m of readFileSync(path, 'utf8').matchAll(/applicationType: *["']([a-z_]+)["']/g)) {
+        sent.add(m[1]);
+      }
+    }
+  };
+  walk('src');
+
+  assert.ok(sent.size > 0, 'no applicationType found anywhere — this test has stopped reading');
+
+  for (const spelling of sent) {
+    assert.ok(
+      spelling in EXPECTED,
+      `a form sends applicationType '${spelling}', which this test has never been told about. `
+      + 'Add it here AND to portalTypeForApplication, or the applicant becomes a customer.',
+    );
+    assert.equal(
+      portalTypeForApplication({ applicationType: spelling }),
+      EXPECTED[spelling],
+      `'${spelling}' must become the ${EXPECTED[spelling]} portal`,
+    );
+  }
+});
+
+test('the condo management company can apply, as itself', () => {
+  /*
+   * Eric, 2026-12-06: "yes build the condo manager form". Before it, the only
+   * condo route in was the association's, so a managing agent applied as one
+   * of the buildings they look after — the wrong party, and a portal for a
+   * single property rather than a portfolio.
+   */
+  const modal = readFileSync('src/app/components/SignUpOptionsModal.tsx', 'utf8');
+
+  assert.match(modal, /id: 'condo-manager'/, 'the option must be on the signup list');
+  assert.match(modal, /applicationType: "condo_manager"/, 'and it must apply as a condo manager');
+  assert.match(
+    modal, /if \(optionId === 'condo-manager'\) \{/,
+    'and clicking it must open the form, not fall through to the generic route',
+  );
+
+  /* The portal it resolves to is a real one with something in it. */
+  assert.equal(portalTypeForApplication({ applicationType: 'condo_manager' }), 'condo_manager');
+  assert.ok(capabilitiesFor('condo_manager').length > 0);
 });
 
 test('a missing or rubbish application does not throw', () => {
