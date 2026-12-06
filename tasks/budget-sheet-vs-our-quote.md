@@ -1,0 +1,137 @@
+# Another builder's budget sheet, against what we would quote
+
+Eric handed over `7 Fernwood Ave Budget 12 5 2026.xlsx` on 2026-12-05 —
+**somebody else's** budget, not ours — and asked to see the difference, then:
+*"when we get bigger job when need to have a better system like this — any
+suggestions?"*
+
+## Their sheet
+
+7 Fernwood Ave, Haverhill MA. Renovation, house/addition, 424 sqft.
+
+```
+52 priced lines, 54 blank template rows
+cost            $236,600
+profit 15%      $ 35,500
+TOTAL           $272,100     (reconciles to the penny; profit is 15.00% of cost)
+```
+
+No overhead line. No contingency. No tax. Their cost splits:
+
+| | |
+|---|---|
+| labour lines | $70,800 |
+| material lines | $25,000 |
+| soft costs, permits, fees | $19,500 |
+| supply-and-install / subcontract | $121,300 |
+
+## What we would quote for the same costs
+
+Live config (`pricing_config:global`): `materialMarkup 100`, `laborMarkup 15`,
+`burden 30`, `overheadPercentage 15`, `profitMargin 20`,
+`contingencyPercentage 10`, `taxRate 0`.
+
+`quoteMargins.ts:118` applies the last three **additively on direct cost**, not
+compounded — `directCost × (1 + 0.15 + 0.20 + 0.10)` = **×1.45**.
+
+| Supply-and-install treated as | Direct cost | Total | vs theirs |
+|---|---|---|---|
+| material (doubles) | $417,946 | **$606,022** | 2.23× — $333,932 higher |
+| additional cost (no markup) | $296,646 | **$430,137** | 1.58× — $158,047 higher |
+
+**Where that $176,000 swing comes from is the single most important open
+question on this page**, and today nothing decides it.
+
+### The three drivers
+
+1. **`materialMarkup: 100` doubles every material.** The largest single cause.
+2. **We add three margins where they add one** — 15 + 20 + 10 = 45%, against
+   their flat 15%.
+3. **Their 15% is profit on cost**, which is ~13% of revenue. Our 20% sits on
+   top of already-doubled materials, so the realised margin is far above 20%.
+
+### Caveat, stated plainly
+
+The split into labour / material / soft / supply-and-install is **mine**, read
+off how their sheet names its rows. The system has no rule that decides where a
+line like *"Fireplace $30,000"* belongs. Both totals above are therefore
+indicative, and the classification question has to be answered before either is
+trusted.
+
+*An earlier pass of this put the gap at 2.33× by compounding the three
+percentages. That was wrong — they are additive. Corrected above.*
+
+## What their sheet is actually good at
+
+Worth naming, because it is the part worth copying and it is not the pricing:
+
+- **106 rows, 54 of them blank.** The blanks are the asset. It is a checklist of
+  everything a whole-house job can contain, so the drywell, the lally columns
+  and the stump grinding cannot be forgotten by being absent from somebody's
+  memory.
+- **Build order.** It reads permits → excavation → foundation → framing →
+  windows → siding → roofing → electrical → plumbing → heat → insulation →
+  drywall → kitchen → trim → flooring → painting → landscaping.
+- **Material and labour on separate lines per trade**, which is what lets a
+  trade's number be checked against a subcontractor's bid.
+- **Quantities carried in the label** — "60' LNFT", "15 Yards", "5 Fixtures",
+  "1,000 sqft", "420 Sqft", "Sq @ 380", "200amp", "18".
+- **Named allowances** — "Lighting Allowance $500", "Fixture Allowance $800".
+
+## Suggestions — and most of this is already built
+
+`scopeModel.ts` is a better model than the spreadsheet. A `ScopeLine` already
+carries `phase`, `trade`, `description`, `qty`, `unit`, `confidence`, `origin`,
+`basis`, `note`, a `sku` for material lookup, and — importantly —
+**`bidOut` and `bidAmount`** for a line going to a subcontractor rather than
+self-performed. `PHASES` already lists about twenty phases in build order that
+map almost row-for-row onto their sheet.
+
+So this is not "build a budget system". In priority order:
+
+### 1. Settle the margin policy — no code, biggest number
+
+Three different answers are live at once: their 15% on cost, our 45% stacked,
+and Eric's own standing rule of *market average for New Hampshire plus ten
+percent* ([[price-at-market-average-plus-ten-percent]]). As configured we would
+price **1.58× to 2.23× a builder quoting the same job**. Decide which is the
+policy, then set `pricing_config:global` to it.
+
+### 2. Make supply-and-install its own thing — the $176,000 question
+
+`bidOut` and `bidAmount` already exist for exactly this. A fireplace, a mini
+split or a cabinet package bought installed is neither our material nor our
+labour, and must not collect a 100% material markup. Route those lines through
+`bidOut` with their own markup, and the swing disappears.
+
+### 3. Grow the task library — the real gap
+
+**There are six `TaskTemplate` entries, covering five trades** (carpentry ×2,
+tile, laboring, flooring, drywall), against twenty phases. That is why the
+system cannot produce a whole-house budget today: the structure is right and the
+library behind it is nearly empty. Their 106-row sheet is the specification for
+what is missing — excavation, foundation, roofing, windows, siding, electrical,
+plumbing, HVAC, insulation, cabinets, worktops, stairs, painting, site work.
+
+Do this one phase at a time, priced from real jobs, not invented.
+
+### 4. Add allowances as a line type
+
+Not modelled anywhere. An allowance is a promise with a different contractual
+meaning from a priced line — it says "this much is carried, you choose the
+fitting, the difference is yours". Quoting one as a fixed price is how an
+argument starts at selection time.
+
+### 5. Then the checklist behaviour
+
+Once the library is populated, the equivalent of their 54 blank rows is a job
+type that proposes every line it could contain and lets lines be struck out —
+so an omission is a decision somebody made, rather than something nobody
+thought of.
+
+## What this does not address
+
+The uploaded plan and photo path — see
+[[addition-quote-from-the-design-centre]]. Pricing accuracy and getting the
+drawing into the quote are separate problems, and this one is the cheaper of
+the two to be wrong about.
