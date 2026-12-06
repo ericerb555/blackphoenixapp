@@ -2109,13 +2109,18 @@ hide in factories, inline role arrays and shared helpers.
 Three endpoints are open to any signed-in account and I could not close them
 safely, because customer-facing screens call them:
 
-- **`GET /labor-rates/get`, `GET /pricing-config/get`, `GET /labor-tasks/get`** —
-  our labour rates and pricing configuration. Called by `DeckQuotePanel`,
-  `FlooringTakeoff`, `OpeningsTakeoff` and `RoomDesigner`, which customers use
-  in the design centre. **Eric's go-ahead needed**: are these rates safe for a
-  customer to read (they price their own job), or are they our internal cost
-  basis — in which case the design centre needs the server to return priced
-  output instead of the rate table? See [[customers-never-see-our-discounted-pricing]].
+- ~~**`GET /labor-rates/get`, `GET /pricing-config/get`, `GET /labor-tasks/get`**~~
+  **ANSWERED AND FIXED, 2026-12-06.** Eric: *"the labor rates are internal cost
+  basis, customers shouldnt see them"*, *"labor rates are internal only"*. All
+  three now require `isTrustedStaff` (`requireCostBasisStaff`). It was worse
+  than a network-response leak: `DeckQuotePanel` renders
+  `Labour at ${money(opts.labourRate)}/hr` next to `Margin {n}%`, so the figures
+  were on screen. `DeckQuotePanel` withholds the money block on a 403 rather
+  than computing with a zero margin, which would have understated the job.
+  **What remains:** the customer now sees material lines and no total in the
+  design centre. A customer-facing figure must come from the server pricing the
+  whole job — `tasks/instant-estimate-for-the-customer.md`, which still has
+  open questions for Eric.
 - **`/product-ads/*` writes** (`create-bulk`, `PUT`/`DELETE /:id`) — called by
   `ProductAdCreatorClient` and `ClientWorkRequestForm` as well as the staff
   `AdStudio`, so a blanket admin check would break a customer form. Needs the
