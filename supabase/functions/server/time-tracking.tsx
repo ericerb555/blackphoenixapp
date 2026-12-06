@@ -10,6 +10,10 @@ import { normaliseTrades, sanitiseTrades } from "./employeeTrades.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { shiftStatus, autoClosePunchOut, blockedFromPayroll, reviewReason, AUTO_CLOSE_AFTER_HOURS } from "./shiftLimits.ts";
+/* The board's own definition of a job somebody is expected to turn up to.
+   Imported rather than restated: it is exported, it is asserted in
+   tests/workBoard.test.ts, and a second copy here would drift from it. */
+import { ACTIVE_JOB_STATUSES } from "./scheduleBoard.ts";
 
 type TimeTrackingVariables = { actor: any; admin: boolean };
 const timeTrackingRouter = new Hono<{ Variables: TimeTrackingVariables }>();
@@ -404,11 +408,56 @@ timeTrackingRouter.get("/my-work-orders/:employeeId", async (c) => {
       }
     }
 
-    const mine = isAdmin
+    /*
+     * REAL ACTIVE JOBS ONLY.
+     *
+     * Eric, 2026-12-05: *"the employee portal need to be adjusted still they
+     * should only show real active jobs"*.
+     *
+     * `allWorkRequests()` already drops the finished ones, so nothing
+     * completed or cancelled reached here. What it does NOT do is require a
+     * job to have started: a `pending` enquiry — somebody filling in the
+     * public form, with no crew on it and no date — was still a row in this
+     * list, and the admin branch below returned EVERY request in the business.
+     *
+     * Measured against production on 2026-12-05: eight work requests, seven
+     * of them `pending` with nobody assigned and one `assigned`. So an owner
+     * opening the employee portal was shown eight "work orders", seven of
+     * which were not jobs and belonged to no one. That is the report.
+     *
+     * Checked before narrowing it, because hiding a job an employee is on is
+     * worse than showing a spare one: no appointment in the store points at a
+     * work request at all (the only one is cancelled and carries no
+     * `workRequestId`), so nothing booked is lost to this filter.
+     */
+    const isActiveJob = (r: any) =>
+      ACTIVE_JOB_STATUSES.includes(String(r?.status || "").toLowerCase());
+
+    /*
+     * AND WHEN IT IS YOUR OWN PORTAL, ONLY YOUR OWN JOBS.
+     *
+     * Eric, 2026-12-05: *"scope it to jobs assigned to me"*.
+     *
+     * `isAdmin ? requests` handed an administrator every job in the business,
+     * which is right for the office reconciling somebody else's timesheet and
+     * wrong for the owner looking at his own portal: it listed the crew's work
+     * as his.
+     *
+     * So the breadth now follows WHOSE list is being asked for, not who is
+     * asking. Your own id gets your own jobs whatever your role. Another
+     * person's id keeps the wide list, because `TimeEntriesPanel` builds its
+     * allocation dropdown from this route per employee, and `mayUseJob`
+     * genuinely does let an administrator allocate against any job — narrowing
+     * that would take away a power the office actually has.
+     */
+    const askingAboutSelf = String(employeeId) === String(c.get("actor")?.id || "");
+
+    const mine = (isAdmin && !askingAboutSelf
       ? requests
       : requests.filter((r) => (
         assignedToEmployee(r, employee, c.get("actor")) || bookedJobIds.has(String(r.id))
-      ));
+      ))
+    ).filter(isActiveJob);
 
     const today = localDayStamp();
 

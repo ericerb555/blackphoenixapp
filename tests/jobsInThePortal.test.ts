@@ -175,3 +175,62 @@ test('the employer list and the burden field ask for a path that exists', () => 
   assert.match(hr, /\/employers`/);
   assert.ok(!/\/time\/employers/.test(hr), 'the caller is asking for the old path');
 });
+
+/**
+ * Eric, 2026-12-05: *"the employee portal need to be adjusted still they
+ * should only show real active jobs"*.
+ *
+ * `allWorkRequests()` already drops finished work, so the gap was at the other
+ * end: a `pending` enquiry — the public form, nobody on it, no date — counted
+ * as a work order, and the admin branch returned every request in the
+ * business. Measured against production that day: eight requests, seven
+ * `pending` with nobody assigned, one `assigned`. An owner opening the portal
+ * was shown eight jobs, seven of which were nobody's.
+ */
+test('only jobs somebody is actually on reach the portal', () => {
+  assert.match(
+    workOrders,
+    /ACTIVE_JOB_STATUSES\.includes\(String\(r\?\.status \|\| ""\)\.toLowerCase\(\)\)/,
+    'a pending enquiry still counts as a work order',
+  );
+  /* The admin branch is inside the filter, not beside it: an owner reconciling
+     timesheets sees other people's work, but not seven unassigned enquiries. */
+  assert.match(
+    workOrders,
+    /\)\s*\)\s*\.filter\(isActiveJob\)/,
+    'the admin branch skips the active-job filter',
+  );
+  /* Imported, not restated. A second copy of the list drifts from the board's. */
+  assert.match(
+    time,
+    /import \{ ACTIVE_JOB_STATUSES \} from "\.\/scheduleBoard\.ts"/,
+    'the status list is copied rather than shared',
+  );
+});
+
+/**
+ * Eric, 2026-12-05: *"scope it to jobs assigned to me"*.
+ *
+ * `isAdmin ? requests` handed an administrator every job in the business. That
+ * is right for the office reconciling somebody else's timesheet - TimeEntriesPanel
+ * builds its allocation dropdown from this route per employee, and `mayUseJob`
+ * really does let an administrator allocate against any job - and wrong for the
+ * owner looking at his own portal, where it listed the crew's work as his.
+ *
+ * The breadth follows whose list is asked for, not who is asking.
+ */
+test('your own portal shows your own jobs, whatever your role', () => {
+  assert.match(
+    workOrders,
+    /askingAboutSelf\s*=\s*String\(employeeId\) === String\(c\.get\("actor"\)\?\.id \|\| ""\)/,
+    "nothing distinguishes your own list from somebody else's",
+  );
+  assert.match(
+    workOrders,
+    /isAdmin && !askingAboutSelf/,
+    'an admin still gets every job in the business in their own portal',
+  );
+  /* The wide branch survives for the reconcile case; narrowing it would take
+     away a power the office actually has. */
+  assert.match(workOrders, /\?\s*requests/, 'the office lost its wide list entirely');
+});
