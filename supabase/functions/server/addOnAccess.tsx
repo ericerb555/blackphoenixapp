@@ -23,14 +23,14 @@
  */
 import * as kv from "./kv_store.tsx";
 import {
-  holdsAddOn, heldAddOnIds, holdsOnCallFeature,
+  holdsAddOn, accessibleAddOnIds, holdsOnCallFeature,
   ON_CALL_ADD_ON_ID, ON_CALL_ANSWERED_ADD_ON_ID,
   type FeatureGrant, type PlanTier,
 } from "./planTier.ts";
 
 export interface AddOnVerdict {
   held: boolean;
-  /** Every extra this account holds, bought or included. */
+  /** Every extra this account may use: bought, included, or granted. */
   addOnIds: string[];
   tierId: string | null;
   /** Why not, for the log rather than the customer. Null when held. */
@@ -82,7 +82,7 @@ export async function checkAddOn(email: string, addOnId: string): Promise<AddOnV
   const held = holdsAddOn(id, grant, tier);
   return {
     held,
-    addOnIds: held ? heldAddOnIds(grant, tier) : [],
+    addOnIds: held ? accessibleAddOnIds(grant, tier) : [],
     tierId: grant.tierId ? String(grant.tierId) : null,
     reason: held ? null : `${address} does not hold ${id}`,
   };
@@ -120,7 +120,7 @@ export async function hasOnCallFeature(email: string): Promise<AddOnVerdict> {
   const held = holdsOnCallFeature(grant, tier);
   return {
     held,
-    addOnIds: held ? heldAddOnIds(grant, tier) : [],
+    addOnIds: held ? accessibleAddOnIds(grant, tier) : [],
     tierId: grant.tierId ? String(grant.tierId) : null,
     reason: held ? null : `${address} holds neither on-call product`,
   };

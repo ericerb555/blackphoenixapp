@@ -23,6 +23,7 @@ import {
   addOnQuantity, addOnMonthlyCents, bandForUnits, addOnCharge,
   tierViewOfCohort, cohortTotalCents, pricedViewFor, priceIdOfAddOn,
   ON_CALL_ANSWERED_ADD_ON_ID, holdsOnCallFeature,
+  grantedAddOnIds, accessibleAddOnIds,
   type PlanTier,
 } from '../supabase/functions/server/planTier.ts';
 import { cohortFromTier } from '../supabase/functions/server/cohortPricing.ts';
@@ -1260,4 +1261,97 @@ test('duplicate prices across bands collapse to one', () => {
     sizeBands: [{ id: 'a', stripePriceId: 'price_1' }, { id: 'b', stripePriceId: 'price_1' }] as any,
   };
   assert.deepEqual(priceIdOfAddOn(shared, 'live'), ['price_1']);
+});
+
+/* ── an administrator's grant: usable, and never revenue ─────────────────── */
+
+/*
+ * Eric, 2026-12-06, choosing how features attach to people: the plan is the
+ * rule, "with a per-person override" an administrator can apply at any moment.
+ *
+ * The whole risk in these tests is one mistake: putting a granted extra where
+ * a paid one goes. `addOnIds` is what the Stripe webhook writes and what a
+ * conversion bills from, so a gift recorded there would invoice somebody for
+ * a gift and would count as revenue on every screen that totals it. Hence two
+ * sets — `heldAddOnIds` for money, `accessibleAddOnIds` for access — and these
+ * assert the line between them.
+ */
+const GRANTED_ADD_ON = 'content-centre';
+
+test('A GRANTED EXTRA IS USABLE', () => {
+  const grant = { portalType: 'customer', grantedAddOnIds: [GRANTED_ADD_ON] } as any;
+  assert.equal(holdsAddOn(GRANTED_ADD_ON, grant, null), true);
+  assert.deepEqual(accessibleAddOnIds(grant, null), [GRANTED_ADD_ON]);
+});
+
+test('A GRANTED EXTRA IS NEVER PAID FOR — the one that must not slip', () => {
+  /*
+   * Both halves matter. `paysForAddOn` false means it is never billed and
+   * never counted as revenue; `heldAddOnIds` empty means no screen that totals
+   * what somebody pays can pick it up by accident.
+   */
+  const grant = {
+    portalType: 'customer',
+    tierId: 'pro',
+    stripeSubscriptionId: 'sub_live',
+    status: 'active',
+    grantedAddOnIds: [GRANTED_ADD_ON],
+  } as any;
+  const tier = { id: 'pro', includedAddOns: [] } as any;
+
+  assert.equal(holdsAddOn(GRANTED_ADD_ON, grant, tier), true, 'they can use it');
+  assert.equal(paysForAddOn(GRANTED_ADD_ON, grant, tier), false, 'and they are not billed for it');
+  assert.deepEqual(heldAddOnIds(grant, tier), [], 'and it is not in the paid set');
+});
+
+test('a grant works for an account with no subscription at all', () => {
+  /*
+   * The case the feature exists for. Checking the entitlement first would make
+   * the override work only for people who did not need it.
+   */
+  const grant = { portalType: 'customer', grantedAddOnIds: [GRANTED_ADD_ON] } as any;
+  assert.equal(resolveEntitlement(grant).source === 'subscription', false);
+  assert.equal(holdsAddOn(GRANTED_ADD_ON, grant, null), true);
+});
+
+test('a grant outlives the subscription that never provided it', () => {
+  const cancelled = {
+    portalType: 'customer',
+    tierId: 'pro',
+    status: 'canceled',
+    grantedAddOnIds: [GRANTED_ADD_ON],
+  } as any;
+  assert.equal(holdsAddOn(GRANTED_ADD_ON, cancelled, null), true);
+  assert.equal(paysForAddOn(GRANTED_ADD_ON, cancelled, null), false);
+});
+
+test('granting one extra does not grant another', () => {
+  const grant = { portalType: 'customer', grantedAddOnIds: [GRANTED_ADD_ON] } as any;
+  assert.equal(holdsAddOn(ON_CALL_ANSWERED_ADD_ON_ID, grant, null), false,
+    'an unrelated extra — and on-call especially, which decides whether we turn out at 3am');
+});
+
+test('a paid extra is unaffected by the new field', () => {
+  const grant = {
+    portalType: 'customer', tierId: 'pro', stripeSubscriptionId: 'sub_live',
+    status: 'active', addOnIds: [ON_CALL_ADD_ON_ID],
+  } as any;
+  const tier = { id: 'pro', includedAddOns: [] } as any;
+  assert.equal(holdsAddOn(ON_CALL_ADD_ON_ID, grant, tier), true);
+  assert.equal(paysForAddOn(ON_CALL_ADD_ON_ID, grant, tier), true, 'still revenue');
+  assert.deepEqual(heldAddOnIds(grant, tier), [ON_CALL_ADD_ON_ID]);
+  assert.deepEqual(accessibleAddOnIds(grant, tier), [ON_CALL_ADD_ON_ID]);
+});
+
+test('rubbish in the granted list is ignored rather than trusted', () => {
+  assert.deepEqual(grantedAddOnIds(null), []);
+  assert.deepEqual(grantedAddOnIds({} as any), []);
+  assert.deepEqual(grantedAddOnIds({ grantedAddOnIds: 'content-centre' } as any), [],
+    'a string is not a list, and must not be read as one');
+  assert.deepEqual(
+    grantedAddOnIds({ grantedAddOnIds: ['  a  ', '', null, 'a'] } as any), ['a'],
+    'trimmed, emptied and de-duplicated',
+  );
+  assert.equal(holdsAddOn('', { grantedAddOnIds: [''] } as any, null), false,
+    'an empty id must never resolve to held');
 });
