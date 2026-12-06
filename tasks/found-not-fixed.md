@@ -2150,5 +2150,38 @@ The fault is the choice of endpoint, not the handling.
 Pelham keep the businesses they have, Hudson and Windham stay hidden and
 empty, and every hour the cron adds another failed row to the log.
 
+### Why it stopped, and why no alert fired — Eric asked both, 2026-12-06
+
+**Why no alert.** Nothing watches it, in three separate places:
+
+- `exchangeUpkeepRoutes.tsx` and `exchangeIngestRun.ts` **never raise an admin
+  alert**. A failed tick writes a row to its own log and nothing else.
+- Those failures **never reach `app_error_log`** either, so the error feed and
+  anything built on it cannot see them. Confirmed by querying it: the only
+  Exchange rows in thirty days are four browser `Failed to fetch` on
+  `/exchange/nearby` from 14 November.
+- `attentionItems.ts` — the "needs you" feed — watches stuck payments, drifted
+  quote schedules and failed mail. **It does not watch scheduled jobs at all.**
+
+So a cron job can fail every hour for two months and the only trace is a
+capped array in the kv store that nobody opens. That is the actual defect
+here, and it is not specific to the Exchange: **no scheduled job in this app
+has a watcher.** There are eleven of them.
+
+**Why it stopped — honestly, the evidence does not survive.** The run log is
+capped at `RUN_HISTORY` entries, which at hourly is about two and a half days,
+and the failures are not in `app_error_log`. So the exact date it broke cannot
+be recovered.
+
+What the data does support: Manchester, Salem and Pelham compiled on 5–6
+October and still hold their businesses. Hudson and Windham have
+`last_compiled_at` **null** — the job has never once succeeded on them. So it
+did not so much stop as never get past the first three towns, and whether
+Overpass has been saturated throughout or something changed in October cannot
+be told from what is retained.
+
+**That is the thing worth fixing first** — not the endpoint. A system that
+cannot say when it broke will not be able to prove the fix worked either.
+
 **Not a live-data task**, except that turning the cron off, or changing what it
 points at, affects production.
