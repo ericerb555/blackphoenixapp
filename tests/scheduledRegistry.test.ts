@@ -151,3 +151,33 @@ test('a paused job is a decision, not a fault', () => {
   assert.equal(r.neverRun.length, 0);
   assert.equal(summarise(r), null);
 });
+
+/* ── the in-flight state the ledger opens with ──────────────────────────── */
+
+test("a run that died mid-way stays 'running', and that reads as failing", () => {
+  /* scheduledLedger opens a row with outcome 'running' BEFORE the work and
+     completes it after. A job killed in between never completes its row — and
+     reconcile must treat that as a failure, because a run that cannot report
+     finishing is indistinguishable from one that did not finish. One write at
+     the end would have lost the attempt entirely. */
+  const r = reconcile([
+    { job: 'store-watchdog', outcome: 'running', started_at: hoursAgo(5) },
+  ], 24, NOW);
+  const w = r.jobs.find((j) => j.job === 'store-watchdog');
+  assert.equal(w?.runs, 1, 'the attempt is visible');
+  assert.equal(w?.failures, 1, "'running' is not 'ok'");
+  assert.equal(w?.lastSuccess, null);
+  assert.ok(r.failing.includes('store-watchdog') || r.silent.includes('store-watchdog'));
+});
+
+test('an in-flight run does not mask a healthy job', () => {
+  /* The brief window where a row says 'running' is harmless: patience is hours
+     and jobs take seconds, so a recent success still governs. */
+  const r = reconcile([
+    { job: 'payments-reconcile-tick', outcome: 'ok', started_at: hoursAgo(0.2) },
+    { job: 'payments-reconcile-tick', outcome: 'running', started_at: hoursAgo(0.01) },
+  ], 24, NOW);
+  const p = r.jobs.find((j) => j.job === 'payments-reconcile-tick');
+  assert.equal(p?.health, 'ok', 'a success inside the window still governs');
+  assert.equal(p?.consecutiveFailures, 1, 'but the open row is still counted honestly');
+});
