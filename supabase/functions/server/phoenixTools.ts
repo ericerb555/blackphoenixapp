@@ -349,6 +349,34 @@ export const PHOENIX_TOOLS = [
     },
   },
   {
+    name: 'scheduled_work',
+    description:
+      'Every job that runs on a clock, and whether it is actually doing its '
+      + 'work. The sibling of agent_registry, for scheduled work rather than '
+      + 'agents. Returns the declared schedule joined to the ledger each job '
+      + 'writes about ITSELF: what is failing, what has stopped running, what '
+      + 'has never reported, and work on the ledger that nobody declared. Use '
+      + 'for "is anything broken", "are the crons running", "why has the '
+      + 'Exchange not updated", "what is not working". '
+      + 'NEVER ANSWER THIS FROM cron.job_run_details, and distrust any other '
+      + 'source that claims these jobs are fine: the scheduled commands are '
+      + 'async net.http_post calls, so pg_cron records success for DISPATCHING '
+      + 'the request and never learns the outcome. On 2026-12-06 it reported '
+      + '541 consecutive successes for a job that had failed 541 times and had '
+      + 'not done its work since October. '
+      + 'Read `coverage` before answering that all is well: jobs marked '
+      + 'unmonitored have not been converted to report yet, so nothing is '
+      + 'known about them and they are neither healthy nor broken. Say how '
+      + 'many of the schedule you can actually see.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        hours: { type: 'number', description: 'Window of run history to judge over. Defaults to 72, max 720.' },
+      },
+      required: [], additionalProperties: false,
+    },
+  },
+  {
     name: 'agent_answer',
     description:
       'The answer from one of the platform\'s other agents. Only agents marked '

@@ -76,6 +76,9 @@ import {
   pickTownToRefresh, describeRun, REFRESH_AFTER_DAYS, type UpkeepRun,
 } from "./exchangeUpkeep.ts";
 import { recordedAnthropic } from "./aiLedger.ts";
+/* The shared scheduled-work ledger. See `scheduledRegistry.ts` for why
+   `cron.job_run_details` cannot answer whether this job is working. */
+import { beginScheduledRun } from "./scheduledLedger.ts";
 
 export const exchangeUpkeepRoutes = new Hono();
 
@@ -134,13 +137,58 @@ async function recordRun(run: UpkeepRun): Promise<void> {
 }
 
 /**
+ * The same tick, recorded in the shared scheduled-work ledger.
+ *
+ * WHY A WRAPPER RATHER THAN A LINE INSIDE `recordRun`
+ *
+ * `recordRun` runs AFTER the work, and a row written only after the work
+ * cannot record a run that never got there. `beginScheduledRun` opens the row
+ * first, so a tick killed in the middle — the edge function timing out, the
+ * runtime torn down — leaves a row still saying `running`, which
+ * `reconcile()` reads as a failure. That is the one state the old private log
+ * could never show.
+ *
+ * The inner function is untouched and still writes its own log. Two records of
+ * the same tick for now, deliberately: the status screen reads the old one,
+ * and replacing both at once would make any regression impossible to pin on
+ * either.
+ *
+ * Never lets the ledger break the job. `beginScheduledRun` already swallows
+ * its own failures, and the throw path re-throws the REAL error after
+ * recording it, so a caller still sees what actually went wrong.
+ */
+async function runUpkeep(reason: string): Promise<UpkeepRun> {
+  const ledger = await beginScheduledRun("exchange-upkeep");
+  try {
+    const run = await runUpkeepInner(reason);
+    const summary = describeRun(run);
+    if (run.ok) await ledger.ok({ summary, detail: run });
+    /* `why` when there is no `error`: a refusal is a failure with a reason
+       rather than an exception, and "no reason given" would be a worse row. */
+    else await ledger.failed(run.error ?? run.why ?? "the tick did not succeed", { summary, detail: run });
+    return run;
+  } catch (err) {
+    await ledger.failed(err);
+    throw err;
+  }
+}
+
+/**
  * Refresh one town, or decide not to.
  *
  * `reason` is recorded so a run triggered by hand is distinguishable from one
  * the schedule caused — otherwise a person pressing the button looks exactly
  * like a clock that is working.
  */
-async function runUpkeep(reason: string): Promise<UpkeepRun> {
+/**
+ * The tick itself. Wrapped by `runUpkeep` above, which is what callers use.
+ *
+ * Left exactly as it was: it still writes its own `exchange:upkeep:runs` row
+ * through `recordRun`, because the upkeep status screen reads that and a
+ * rewrite of both at once would make a regression impossible to attribute.
+ * The shared ledger is added around it, not instead of it.
+ */
+async function runUpkeepInner(reason: string): Promise<UpkeepRun> {
   const startedAt = Date.now();
   const sb = service();
 

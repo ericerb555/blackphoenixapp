@@ -135,6 +135,11 @@ import {
 } from "./tokenRevocation.ts";
 import { priceLockOf, pricePatchConflicts } from "./quotePriceLock.ts";
 import { attentionItems, hasUrgent } from "./attentionItems.ts";
+/* The scheduled-work watcher. `reconcile` is pure; `recentRuns` reads the
+   ledger the jobs write themselves — never `cron.job_run_details`, which
+   records the dispatch of an async request and not its outcome. */
+import { reconcile as reconcileSchedules } from "./scheduledRegistry.ts";
+import { recentRuns } from "./scheduledLedger.ts";
 import { DOMAIN_STATUS_KEY } from "./email-center.tsx";
 import { paymentProgress, paymentHasLanded } from "./paymentProgress.ts";
 import { ensurePlanPrice } from "./planStripePrice.ts";
@@ -17412,7 +17417,7 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       try { return await load(); } catch { return fallback; }
     };
 
-    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets, estimates] = await Promise.all([
+    const [payments, quotes, invoices, workRequests, mailCache, access, rosters, timesheets, estimates, runs] = await Promise.all([
       safe(() => kv.getByPrefix('payment:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('quote:') as Promise<any[]>, []),
       safe(() => kv.getByPrefix('invoice:') as Promise<any[]>, []),
@@ -17431,6 +17436,15 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       safe(() => kv.getByPrefix('time_employee:') as Promise<any[]>, []),
       /* Junk prices somebody asked us to confirm. */
       safe(() => kv.getByPrefix('estimate:') as Promise<any[]>, []),
+      /*
+       * What the scheduled jobs say they have been doing, for the last three
+       * days. NULL ON FAILURE rather than [], and the difference matters more
+       * here than anywhere else in this list: an empty array reads as "no job
+       * has run", which would raise an alarm about every job on the schedule
+       * on the strength of one timed-out query. Absent reads as "we could not
+       * ask", and raises nothing.
+       */
+      safe(() => recentRuns(72) as Promise<any[] | null>, null),
     ]);
 
     /**
@@ -17454,6 +17468,12 @@ app.get('/make-server-3eae23a6/attention', async (c) => {
       employees,
       timesheets: timesheets || [],
       estimates: estimates || [],
+      /*
+       * 72 hours, matching the window read above. The longest patience any job
+       * declares is 26 hours, so three days is comfortably more than any rule
+       * consults while staying a cheap query.
+       */
+      schedules: runs === null ? null : reconcileSchedules(runs as any[], 72, new Date()),
       now: new Date(),
     });
 

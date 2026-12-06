@@ -44,6 +44,11 @@
  * Pure. The route does the reading; every rule is here and tested.
  */
 
+/* Type only, so this file stays pure and importable by the tests without
+   pulling in a Supabase client. The reconciliation is computed by the route
+   and passed in, like every other input here. */
+import type { ScheduleReconciliation } from './scheduledRegistry.ts';
+
 export type Severity = 'urgent' | 'soon';
 
 export interface AttentionItem {
@@ -110,6 +115,19 @@ export interface AttentionInput {
   timesheets?: any[];
   /** The `estimate:` records — junk prices people asked us to confirm. */
   estimates?: any[];
+  /**
+   * Scheduled work, declared against what it reports having done.
+   *
+   * From `scheduledRegistry.reconcile()`, fed the jobs' OWN ledger rows.
+   * Never anything derived from `cron.job_run_details`: that table records
+   * the dispatch of an async `net.http_post` and not its outcome, so it
+   * reported 541 consecutive successes for a job that had failed 541 times.
+   * Passing it here would put a green light over a dead subsystem.
+   *
+   * Absent means we could not read the ledger, and nothing is claimed — the
+   * `mail` convention above.
+   */
+  schedules?: ScheduleReconciliation | null;
   /** For the age calculations. Passed in so this stays pure and testable. */
   now?: Date;
 }
@@ -176,6 +194,84 @@ export function attentionItems(input: AttentionInput): AttentionItem[] {
          dashboardPanelsAreOnScreen, which reads routes.tsx. */
       route: 'enterprise-email',
     });
+  }
+
+  /* ── scheduled work that has stopped doing the work ────────────────────── */
+  /*
+   * Eric, 2026-12-06, on finding the Exchange had been failing hourly for
+   * weeks: "dont we have a ai assistant looking over this?"
+   *
+   * There was one for AI agents, and it did not help, for a reason worth
+   * keeping in front of whoever reads this next: `agentRegistry.reconcile()`
+   * worked perfectly and was only ever called from `phoenix-chat`, which last
+   * ran on 19 November. A watcher nobody asks is a watcher nobody has. So the
+   * schedule report lands HERE as well — the feed Eric actually looks at —
+   * and being asked is the second path, not the only one.
+   *
+   * THE UNASKED PATH IS THE WHOLE POINT. 1,400 failures went unnoticed not
+   * because they were undetectable but because nothing pushed.
+   *
+   * `undefined` means the reconciliation could not be read, and raises
+   * nothing — same convention as `mail` above. An `unmonitored` job raises
+   * nothing either: it has not been converted to the ledger yet, so its
+   * silence is not evidence of anything. See `DeclaredJob.writesLedger`.
+   */
+  if (input.schedules) {
+    const order: Record<string, number> = { failing: 0, silent: 1, 'never-run': 2 };
+    const broken = input.schedules.jobs
+      .filter((j) => j.health in order)
+      .sort((a, b) => order[a.health] - order[b.health]);
+
+    if (broken.length) {
+      /* A job running and not succeeding, or not running at all, has already
+         been wrong for its whole patience window by the time it lands here —
+         that is what `staleAfterHours` is for. `never-run` alone is softer:
+         the likeliest cause is that the server carrying its ledger write has
+         not been deployed yet, which is a thing to check rather than an
+         outage to chase. */
+      const anyRunningBadly = broken.some((j) => j.health !== 'never-run');
+      const worst = broken[0];
+      const hours = (h: number | null) => (h === null ? null : Math.max(1, Math.round(h)));
+      const since = hours(worst.hoursSinceSuccess);
+
+      const why = worst.health === 'failing'
+        ? `${worst.label} has failed ${worst.consecutiveFailures} time${worst.consecutiveFailures === 1 ? '' : 's'} in a row`
+          + `${since === null ? ' and has never succeeded' : ` and has not succeeded in ${since} hour${since === 1 ? '' : 's'}`}.`
+        : worst.health === 'silent'
+          ? `${worst.label} has stopped running altogether — its schedule says ${worst.schedule}.`
+          : `${worst.label} is set up to record what it does and never has. Check the server carrying it is deployed.`;
+
+      const others = broken.length - 1;
+
+      items.push({
+        kind: 'scheduled-jobs-not-working',
+        severity: anyRunningBadly ? 'urgent' : 'soon',
+        count: broken.length,
+        title: `${broken.length} scheduled job${broken.length === 1 ? ' is' : 's are'} not doing their work`,
+        /*
+         * Names the worst one specifically. "Some jobs are unhealthy" is the
+         * kind of line that gets dismissed; a job name, a count of failures
+         * and a number of hours is something a person can act on without
+         * opening anything first.
+         *
+         * AND IT SAYS pg_cron IS LYING, because that is where anybody would
+         * go to check and it reports every one of these as succeeding — the
+         * commands are async `net.http_post` calls, so it only ever records
+         * the dispatch. Somebody checking there and finding green would
+         * reasonably conclude this light was broken.
+         */
+        detail: `${why}${others > 0 ? ` ${others} other${others === 1 ? '' : 's'} too.` : ''}`
+          + ' Scheduled-run history says so; pg_cron reports all of these as successful and is wrong.',
+        /*
+         * NO ROUTE YET, deliberately. There is no screen that shows scheduled
+         * work — this feed is the first place it has ever appeared — and this
+         * file's own rule is that a light with nowhere to go is a nag. A link
+         * to a page that does not mention schedules would be worse than the
+         * detail line above, which at least names the job. The route belongs
+         * in the same change as the panel.
+         */
+      });
+    }
   }
 
   /* ── a schedule that disagrees with its own contract ───────────────────── */

@@ -1,0 +1,251 @@
+/**
+ * The scheduled-work watcher, and the one mistake that would make it useless.
+ *
+ * The whole reason this registry exists is that `cron.job_run_details` said
+ * `exchange-upkeep` had succeeded 541 times out of 541 while the job's own log
+ * said it had failed 60 out of 60. A watcher that believed pg_cron would have
+ * shown eleven green lights over a subsystem that had been dead since October.
+ *
+ * So the first test is that exact scenario, and it is the one to keep if
+ * everything else here is ever thrown away.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  JOBS,
+  reconcile,
+  summarise,
+  coverage,
+  type RunFact,
+} from '../supabase/functions/server/scheduledRegistry.ts';
+
+const NOW = new Date('2026-12-06T14:30:00Z');
+const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toISOString();
+
+/** Hourly runs that all failed — the Exchange on the day this was written. */
+const exchangeFailing: RunFact[] = Array.from({ length: 60 }, (_, i) => ({
+  job: 'exchange-upkeep',
+  outcome: 'error',
+  started_at: hoursAgo(i),
+  error: 'Overpass refused 521',
+}));
+
+test('a job pg_cron calls successful, whose own ledger says otherwise, reports as failing', () => {
+  /* pg_cron's view is irrelevant here BY CONSTRUCTION: this function is only
+     ever given the job's own rows. The test asserts the outcome that view
+     would have hidden. */
+  const r = reconcile(exchangeFailing, 72, NOW);
+  const ex = r.jobs.find((j) => j.job === 'exchange-upkeep');
+
+  assert.ok(ex, 'exchange-upkeep must be declared');
+  assert.equal(ex.health, 'failing');
+  assert.equal(ex.runs, 60);
+  assert.equal(ex.failures, 60);
+  assert.equal(ex.lastSuccess, null, 'not one success in the window');
+  assert.equal(ex.consecutiveFailures, 60);
+  assert.ok(r.failing.includes('exchange-upkeep'));
+});
+
+test('running-and-failing is told apart from not-running-at-all', () => {
+  /* Different faults, different fixes: one is a broken dependency, the other
+     is a schedule that has stopped. Collapsing them would send somebody to
+     the wrong place. */
+  const failing = reconcile(exchangeFailing, 72, NOW);
+  assert.equal(failing.jobs.find((j) => j.job === 'exchange-upkeep')?.health, 'failing');
+  assert.equal(failing.silent.includes('exchange-upkeep'), false);
+
+  /* Same job, but it last ran well outside its 3-hour patience. */
+  const stopped = reconcile(
+    [{ job: 'exchange-upkeep', outcome: 'ok', started_at: hoursAgo(40) }],
+    72, NOW,
+  );
+  assert.equal(stopped.jobs.find((j) => j.job === 'exchange-upkeep')?.health, 'silent');
+  assert.equal(stopped.failing.includes('exchange-upkeep'), false);
+});
+
+test('a job never seen at all is its own state, not a failure', () => {
+  /* An empty ledger is the state on the day this landed: one job converted,
+     ten not. The two must not read alike — see the next test. */
+  const r = reconcile([], 72, NOW);
+  assert.equal(r.failing.length, 0, 'never-run must not be reported as failing');
+  assert.equal(
+    r.neverRun.length,
+    JOBS.filter((j) => j.state === 'live' && j.writesLedger).length,
+    'only a job that promised to report can be guilty of not reporting',
+  );
+  assert.deepEqual(r.neverRun, ['exchange-upkeep']);
+});
+
+/* ── the rollout, and why ten green jobs must not turn red at once ──────── */
+
+test('a job not yet writing the ledger is unmonitored, not broken', () => {
+  /* THE FALSE-ALARM TEST. Ten of the eleven do not write the ledger yet. If
+     their silence read as a fault, switching the watcher on would have put
+     ten items in front of Eric about jobs that are all running perfectly —
+     and a feed that is wrong ten times on its first day is a feed nobody
+     opens again. */
+  const r = reconcile([], 72, NOW);
+
+  assert.equal(r.unmonitored.length, 10);
+  assert.ok(r.unmonitored.includes('store-watchdog'));
+  assert.equal(r.jobs.find((j) => j.job === 'store-watchdog')?.health, 'unmonitored');
+  assert.equal(r.unmonitored.includes('exchange-upkeep'), false, 'that one does report');
+
+  /* And none of it is a fault. */
+  assert.equal(r.failing.length, 0);
+  assert.equal(r.silent.length, 0);
+
+  /* `summarise` is the alert path and must stay quiet about them. The one
+     fault it names is the converted job that has written nothing. */
+  const line = String(summarise(r) ?? '');
+  assert.match(line, /exchange-upkeep/);
+  assert.equal(line.includes('store-watchdog'), false, 'an unconverted job is not an alert');
+
+  /* `coverage` is the asked path, and must NOT stay quiet — otherwise the gap
+     is invisible and an unwatched job looks like a healthy one. */
+  const c = coverage(r);
+  assert.equal(c.unmonitored, 10);
+  assert.equal(c.reporting, 1);
+  assert.equal(c.declared, 11);
+  assert.match(String(c.line), /1 of 11/);
+});
+
+test('an unconverted job that starts reporting is judged like any other', () => {
+  /* The declaration is a rollout note, not a licence. Once rows appear the
+     normal rules apply, so a stale `writesLedger: false` cannot be used to
+     keep a genuinely broken job off the list. */
+  const r = reconcile([
+    { job: 'store-watchdog', outcome: 'error', started_at: hoursAgo(0.2) },
+  ], 24, NOW);
+  const w = r.jobs.find((j) => j.job === 'store-watchdog');
+  assert.equal(w?.health, 'failing', 'it reported, so it is judged');
+  assert.equal(r.unmonitored.includes('store-watchdog'), false);
+  assert.ok(r.failing.includes('store-watchdog'));
+});
+
+test('coverage says nothing once every live job reports', () => {
+  /* The end state of step 7. The line must disappear rather than read
+     "11 of 11", for the same reason summarise returns null on a quiet day. */
+  const allReporting = JOBS.map((j) => ({
+    job: j.job, outcome: 'ok', started_at: hoursAgo(0.1),
+  }));
+  const c = coverage(reconcile(allReporting, 24, NOW));
+  assert.equal(c.line, null);
+  assert.equal(c.unmonitored, 0);
+  assert.equal(c.reporting, 11);
+});
+
+test('a healthy job inside its patience window is quiet', () => {
+  const r = reconcile([
+    { job: 'payments-reconcile-tick', outcome: 'ok', started_at: hoursAgo(0.1) },
+  ], 24, NOW);
+  const p = r.jobs.find((j) => j.job === 'payments-reconcile-tick');
+  assert.equal(p?.health, 'ok');
+  assert.equal(p?.consecutiveFailures, 0);
+  assert.equal(r.failing.includes('payments-reconcile-tick'), false);
+});
+
+test('a recent success clears the consecutive-failure count', () => {
+  /* Failing all night and recovering at breakfast is not an incident. */
+  const r = reconcile([
+    ...Array.from({ length: 8 }, (_, i) => ({
+      job: 'store-watchdog', outcome: 'error', started_at: hoursAgo(i + 2),
+    })),
+    { job: 'store-watchdog', outcome: 'ok', started_at: hoursAgo(0.5) },
+  ], 24, NOW);
+  const w = r.jobs.find((j) => j.job === 'store-watchdog');
+  assert.equal(w?.health, 'ok');
+  assert.equal(w?.consecutiveFailures, 0, 'counted back from the newest run, not totalled');
+  assert.equal(w?.failures, 8, 'the failures still happened and are still reported');
+});
+
+test('patience is per job, not one global number', () => {
+  /* A nightly backup is not late at 00:01; a five-minute tick is late after an
+     hour. Same elapsed time, different verdicts. */
+  const fourHours = hoursAgo(4);
+  const r = reconcile([
+    { job: 'payments-reconcile-tick', outcome: 'ok', started_at: fourHours },
+    { job: 'storage-backup-nightly', outcome: 'ok', started_at: fourHours },
+  ], 48, NOW);
+  assert.equal(r.jobs.find((j) => j.job === 'payments-reconcile-tick')?.health, 'silent');
+  assert.equal(r.jobs.find((j) => j.job === 'storage-backup-nightly')?.health, 'ok');
+});
+
+test('work nobody declared shows up as drift', () => {
+  const r = reconcile([
+    { job: 'exchange-upkeep', outcome: 'ok', started_at: hoursAgo(0.2) },
+    { job: 'some-new-tick', outcome: 'ok', started_at: hoursAgo(0.2) },
+  ], 24, NOW);
+  assert.deepEqual(r.undeclared, ['some-new-tick']);
+});
+
+test('every declared job is well formed', () => {
+  const seen = new Set<string>();
+  for (const j of JOBS) {
+    assert.ok(j.job && !seen.has(j.job), `duplicate or empty job id: ${j.job}`);
+    seen.add(j.job);
+    assert.ok(j.label.length > 3, `${j.job} needs a real label`);
+    assert.match(j.schedule, /^[\d*/,\-\s]+$/, `${j.job} schedule looks wrong: ${j.schedule}`);
+    assert.ok(j.staleAfterHours > 0, `${j.job} needs positive patience`);
+    assert.ok(['live', 'paused'].includes(j.state));
+    assert.equal(typeof j.writesLedger, 'boolean', `${j.job} must declare whether it reports`);
+  }
+  assert.equal(JOBS.length, 11, 'eleven jobs were scheduled on 2026-12-06; update deliberately');
+});
+
+test('summarise says nothing when there is nothing to say', () => {
+  /* Rendering "all is well" every time is how people stop reading a feed. */
+  const healthy = reconcile(
+    JOBS.map((j) => ({ job: j.job, outcome: 'ok', started_at: hoursAgo(0.1) })),
+    24, NOW,
+  );
+  assert.equal(summarise(healthy), null);
+
+  const broken = reconcile(exchangeFailing, 72, NOW);
+  const line = summarise(broken);
+  assert.match(String(line), /exchange-upkeep/);
+  assert.match(String(line), /not succeeding/);
+});
+
+test('a paused job is a decision, not a fault', () => {
+  const declared = [{
+    job: 'paused-thing', label: 'Switched off on purpose', schedule: '0 * * * *',
+    staleAfterHours: 2, owner: 'platform' as const, evidence: null, state: 'paused' as const,
+    writesLedger: false,
+  }];
+  const r = reconcile([], 24, NOW, declared);
+  assert.equal(r.jobs[0].health, 'paused');
+  assert.equal(r.failing.length, 0);
+  assert.equal(r.neverRun.length, 0);
+  assert.equal(summarise(r), null);
+});
+
+/* ── the in-flight state the ledger opens with ──────────────────────────── */
+
+test("a run that died mid-way stays 'running', and that reads as failing", () => {
+  /* scheduledLedger opens a row with outcome 'running' BEFORE the work and
+     completes it after. A job killed in between never completes its row — and
+     reconcile must treat that as a failure, because a run that cannot report
+     finishing is indistinguishable from one that did not finish. One write at
+     the end would have lost the attempt entirely. */
+  const r = reconcile([
+    { job: 'store-watchdog', outcome: 'running', started_at: hoursAgo(5) },
+  ], 24, NOW);
+  const w = r.jobs.find((j) => j.job === 'store-watchdog');
+  assert.equal(w?.runs, 1, 'the attempt is visible');
+  assert.equal(w?.failures, 1, "'running' is not 'ok'");
+  assert.equal(w?.lastSuccess, null);
+  assert.ok(r.failing.includes('store-watchdog') || r.silent.includes('store-watchdog'));
+});
+
+test('an in-flight run does not mask a healthy job', () => {
+  /* The brief window where a row says 'running' is harmless: patience is hours
+     and jobs take seconds, so a recent success still governs. */
+  const r = reconcile([
+    { job: 'payments-reconcile-tick', outcome: 'ok', started_at: hoursAgo(0.2) },
+    { job: 'payments-reconcile-tick', outcome: 'running', started_at: hoursAgo(0.01) },
+  ], 24, NOW);
+  const p = r.jobs.find((j) => j.job === 'payments-reconcile-tick');
+  assert.equal(p?.health, 'ok', 'a success inside the window still governs');
+  assert.equal(p?.consecutiveFailures, 1, 'but the open row is still counted honestly');
+});
