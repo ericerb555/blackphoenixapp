@@ -69,6 +69,11 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
   const [dirty, setDirty] = useState(false);
   /** Which figures are the company's own and which are the standard table. */
   const [usingStandards, setUsingStandards] = useState(false);
+  /**
+   * The server refused the rate card and the markups, so there is no honest
+   * total to show. True only for an account that is not staff.
+   */
+  const [basisDenied, setBasisDenied] = useState(false);
   /** Where each material price came from, so the two kinds are never blurred. */
   const [sources, setSources] = useState<Record<string, { source: string; vendor: string; priceAsOf: string | null }>>({});
   const [catalogueSize, setCatalogueSize] = useState(0);
@@ -89,6 +94,26 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
           fetch(`${SERVER}/labor-rates/get`, { headers: h }),
           fetch(`${SERVER}/pricing-config/get`, { headers: h }),
         ]);
+        /**
+         * The rate card and the markups are STAFF ONLY, as of 2026-12-06.
+         *
+         * Eric: *"the labor rates are internal cost basis, customers shouldnt
+         * see them."* Both routes answer 403 to a portal account, and this
+         * screen is mounted in `design-center` with no role check — so a
+         * customer reached it, and the Labour row below printed our hourly
+         * rate on screen.
+         *
+         * A refusal must not fall through to zeros. `labourRate: 0` loses the
+         * labour, and `marginPct: 0` and `taxRatePct: 0` quietly remove the
+         * margin and the tax from the total — which is not an incomplete
+         * quote, it is a WRONG and understated one, shown to the person least
+         * able to know it is wrong. So the refusal is recorded and the money
+         * block is withheld instead.
+         */
+        if (rateRes.status === 403 || cfgRes.status === 403) {
+          setBasisDenied(true);
+          return;
+        }
         const rates = await rateRes.json().catch(() => ({}));
         const cfg = await cfgRes.json().catch(() => ({}));
 
@@ -385,6 +410,26 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
       </div>
 
       <div className={card}>
+        {basisDenied ? (
+          /*
+            Materials, and nothing derived from our cost basis.
+            A vendor's price is the customer's to see; our hourly rate, our
+            margin and the total they produce are not. Showing a total here
+            with the margin missing would understate the job, so the figure is
+            withheld rather than guessed at.
+          */
+          <div className="space-y-1.5 text-sm">
+            <Row label="Materials" value={money(totals.materials)} />
+            <div className="mt-2 border-t border-white/10 pt-2">
+              <p className="text-sm font-semibold text-white">Your price comes from the office</p>
+              <p className="mt-1 text-[11px] leading-5 text-gray-500">
+                Labour and the final figure are set by Black Phoenix, not by this
+                screen. Send the design over and you will get a quote back with
+                every line priced.
+              </p>
+            </div>
+          </div>
+        ) : (
         <div className="space-y-1.5 text-sm">
           <Row label="Materials" value={money(totals.materials)} />
           <Row label={`Labour${opts.labourRate > 0 ? ` at ${money(opts.labourRate)}/hr` : ''}`} value={money(totals.labour)} />
@@ -396,6 +441,7 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
             <span className="text-xl font-bold text-[#ea580c]">{money(totals.total)}</span>
           </div>
         </div>
+        )}
 
         {/*
           The same distinction the repricing draws for work-request quotes: a
@@ -403,7 +449,9 @@ export default function DeckQuotePanel({ model, link, designId, designVersion, p
           a quote should never let the two read alike.
         */}
         <p className="mt-3 text-[11px] text-gray-600">
-          {unpricedCount > 0
+          {basisDenied
+            ? 'Material prices come from the vendor catalogue. Labour and markups are set by the office.'
+            : unpricedCount > 0
             ? `Incomplete — ${unpricedCount} unpriced ${unpricedCount === 1 ? 'line' : 'lines'} are not in this total.`
             : usingStandards
               ? 'Priced from your material prices, with standard trade rates and markups. Save your own to make them yours.'

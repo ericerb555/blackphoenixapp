@@ -6785,8 +6785,64 @@ app.post('/make-server-3eae23a6/bid-room/notify-invites', async (c) => {
 });
 
 // ── LABOR RATES — global rate card used by the auto-quote generator ────────────
+
+/**
+ * THE COST BASIS IS OURS. A CUSTOMER MAY NOT READ IT.
+ *
+ * Eric, 2026-12-06: *"the labor rates are internal cost basis, customers
+ * shouldnt see them."*
+ *
+ * This reverses a deliberate earlier decision, and the note that recorded it is
+ * still on `labor-rates/save` a few routes below: *"Reading stays open to any
+ * signed-in user because the pipeline prices work with them."* That reasoning
+ * was wrong in one specific way — **the pipeline does not price over HTTP.**
+ * Eleven server-side `kv.get('labor_rates:global')` / `pricing_config:global`
+ * reads do the actual pricing, inside the same process, and none of them goes
+ * through this route. The only callers of these three GETs are browsers.
+ *
+ * WHAT WAS LEAKING, AND TO WHOM
+ *
+ * `design-center` / `deck-designer` mounts `DeckQuotePanel`, `RoomDesigner`,
+ * `FlooringTakeoff` and `OpeningsTakeoff` with no role check at all, and
+ * `DeckQuotePanel` pulled `carpentry.hourlyRate`, `config.profitMargin` and
+ * `config.taxRate` into browser state. So any signed-in customer who opened the
+ * design centre received our hourly cost and our profit margin in a network
+ * response — whether or not the screen displayed them.
+ *
+ * STAFF, NOT ADMIN
+ *
+ * The three `/save` siblings are administrator-only and stay that way: changing
+ * what every quote charges is a different act from reading the card. An
+ * estimator building a quote legitimately needs it, so the test is
+ * `isTrustedStaff` — which admits owner, admin, management, staff, employee,
+ * project_manager, estimator and office, and excludes every portal account:
+ * customer, vendor, tenant, landlord, investor, advertiser, subcontractor.
+ *
+ * WHAT THIS DOES NOT DO
+ *
+ * It does not give the customer something else to look at. The design centre
+ * will now show material prices — vendor prices, which they may see — and
+ * quantities, with labour unpriced; `DeckQuotePanel` already handles that
+ * ("A quote from quantities alone is still worth showing") and counts it in
+ * `unpricedCount`. A customer-facing price has to come from the server pricing
+ * the whole thing and returning only the total, which is
+ * `tasks/instant-estimate-for-the-customer.md` and still has open questions
+ * for Eric. Closing the leak does not wait on that.
+ */
+async function requireCostBasisStaff(c: any): Promise<Response | null> {
+  const actor = c.get('actor') || await intakeActor(c);
+  if (!actor?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+  if (isTrustedStaff(actor) || await intakeIsAdmin(actor)) return null;
+  return c.json({
+    success: false,
+    error: 'Labour rates and pricing settings are internal.',
+  }, 403);
+}
+
 app.get('/make-server-3eae23a6/labor-rates/get', async (c) => {
   try {
+    const refused = await requireCostBasisStaff(c);
+    if (refused) return refused;
     const stored = await kv.get('labor_rates:global') as any;
     // Standards when nothing has been saved, and `usingStandards` says so —
     // otherwise the rates screen shows twelve trades while the quote engine
@@ -7087,8 +7143,14 @@ app.put('/make-server-3eae23a6/market-price-book', async (c) => {
 app.post('/make-server-3eae23a6/labor-rates/save', async (c) => {
   try {
     // These rates decide what every quote charges, so writing them is an
-    // administrator's job. Reading stays open to any signed-in user because the
-    // pipeline prices work with them.
+    // administrator's job.
+    //
+    // Reading used to stay open to any signed-in user, "because the pipeline
+    // prices work with them". That was wrong: the pipeline prices from
+    // `kv.get('labor_rates:global')` inside this process and never over HTTP,
+    // so the only thing the open read served was a browser — including a
+    // customer's in the design centre. It is staff-only now; Eric, 2026-12-06:
+    // "the labor rates are internal cost basis, customers shouldnt see them."
     const actor = await intakeActor(c);
     if (!actor?.email || !(await intakeIsAdmin(actor))) {
       return c.json({ success: false, error: 'Administrator access is required to change labour rates.' }, 403);
@@ -7126,6 +7188,9 @@ app.post('/make-server-3eae23a6/labor-rates/save', async (c) => {
  */
 app.get('/make-server-3eae23a6/pricing-config/get', async (c) => {
   try {
+    /* Internal cost basis — see `requireCostBasisStaff`. */
+    const refused = await requireCostBasisStaff(c);
+    if (refused) return refused;
     const stored = await kv.get('pricing_config:global') as any;
     /**
      * Read with the labour rates record as well, so this screen shows the
@@ -7228,6 +7293,9 @@ app.post('/make-server-3eae23a6/pricing-config/save', async (c) => {
 
 app.get('/make-server-3eae23a6/labor-tasks/get', async (c) => {
   try {
+    /* Internal cost basis — see `requireCostBasisStaff`. */
+    const refused = await requireCostBasisStaff(c);
+    if (refused) return refused;
     const stored = await kv.get('labor_tasks:global') as any;
     if (!stored) return c.json({ success: true, tasks: [], lastSaved: null });
     return c.json({ success: true, tasks: stored.tasks || [], lastSaved: stored.lastSaved || null });
