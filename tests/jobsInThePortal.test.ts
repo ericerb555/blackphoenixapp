@@ -207,3 +207,30 @@ test('only jobs somebody is actually on reach the portal', () => {
     'the status list is copied rather than shared',
   );
 });
+
+/**
+ * Eric, 2026-12-05: *"scope it to jobs assigned to me"*.
+ *
+ * `isAdmin ? requests` handed an administrator every job in the business. That
+ * is right for the office reconciling somebody else's timesheet - TimeEntriesPanel
+ * builds its allocation dropdown from this route per employee, and `mayUseJob`
+ * really does let an administrator allocate against any job - and wrong for the
+ * owner looking at his own portal, where it listed the crew's work as his.
+ *
+ * The breadth follows whose list is asked for, not who is asking.
+ */
+test('your own portal shows your own jobs, whatever your role', () => {
+  assert.match(
+    workOrders,
+    /askingAboutSelf\s*=\s*String\(employeeId\) === String\(c\.get\("actor"\)\?\.id \|\| ""\)/,
+    "nothing distinguishes your own list from somebody else's",
+  );
+  assert.match(
+    workOrders,
+    /isAdmin && !askingAboutSelf/,
+    'an admin still gets every job in the business in their own portal',
+  );
+  /* The wide branch survives for the reconcile case; narrowing it would take
+     away a power the office actually has. */
+  assert.match(workOrders, /\?\s*requests/, 'the office lost its wide list entirely');
+});

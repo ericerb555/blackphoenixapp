@@ -433,7 +433,26 @@ timeTrackingRouter.get("/my-work-orders/:employeeId", async (c) => {
     const isActiveJob = (r: any) =>
       ACTIVE_JOB_STATUSES.includes(String(r?.status || "").toLowerCase());
 
-    const mine = (isAdmin
+    /*
+     * AND WHEN IT IS YOUR OWN PORTAL, ONLY YOUR OWN JOBS.
+     *
+     * Eric, 2026-12-05: *"scope it to jobs assigned to me"*.
+     *
+     * `isAdmin ? requests` handed an administrator every job in the business,
+     * which is right for the office reconciling somebody else's timesheet and
+     * wrong for the owner looking at his own portal: it listed the crew's work
+     * as his.
+     *
+     * So the breadth now follows WHOSE list is being asked for, not who is
+     * asking. Your own id gets your own jobs whatever your role. Another
+     * person's id keeps the wide list, because `TimeEntriesPanel` builds its
+     * allocation dropdown from this route per employee, and `mayUseJob`
+     * genuinely does let an administrator allocate against any job — narrowing
+     * that would take away a power the office actually has.
+     */
+    const askingAboutSelf = String(employeeId) === String(c.get("actor")?.id || "");
+
+    const mine = (isAdmin && !askingAboutSelf
       ? requests
       : requests.filter((r) => (
         assignedToEmployee(r, employee, c.get("actor")) || bookedJobIds.has(String(r.id))
