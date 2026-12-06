@@ -13304,3 +13304,176 @@ harness renders signed out. Production holds exactly one admin account
 (`76c16ef5…`, no `time_employee:` record — the server creates one on their
 first punch). **Eric: sign in as that account, or preview as Admin from the role
 switcher, and check the two tabs are there.**
+
+---
+
+# PLAN — one place to invite anyone, and the catalogue of what we sell
+
+Eric, 2026-12-06: *"we can get into the role management page where we can add
+the portal managment as well. Maybe we should move everything for inviting all
+people empolyees,sub.adver,customer everyone here to be in one spot easy to
+fine. and it will give me a way to add what features the get to use and it will
+show us really all the features we have to sell and market"*
+
+Three asks. **Two are already built and one is genuinely missing** — and the
+built two are the reason the request got made, because they cannot be found.
+
+## What is there today — verified, not assumed
+
+**There is already ONE invite spine.** `POST /owner-provisioning/invites` is
+the single route, and both panels that invite people post to it —
+`TeamAccessPanel.tsx` and `portals/CreatePortalPanel.tsx`. It is live, not
+theoretical: production holds **11 `invite_token:` keys and 32 invite-related
+keys**. Nothing here needs a second invite path.
+
+**All ten audiences are already on one dropdown.** `CreatePortalPanel.tsx:12-22`
+offers customer, landlord, property manager, condo manager, vendor,
+subcontractor, employee, advertiser, investor, territory owner — with trial
+months beside it.
+
+**And that is the problem: it is spread across four tabs on two screens.**
+
+| what you want to do | where it actually lives | who can see it |
+|---|---|---|
+| invite anyone, any of the ten | `AdminPortalView` → **Create Portal** tab (`:539`) | `isOwner` only |
+| see what was sent | `AdminPortalView` → **Sent Invites** (`:540`), and again `OwnersDashboard` **users** tab (`:1188`) | owner / mixed |
+| set what someone may reach | `OwnersDashboard` → **roles** tab → `TeamAccessPanel` (`:1021`) | owner |
+
+So the one screen that can invite all ten is buried inside the portals admin
+view, behind an owner check, under a tab named "Create Portal" — which does not
+read as "invite a person". Nothing is missing. It is unfindable.
+
+**Roles already work, and there is exactly one field that matters.**
+`POST /team/members/role` is the field roughly thirty route guards read;
+`adminAccess.ts` is the single list of what an admin may open. Two earlier
+"Roles and Permissions" screens here were **fakes** — a 1350-line
+`RoleManagementSystem` headed "FULLY FUNCTIONAL", seeded with twenty invented
+people, making no network call, and a `UserManagementHub` whose Add button had
+no handler. Both were dropped in favour of `TeamAccessPanel`, and
+`UserManagementHub.tsx:1-33` records why at length. **A new role screen would
+be the third attempt at a thing that exists.**
+
+**The features half is where the real gap is.**
+
+- `TierFeatureManager.tsx` is **real** — admin-gated, persists to
+  `/tier-features`, mounted at `OwnersDashboard:1536` under a registered
+  "Tier Features" tab (`:592`). It lets you allow any feature in any tier per
+  plan category.
+- It has **never been used once.** Its key `tier_feature_overrides` has **0
+  rows** in production. Built, reachable, and never written — the section 13
+  pattern.
+- It grants per **(category, tier, feature)**. There is **no per-account
+  grant**, so "add what features *they* get" does not exist today for one
+  named person.
+
+**The sellable list already exists as data, with no screen on it.**
+`config/subscriptionPlans.ts` (1210 lines) holds ten ladders — customer,
+construction, demolition, property management, vendor, subcontractor,
+advertiser, advertiser-weekly, investor, territory owner — plus
+`PLATFORM_CAPABILITIES_BY_CATEGORY`, `PORTAL_OPTIONS_BY_CATEGORY` and
+`ALL_SUBSCRIPTION_PLANS`. `capabilityRegistry.ts` separately declares what the
+app can do, and says in its own header that it is **not** a permission — which
+this work must respect.
+
+**The catch that decides the order of this work.**
+`plan-catalogue-unification.md` already found **seven** places naming plans
+with their own prices, three of which describe the same vendor and disagree:
+catalogue $39/$79/$159, checkout map $99/$199/$399/$799, config file $149.
+Only `plan_tier:` records have a Stripe price behind them — **6 rows** in
+production. U1 and U2 of that plan are built; **U3 onward is unstarted.** A
+"here is everything we sell" screen built from the config file today would
+quote numbers that checkout then refuses as "invalid plan or price".
+
+## The shape
+
+**A panel, not a page.** Admin views here are dashboard panels mounted on the
+tab whose subject they describe, not their own routes. So: one **People and
+Access** panel on the owner dashboard, with three tabs that each render the
+panel that already works:
+
+    Invite        -> CreatePortalPanel   (all ten audiences, unchanged)
+    Sent          -> SentInvitesPanel    (unchanged)
+    Team and roles-> TeamAccessPanel     (unchanged)
+
+Nothing re-implemented, nothing duplicated, old tab names kept resolving the
+way `UserManagementHub` already does for bookmarks.
+
+Then, separately, **What we sell** — a read-only catalogue of every sellable
+feature by audience, built from the one catalogue rather than a new constant.
+
+**Two boundaries this must not cross.** Tenant portals are invited by the
+**landlord**, not by Black Phoenix — invitation authority follows the
+real-world relationship, so "everyone" cannot mean tenants. And adding a
+customer never creates a portal: the CRM write is the default, the invite stays
+opt-in.
+
+## Steps
+
+1. **R1 — one panel, three tabs.** Mount the three existing panels together and
+   name it so it reads like the job ("Invite someone"). Pure wiring: no invite
+   code written, no role code touched. This alone answers "easy to find".
+2. **R2 — prove the ten audiences are honest.** Each `portalType` must actually
+   land somewhere; `PortalOnboarding` once had `requiredTasks: []` hardcoded, so
+   invited people got nothing to fill in. One test per type asserting it routes
+   and has tasks. No live sends — a real invite emails a real person.
+3. **R3 — per-account feature grant.** Extend the invite to carry what they get,
+   **resolved server-side from the catalogue**, never from the client. This is
+   the only genuinely new code in the plan.
+4. **R4 — the sell/market catalogue, EDITABLE.** Eric chose editable over
+   read-only. That is workable without creating an eighth price source, on one
+   condition: **it edits `plan_tier:` records and nothing else.** Those are the
+   one ladder with a Stripe price behind it (6 rows in production), so editing
+   them is editing the single source, not adding to it.
+
+   The honest catch, and it is his own rule that creates it: *change it once and
+   it is true everywhere.* Today it would not be. Six other surfaces carry their
+   own numbers, so saving a new price in the catalogue would change what
+   checkout charges while `config/subscriptionPlans.ts`, `DealsOffersSection`,
+   `PropertyAIStudio`, `InvestmentTab`, `PORTAL_UPGRADE_PRICES` and
+   `serviceProviders`' lead-routing ladder all went on showing the old one — and
+   #2 is the map checkout **validates against**, so a price edited in only one
+   place can be refused as "invalid plan or price" at the moment someone pays.
+
+   So R4 carries the money-critical half of U3 with it: point
+   `PORTAL_UPGRADE_PRICES` (#2) and `SUBSCRIPTION_TIERS` in `serviceProviders`
+   (#6) at the catalogue before the editor is turned on. The four display-only
+   constants can follow after. An editor shipped ahead of that is a button that
+   silently half-works, which is the failure mode this repo keeps finding.
+5. **R5 — fold in or keep `TierFeatureManager`.** It has 0 rows, so there is no
+   data to migrate and no user to disturb; the choice is free.
+
+## What this deliberately does not do
+
+- **No new route and no new page.** Panels on the tab that owns the subject.
+- **No second invite path, and no third role screen.** Both exist; two earlier
+  attempts at the latter were fiction.
+- **No tenant invites from our side.** The landlord invites tenants.
+- **No price stored anywhere new.** The catalogue editor writes `plan_tier:`
+  records only. A price that lives in this panel rather than in the catalogue
+  would be the **eighth** source, which is the thing that makes a vendor get
+  quoted one number and charged another.
+- **No bulk operations**, and no control that could act on many accounts at
+  once.
+- **No restyle** of the portals or the landing page.
+
+## What Eric decided — 2026-12-06
+
+1. **Tenants are not invited by us.** The landlord invites them, from their own
+   portal. The one invite spot covers the other audiences only.
+2. **Features attach to the plan, with a per-person override.** The tier is the
+   rule; an administrator can give one named account something extra at any
+   moment, which is the same shape as granting a discount whenever one is
+   needed.
+3. **The catalogue is EDITABLE** — he overrode the read-only recommendation
+   knowingly. See R4: allowed, provided it edits `plan_tier:` and the two
+   money-critical readers are pointed at the catalogue first.
+4. **Tier Features folds into the catalogue.** Zero rows, so nothing migrates
+   and nobody is disturbed.
+
+## Status
+
+Planned 2026-12-06, decisions recorded, **not started**. R1 is pure wiring —
+three existing panels mounted together, no invite or role code touched — and is
+the piece that answers "easy to find" on its own. R4 is the one that needs care,
+because an editable price is only true everywhere once #2 and #6 read the
+catalogue.

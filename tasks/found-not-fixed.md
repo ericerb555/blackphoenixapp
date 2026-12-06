@@ -2294,12 +2294,17 @@ exists, RLS on with **zero policies**, nine columns matching what the helper
 writes, and the helper holds a service-role client — so it is the only thing
 that can write it, which is right for an internal ledger.
 
-**Still missing, and it is the repo's own convention: there is no migration
-file for `scheduled_run_log`.** 65 migrations exist, including one per table
-like `20261119210000_security_audit_log.sql`, but this table was created
-straight against production. The repo cannot recreate it, so a fresh
-environment silently has no ledger. Worth adding as
-`CREATE TABLE IF NOT EXISTS` matching the live schema above.
+**The missing migration is written — `cbacc0e37`,
+`20261206180000_scheduled_run_log.sql`.** The table had been created straight
+against production with no migration beside it, against this repo's own
+one-per-table convention, so a fresh environment would have come up with no
+ledger and looked identical to a platform where nothing had ever run. The
+file is a transcription read back out of production, idempotent, and **not
+applied** — the live table already matches it. Two things it deliberately
+does not carry, because production does not either: a check constraint on
+`outcome` (enforced only in `scheduledLedger.ts`) and **retention**, which
+the plan calls for and nobody has built. Retention deletes production rows,
+so it needs Eric's go-ahead and its own migration.
 
 **The stale main checkout can be reset without losing anything**, which was
 not obvious: its `tasks/todo.md` and `tasks/found-not-fixed.md` are strict
