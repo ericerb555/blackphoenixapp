@@ -78,7 +78,7 @@ import {
 import { recordedAnthropic } from "./aiLedger.ts";
 /* The shared scheduled-work ledger. See `scheduledRegistry.ts` for why
    `cron.job_run_details` cannot answer whether this job is working. */
-import { beginScheduledRun } from "./scheduledLedger.ts";
+import { recordedCronRun } from "./scheduledLedger.ts";
 
 export const exchangeUpkeepRoutes = new Hono();
 
@@ -142,7 +142,7 @@ async function recordRun(run: UpkeepRun): Promise<void> {
  * WHY A WRAPPER RATHER THAN A LINE INSIDE `recordRun`
  *
  * `recordRun` runs AFTER the work, and a row written only after the work
- * cannot record a run that never got there. `beginScheduledRun` opens the row
+ * cannot record a run that never got there. The shared ledger opens its row
  * first, so a tick killed in the middle — the edge function timing out, the
  * runtime torn down — leaves a row still saying `running`, which
  * `reconcile()` reads as a failure. That is the one state the old private log
@@ -153,24 +153,21 @@ async function recordRun(run: UpkeepRun): Promise<void> {
  * and replacing both at once would make any regression impossible to pin on
  * either.
  *
- * Never lets the ledger break the job. `beginScheduledRun` already swallows
- * its own failures, and the throw path re-throws the REAL error after
- * recording it, so a caller still sees what actually went wrong.
+ * `succeeded` is the argument that matters here. THIS TICK DOES NOT THROW WHEN
+ * IT FAILS — it returns `{ ok: false, error }`, because Overpass refusing is
+ * an outcome rather than an exception. Without that third argument the job
+ * that this entire subsystem was built to catch would report as healthy every
+ * hour, which is how it stayed invisible since October.
  */
-async function runUpkeep(reason: string): Promise<UpkeepRun> {
-  const ledger = await beginScheduledRun("exchange-upkeep");
-  try {
-    const run = await runUpkeepInner(reason);
-    const summary = describeRun(run);
-    if (run.ok) await ledger.ok({ summary, detail: run });
-    /* `why` when there is no `error`: a refusal is a failure with a reason
-       rather than an exception, and "no reason given" would be a worse row. */
-    else await ledger.failed(run.error ?? run.why ?? "the tick did not succeed", { summary, detail: run });
-    return run;
-  } catch (err) {
-    await ledger.failed(err);
-    throw err;
-  }
+function runUpkeep(reason: string): Promise<UpkeepRun> {
+  return recordedCronRun(
+    "exchange-upkeep",
+    () => runUpkeepInner(reason),
+    (run) => describeRun(run),
+    /* Not a boolean: the reason is the useful half, and it goes in the
+       ledger's `error` column where the feed reads it. */
+    (run) => run.ok || run.error || run.why || "the tick did not succeed",
+  );
 }
 
 /**

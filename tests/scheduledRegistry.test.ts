@@ -64,50 +64,54 @@ test('running-and-failing is told apart from not-running-at-all', () => {
 });
 
 test('a job never seen at all is its own state, not a failure', () => {
-  /* An empty ledger is the state on the day this landed: one job converted,
-     ten not. The two must not read alike — see the next test. */
+  /* Derived from the registry rather than listed, so converting the next job
+     does not need this test edited — only the rule matters here. The counts
+     themselves are pinned deliberately in the rollout test below. */
   const r = reconcile([], 72, NOW);
   assert.equal(r.failing.length, 0, 'never-run must not be reported as failing');
-  assert.equal(
-    r.neverRun.length,
-    JOBS.filter((j) => j.state === 'live' && j.writesLedger).length,
+  assert.deepEqual(
+    [...r.neverRun].sort(),
+    JOBS.filter((j) => j.state === 'live' && j.writesLedger).map((j) => j.job).sort(),
     'only a job that promised to report can be guilty of not reporting',
   );
-  assert.deepEqual(r.neverRun, ['exchange-upkeep']);
 });
 
 /* ── the rollout, and why ten green jobs must not turn red at once ──────── */
 
 test('a job not yet writing the ledger is unmonitored, not broken', () => {
-  /* THE FALSE-ALARM TEST. Ten of the eleven do not write the ledger yet. If
-     their silence read as a fault, switching the watcher on would have put
-     ten items in front of Eric about jobs that are all running perfectly —
-     and a feed that is wrong ten times on its first day is a feed nobody
-     opens again. */
+  /* THE FALSE-ALARM TEST. A job that has not been converted writes no rows, so
+     it looks exactly like one that has stopped. If that read as a fault,
+     switching the watcher on would have put an item in front of Eric for every
+     unconverted job — all of them running perfectly — and a feed that is wrong
+     on its first day is a feed nobody opens again. */
   const r = reconcile([], 72, NOW);
 
-  assert.equal(r.unmonitored.length, 10);
-  assert.ok(r.unmonitored.includes('store-watchdog'));
-  assert.equal(r.jobs.find((j) => j.job === 'store-watchdog')?.health, 'unmonitored');
+  /* PINNED ON PURPOSE. Nine of the eleven report; the two that do not are
+     `query-perf-snapshot` and `log-retention-nightly`, which are plain
+     `select` statements that never reach the server and so have no handler to
+     wrap. If this figure moves, it should be because somebody converted one of
+     those deliberately — not because a flag drifted. */
+  assert.deepEqual(r.unmonitored, ['query-perf-snapshot', 'log-retention-nightly']);
+  assert.equal(r.jobs.find((j) => j.job === 'query-perf-snapshot')?.health, 'unmonitored');
   assert.equal(r.unmonitored.includes('exchange-upkeep'), false, 'that one does report');
 
   /* And none of it is a fault. */
   assert.equal(r.failing.length, 0);
   assert.equal(r.silent.length, 0);
 
-  /* `summarise` is the alert path and must stay quiet about them. The one
-     fault it names is the converted job that has written nothing. */
+  /* `summarise` is the alert path and must stay quiet about them. */
   const line = String(summarise(r) ?? '');
-  assert.match(line, /exchange-upkeep/);
-  assert.equal(line.includes('store-watchdog'), false, 'an unconverted job is not an alert');
+  assert.equal(line.includes('query-perf-snapshot'), false, 'an unconverted job is not an alert');
+  assert.equal(line.includes('log-retention-nightly'), false);
+  assert.match(line, /never seen/, 'the nine that promised to report and have not ARE named');
 
   /* `coverage` is the asked path, and must NOT stay quiet — otherwise the gap
      is invisible and an unwatched job looks like a healthy one. */
   const c = coverage(r);
-  assert.equal(c.unmonitored, 10);
-  assert.equal(c.reporting, 1);
+  assert.equal(c.unmonitored, 2);
+  assert.equal(c.reporting, 9);
   assert.equal(c.declared, 11);
-  assert.match(String(c.line), /1 of 11/);
+  assert.match(String(c.line), /9 of 11/);
 });
 
 test('an unconverted job that starts reporting is judged like any other', () => {

@@ -54,6 +54,10 @@ import * as kv from "./kv_store.tsx";
 import { isStaffRequest } from "./requireStaff.ts";
 import { notifyStaffInBackground } from "./staff-notifications.tsx";
 import { clockVerdict } from "./storeWatchRules.ts";
+/* The shared scheduled-work ledger. Note the irony recorded in
+   `scheduledRegistry.ts`: this file already built a watchdog for the store
+   clock, and pg_cron was still reporting both of these as succeeding. */
+import { recordedCronRun } from "./scheduledLedger.ts";
 import {
   type AutonomySettings, normaliseSettings, secretMatches, leaseIsHeld,
   disabledJobs, LOCK_MINUTES, MAX_ORDERS_CEILING, MAX_SPEND_CEILING,
@@ -464,8 +468,39 @@ storeAutonomyRouter.post(`${PREFIX}/store/cron-tick`, async (c) => {
     // secret": which of the two it is tells an unauthorised caller something.
     return c.json({ success: false, error: "Unauthorized." }, 401);
   }
+  /* Recorded past the secret check only: a 401 is about the caller. */
   try {
-    const run = await runTick("cron");
+    const run = await recordedCronRun(
+      "store-cron-tick",
+      () => runTick("cron"),
+      (r: any) => {
+        /* `runTick` records its own per-job detail; this is the one line for
+           the feed, so it names what happened rather than how long it took. */
+        if (r?.skipped) return `skipped: ${r.skipped}`;
+        const jobs = Array.isArray(r?.jobs) ? r.jobs.length : 0;
+        const errors = Number(r?.errors || 0);
+        return errors ? `${errors} of ${jobs} store jobs failed` : `${jobs} store jobs ran`;
+      },
+      (r: any) => {
+        /*
+         * A TICK THAT RAN BUT WHOSE JOBS FAILED IS NOT A SUCCESS.
+         *
+         * `runTick` catches per job so one bad job does not stop the rest,
+         * which is right — and it means the tick returns NORMALLY with
+         * failures inside it, carried in `errors` and in each job's `error`.
+         * Recording that green would reproduce the pg_cron fault one level
+         * down: the dispatch worked, so nobody asks about the work.
+         */
+        if (!Number(r?.errors || 0)) return true;
+        const bad = (Array.isArray(r?.jobs) ? r.jobs : []).filter((j: any) => j?.error);
+        /* `errors` is the count that decides; the names are for the reason
+           line, and are not trusted to agree with it. */
+        return bad.length
+          ? `${r.errors} store job${r.errors === 1 ? '' : 's'} failed: `
+            + bad.map((j: any) => String(j?.name ?? 'unnamed')).join(', ')
+          : `${r.errors} store job${r.errors === 1 ? '' : 's'} failed`;
+      },
+    );
     return c.json({ success: true, ...run });
   } catch (error: any) {
     console.log(`[store-tick] fatal: ${error?.message || error}`);
@@ -502,12 +537,14 @@ storeAutonomyRouter.post(`${PREFIX}/store/watchdog`, async (c) => {
   if (!expected || !secretMatches(offered, expected)) {
     return c.json({ success: false, error: "Unauthorized." }, 401);
   }
+  /* Recorded past the secret check only: a 401 is about the caller. */
   try {
+    const checked = await recordedCronRun("store-watchdog", async () => {
     const heartbeat = ((await kv.get(HEARTBEAT_KEY)) as any) || null;
     const { verdict, minutesSince } = clockVerdict(heartbeat?.lastRunAt, new Date(), SILENT_AFTER_MINUTES);
 
     if (verdict === "alive") {
-      return c.json({ success: true, verdict, minutesSince });
+      return { verdict, minutesSince } as Record<string, unknown>;
     }
 
     /**
@@ -536,7 +573,19 @@ storeAutonomyRouter.post(`${PREFIX}/store/watchdog`, async (c) => {
     });
 
     console.log(`[store-watchdog] ${verdict}; last tick ${heartbeat?.lastRunAt || "never"}`);
-    return c.json({ success: true, verdict, minutesSince, alerted: true });
+      return { verdict, minutesSince, alerted: true } as Record<string, unknown>;
+    }, (r) => `store clock ${r.verdict}`);
+    /*
+     * NO VERDICT ARGUMENT, DELIBERATELY.
+     *
+     * A watchdog that finds the clock stopped has SUCCEEDED — it did exactly
+     * what it is for. Marking the run failed would blame the messenger, and
+     * worse, it would put store-watchdog on the broken list while
+     * store-cron-tick, the job actually at fault, sat there reporting its own
+     * silence correctly. The only thing that makes this run a failure is
+     * failing to perform the check, which throws and is caught below.
+     */
+    return c.json({ success: true, ...checked });
   } catch (error: any) {
     console.log(`[store-watchdog] error: ${error?.message || error}`);
     return c.json({ success: false, error: String(error?.message || error) }, 500);

@@ -144,6 +144,97 @@ export async function beginScheduledRun(job: string): Promise<ScheduledRunHandle
 }
 
 /**
+ * Run a scheduled job's work inside a ledger row. THE WAY TO DO THIS.
+ *
+ * `beginScheduledRun` is the primitive and this is the shape every caller
+ * should use, because the primitive has three ways to get it subtly wrong and
+ * they are all silent:
+ *
+ *   - forget `ok()` on one early return, and a working job reads as failing
+ *     for ever
+ *   - forget `failed()` in a catch, and a broken job reads as healthy
+ *   - let a ledger error escape, and the watcher becomes the outage
+ *
+ * A wrapper cannot forget. The row is completed on the way out whichever way
+ * the work leaves, and the real error is re-thrown unchanged so the caller
+ * still answers the way it always did.
+ *
+ * CALL IT AFTER THE AUTHORISATION CHECK, NEVER BEFORE. These routes are
+ * reachable without a session — the scheduler carries only the publishable key
+ * — and each guards itself with a shared secret instead. Opening the row first
+ * would write a run for every rejected probe, and a 403 would be recorded as
+ * this job failing.
+ *
+ *     // inside the handler, after the secret has been verified
+ *     const out = await recordedCronRun('store-watchdog', async () => {
+ *       const checked = await sweep();
+ *       return { checked };
+ *     }, (r) => `checked ${r.checked.length}`);
+ *     return c.json({ success: true, ...out });
+ *
+ * `describe` turns the result into the one line a human reads in the feed. It
+ * is given the work's own return value, so the summary cannot drift from what
+ * actually happened.
+ *
+ * SOFT FAILURES, AND WHY `verdict` RETURNS A REASON RATHER THAN A BOOLEAN.
+ *
+ * Some jobs do not throw when they fail. exchange-upkeep returns
+ * `{ ok: false, error }`, because Overpass refusing is an outcome rather than
+ * an exception. Without a verdict those report as healthy every hour, which is
+ * exactly how the Exchange stayed broken since October.
+ *
+ * A boolean would be enough to mark the row failed and would throw away the
+ * only useful part — WHY. The ledger has an `error` column and the feed shows
+ * it, so the verdict returns `true`, or the sentence explaining the failure:
+ *
+ *     (run) => run.ok || run.error || run.why || 'the tick did not succeed'
+ */
+export async function recordedCronRun<T>(
+  job: string,
+  work: () => Promise<T>,
+  describe?: (result: T) => string | undefined,
+  verdict?: (result: T) => true | string | false,
+): Promise<T> {
+  const run = await beginScheduledRun(job);
+  try {
+    const result = await work();
+    let summary: string | undefined;
+    /* A thrown `describe` must not turn a good run into a failed one: the work
+       already happened, and the summary is decoration on the record of it. */
+    try {
+      summary = describe?.(result);
+    } catch (e: any) {
+      console.log(`[scheduled-ledger] ${job} describe() threw: ${e?.message ?? e}`);
+    }
+
+    /* `true` is success; anything else is a failure, and a string is the
+       reason. Default to success: a job that returned normally and declared no
+       verdict did its work. */
+    let answer: true | string | false = true;
+    try {
+      answer = verdict ? verdict(result) : true;
+    } catch (e: any) {
+      /* Cannot tell, so do not claim success. An unanswerable question about
+         health is closer to a fault than to a pass. */
+      console.log(`[scheduled-ledger] ${job} verdict() threw: ${e?.message ?? e}`);
+      answer = 'the health check for this job could not be evaluated';
+    }
+
+    if (answer === true) await run.ok({ summary, detail: result });
+    else {
+      await run.failed(
+        typeof answer === 'string' && answer.trim() ? answer : 'the job reported failure',
+        { summary, detail: result },
+      );
+    }
+    return result;
+  } catch (err) {
+    await run.failed(err);
+    throw err;
+  }
+}
+
+/**
  * The rows `reconcile()` needs, newest first.
  *
  * Returns an empty array rather than throwing, so a reporting surface degrades
