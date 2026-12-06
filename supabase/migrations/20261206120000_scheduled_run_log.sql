@@ -4,12 +4,22 @@
 -- THE TABLE ALREADY EXISTS IN PRODUCTION. THIS FILE IS THE RECORD OF IT.
 -- ─────────────────────────────────────────────────────────────────────────────
 --
--- `public.scheduled_run_log` was applied directly and was never written down
--- here, so the repository's migration history did not contain the one table
--- the whole scheduled-work watcher reads. Read back from production
--- 2026-12-06: RLS on, zero policies, four indexes, `job`, `started_at` and
--- `outcome` not null. The `create table if not exists` below reproduces that
--- exactly and is a no-op against the project it was copied from.
+-- EVERYTHING IN THIS FILE IS ALREADY LIVE AND WAS NEVER WRITTEN DOWN.
+--
+-- `public.scheduled_run_log`, `prune_scheduled_run_log`, and the fourth call
+-- inside `log-retention-nightly` were all applied directly to production on
+-- 2026-12-06 by a session that wrote no migration for any of it. So the
+-- repository's migration history did not contain the one table the whole
+-- scheduled-work watcher reads, nor the retention keeping it from growing
+-- without limit, and a fresh database came up with neither.
+--
+-- Every statement below was read back from production the same day and is
+-- reproduced as found: RLS on, zero policies, four indexes, `job`,
+-- `started_at` and `outcome` not null, the prune function defaulting to 90
+-- days, and the nightly command calling all four prunes in the order shown.
+-- The whole file is therefore a no-op against the project it was copied from.
+-- It exists so the next database to be built from this repository has what
+-- this one has.
 --
 -- It is written as the schema it should be from scratch, not as a diff, so a
 -- fresh database comes up with the same shape rather than with whatever
@@ -120,18 +130,27 @@ comment on table public.scheduled_run_log is
 -- minute, 1,440 of them. Unpruned that is about 700,000 rows a year for a
 -- table whose every read is "the last three days".
 --
--- 30 days, matching `app_error_log`. The reconciliation window is 72 hours and
--- the longest patience declared is 26 hours, so a month is already ten times
--- what any rule here consults; the extra is for a human asking "when did this
--- start" after being away. The exact date the Exchange broke is unrecoverable
--- precisely because its private log kept 2.5 days.
+-- 90 DAYS, matching `ai_call_log` rather than `app_error_log`'s 30.
 --
--- Named period in the function body, following the convention of
--- 20261119220000: the authority is here, not in a default argument, and
+-- This file first said 30, on the reasoning that the reconciliation window is
+-- 72 hours and the longest patience declared is 26, so a month is already ten
+-- times what any rule consults. Production said 90, applied by hand the same
+-- day — and 90 is the better number for a reason the first draft missed: this
+-- table is the SIBLING of `ai_call_log`, which keeps 90. The two answer the
+-- same question about different subjects, agents and scheduled jobs, and
+-- "when did this start" is asked of them in the same breath. Giving the pair
+-- different memories would mean an agent failure stays explicable for three
+-- months and a job failure for one.
+--
+-- 171,000 rows at 90 days is nothing for this table's access pattern, which is
+-- an indexed scan over three days.
+--
+-- Named period at the CALL SITE, following the convention of 20261119220000:
+-- the authority is in the scheduled command, not in a default argument, and
 -- `greatest(keep_days, 1)` means a zero or negative argument cannot be made
 -- to mean "delete the whole ledger".
 
-create or replace function public.prune_scheduled_run_log(keep_days integer default 30)
+create or replace function public.prune_scheduled_run_log(keep_days integer default 90)
 returns integer
 language plpgsql
 security definer
@@ -152,14 +171,19 @@ revoke execute on function public.prune_scheduled_run_log(integer) from anon;
 revoke execute on function public.prune_scheduled_run_log(integer) from authenticated;
 
 comment on function public.prune_scheduled_run_log(integer) is
-  'Delete scheduled_run_log rows older than keep_days (default 30, matching '
-  'app_error_log). Called by the log-retention-nightly job.';
+  'Delete scheduled_run_log rows older than keep_days (default 90, matching '
+  'ai_call_log, whose sibling this table is). Called by log-retention-nightly.';
 
 -- Into the nightly job that already prunes the other three. One job for all
 -- four, rather than a fourth to forget separately — the same reasoning
 -- 20261119220000 gives, and the reschedule is how a new log joins it. The
 -- other three periods are restated because `cron.schedule` replaces the whole
 -- command, and leaving them out would silently switch them off.
+--
+-- ALREADY LIVE. Read back from `cron.job` on 2026-12-06, the scheduled command
+-- is exactly the four calls below, in this order. So this block, like the
+-- table above, records what production already does rather than changing it —
+-- `cron.schedule` on an existing jobname replaces it with the same thing.
 select cron.unschedule('log-retention-nightly')
  where exists (select 1 from cron.job where jobname = 'log-retention-nightly');
 
@@ -169,7 +193,7 @@ select cron.schedule(
   $$
     select public.prune_app_error_log(30),
            public.prune_ai_call_log(90),
-           public.prune_security_audit_log(400),
-           public.prune_scheduled_run_log(30);
+           public.prune_scheduled_run_log(90),
+           public.prune_security_audit_log(400);
   $$
 );

@@ -9,7 +9,7 @@
     "raising to get a change in, the change has added type errors."
   ],
   "typecheck": {
-    "app": 276,
+    "app": 275,
     "server": 82,
     "harness": 0
   }

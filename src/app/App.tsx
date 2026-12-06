@@ -34,6 +34,8 @@ import { ActiveCompanyProvider } from "./contexts/ActiveCompanyContext";
 import { CompanySwitcher } from "./components/CompanySwitcher";
 import { UserProvider, useUser } from "./lib/user-context";
 import { UserRole } from "./lib/rbac";
+import { ADMIN_HOME, isOwnerOnlyRoute } from "./lib/adminAccess";
+import { isStaffOnlyRoute, portalHomeFor } from "./lib/portalAccess";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Toaster } from "./components/ui/sonner";
 import StoreAccessButton from "./components/StoreAccessButton";
@@ -924,116 +926,27 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
       'condo_association': 'condo-association-portal',
     };
 
-    // Admin/Owner routes that should be accessible to elevated users
-    const adminRoutes = [
-      'unified-dashboard',
-      'owners-dashboard',
-      'product-catalog',
-      'catalog-pricing',
-      'master-admin-dashboard',
-      'admin-dashboard',
-      'admin-advanced-dashboard',
-      'company-setup',
-      'company-recovery',
-      'company-data-restoration',
-      'user-management-hub',
-      'subscription-hub',
-      'cohort-management',
-      'pricing-and-packages',
-      'job-tracking-hub',
-      'job-financial-tracker',
-      'investment-management',
-      'module-manager',
-      'settings',
-      'admin-alerts',
-      'phoenix',
-      'phoenix-ai',
-      'phoenix-prototype',
-    ];
-
-    // Define allowed routes for each portal type (base access without subscriptions)
-    const portalAllowedRoutes: Record<string, string[]> = {
-      'customer': [
-        'customer-portal-app',
-        'customer-app',
-        'customer-portal',
-        'materials-center',
-        'materials-hub',
-        'public-store',
-        'order-tracking',
-        'customer-quote-approval',
-      ],
-      'investor': [
-        'investor-portal',
-        'investor-app',
-        'public-store',
-        'order-tracking',
-      ],
-      'advertiser': [
-        'advertiser-portal',
-        'advertiser-app',
-        'public-store',
-        'order-tracking',
-      ],
-      'vendor': [
-        'vendor-portal',
-        'public-store',
-        'order-tracking',
-        'materials-center',
-      ],
-      'subcontractor': [
-        'subcontractor-portal',
-        'public-store',
-        'order-tracking',
-        'materials-center',
-        'service-scheduling',
-      ],
-      'employee': [
-        'employee-portal',
-        'employee-mobile-app',
-        'mobile-hub',
-        'service-scheduling',
-        'time-tracking',
-        'change-order-camera',
-      ],
-      'property_manager': [
-        'property-management-hub',
-        'crm',
-        'service-scheduling',
-        'materials-center',
-        'public-store',
-        'order-tracking',
-      ],
-      'condo_manager': [
-        'condo-manager-portal',
-        'property-management-hub',
-        'crm',
-        'service-scheduling',
-        'materials-center',
-        'public-store',
-        'order-tracking',
-      ],
-      'landlord': [
-        'landlord-portal',
-        'property-management-hub',
-        'crm',
-        'service-scheduling',
-        'materials-center',
-        'public-store',
-        'order-tracking',
-      ],
-      'condo_association': [
-        'condo-association-portal',
-        'public-store',
-        'order-tracking',
-      ],
-      'tenant': [
-        'tenant-portal',
-        'sub-tenant-portal',
-        'public-store',
-        'order-tracking',
-      ],
-    };
+    /**
+     * THE PAGES THAT RUN THE BUSINESS, and so are staff only.
+     *
+     * This was a hardcoded 23-entry `adminRoutes` array. It covered the owner's
+     * screens and nothing else, which left `payroll`, `customers`, `lead-crm`,
+     * `invoices`, `purchase-orders`, `pipeline`, `master-schedule` and
+     * `work-board` openable by any signed-in account — 242 of 378 routes in
+     * total, measured 2026-12-05.
+     *
+     * Eric, 2026-12-05: *"i dont want people having access to things they are
+     * not suppose to."*
+     *
+     * `STAFF_ONLY_ROUTES` is that list, now in one named place with the
+     * near-misses written down (`crm` is a landlord's own, `materials-center`
+     * is a customer's, `time-tracking` is an employee's own timesheet), and
+     * `tests/portalAccess.test.ts` asserts it never collides with a page a
+     * portal legitimately opens.
+     */
+    /* `portalAllowedRoutes` lived here and was never read. It now lives in
+       `lib/portalAccess.ts` as `PORTAL_ALLOWED_ROUTES`, where the test uses it
+       to prove `STAFF_ONLY_ROUTES` never takes a page a portal needs. */
 
     // Helper function to check if user has elevated permissions
     const hasElevatedPermissions = (accountType: string): boolean => {
@@ -1041,25 +954,7 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
       return elevatedRoles.includes(accountType);
     };
 
-    // Helper function to check if user has CRM access
-    const hasCRMAccess = (accountType: string): boolean => {
-      const crmRoles = ['admin', 'owner', 'master_admin', 'management', 'property_manager'];
-      return crmRoles.includes(accountType);
-    };
 
-    // Helper function to get user's subscription/granted access
-    const getGrantedAccess = (userEmail: string): string[] => {
-      try {
-        const subscriptions = JSON.parse(localStorage.getItem('userSubscriptions') || '{}');
-        const userSub = subscriptions[userEmail.toLowerCase()];
-        if (userSub && userSub.grantedRoutes) {
-          return userSub.grantedRoutes;
-        }
-      } catch (e) {
-        console.error('Error getting granted access:', e);
-      }
-      return [];
-    };
 
     // Check if user has elevated permissions (admin, owner, management)
     const isElevated = hasElevatedPermissions(accountType);
@@ -1122,35 +1017,76 @@ function ProtectedRoutes({ children }: { children: React.ReactNode }) {
      */
     const isStaff = isPlatformOwner || isElevated;
     if (isStaff) {
+      /**
+       * STAFF GET THROUGH — BUT AN ADMIN IS NOT THE OWNER.
+       *
+       * `isElevated` folds `admin` and `management` in with `owner`, and this
+       * returned on the spot, so an administrator held the platform owner's
+       * route access: companies, Team & Access, access control, cohorts and
+       * pricing, refunds, bank accounts, every one of them a typed path away.
+       *
+       * Eric, 2026-12-05: an admin gets *"a button to bring them to each
+       * section they have access to"* — which only means anything if the
+       * sections they do NOT have access to are actually shut. The list is
+       * `OWNER_ONLY_ROUTES`, and the launcher on their dashboard is generated
+       * from its other half, so the menu cannot offer what this refuses.
+       */
+      const ownerAccountRoles = ['owner', 'master_admin', 'platform_owner', 'business_owner'];
+      const isOwnerAccount = isPlatformOwner || ownerAccountRoles.includes(accountType);
+      if (!isOwnerAccount && isOwnerOnlyRoute(currentPath)) {
+        console.warn(
+          '⛔ [ProtectedRoutes] Owner-only route refused to an administrator:',
+          currentPath, 'accountType:', accountType,
+        );
+        setRedirecting(true);
+        /* Their own dashboard, which carries the alerts and every section they
+           may open. Not the landing page — they are staff, signed in, and
+           asking for one page too far is not a reason to put them outside. */
+        window.location.href = `/${ADMIN_HOME}`;
+        return;
+      }
       console.log('👑 [ProtectedRoutes] Staff — full access to:', currentPath);
       return;
     }
 
-    if (adminRoutes.includes(currentPath)) {
+    if (isStaffOnlyRoute(currentPath)) {
       console.warn(
         '⛔ [ProtectedRoutes] Admin route refused to a non-admin account:',
         currentPath, 'accountType:', accountType,
       );
       setRedirecting(true);
       /*
-       * The landing page, not the login screen and NOT a dashboard.
+       * THEIR OWN PORTAL, and the front step only if we cannot place them.
        *
-       * Login would read as a broken session and invite them to try the same
-       * account again. And every dashboard worth sending them to is itself in
-       * `adminRoutes` — `unified-dashboard` is the first entry — so
-       * redirecting there would bounce straight back into this branch and
-       * loop. The public front door is the one destination this check cannot
-       * refuse.
+       * This always went to `/directory-landing-page`, and the reason given was
+       * sound at the time: every dashboard it might have chosen was itself in
+       * the refused list, so aiming at one would have bounced straight back
+       * into this branch and looped. `portalHomeFor` is what breaks that — a
+       * portal home is never staff-only, which the test asserts — so a
+       * signed-in customer who typed one URL too far now lands in their own
+       * portal instead of being put out on the public page.
+       *
+       * Login is still never the answer: it reads as a broken session and
+       * invites them to try the same account again.
        */
-      window.location.href = '/directory-landing-page';
+      window.location.href = `/${portalHomeFor(accountType)}`;
       return;
     }
 
-    // DISABLED: CRM and route restrictions for portals - portals handle their own access
-    // This prevents the blinking/redirect loop when switching roles
-    console.log('✅ [ProtectedRoutes] All portal access allowed - portals handle their own permissions');
-    
-    console.log('🔒 [ProtectedRoutes] No redirect needed, rendering children');
+    /*
+     * Past the staff gate, so this is a portal account on a page that is not
+     * ours. It renders.
+     *
+     * What stood here was the opposite, and it is worth keeping the words:
+     *
+     *     // DISABLED: CRM and route restrictions for portals
+     *     // This prevents the blinking/redirect loop when switching roles
+     *
+     * The loop was real and the fix for it was to stop checking, which left
+     * 242 routes open. The loop is gone for a different reason now — a refusal
+     * aims at `portalHomeFor`, and a portal home is never itself refused.
+     */
+    console.log('🔒 [ProtectedRoutes] Not a staff page — rendering for', accountType);
   }, [user, loading, currentPath, redirecting, isOwner]);
 
   // Show loading while checking auth ONLY on initial load (no user yet)

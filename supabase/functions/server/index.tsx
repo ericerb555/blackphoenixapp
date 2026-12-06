@@ -5749,12 +5749,58 @@ app.post('/make-server-3eae23a6/payment-gateways', async (c) => { try { const us
 // ── ADMIN ALERTS — cross-device notification system ───────────────────────────
 // Work requests submitted from any device are stored here and fetched by the admin panel.
 
+/**
+ * Raise an alert on the admin panel.
+ *
+ * WHY THIS IS NOT BEHIND AN ADMIN CHECK
+ *
+ * Its only caller is `ClientWorkRequestForm`, which a CUSTOMER submits — the
+ * alert is how the office finds out a work request arrived. Requiring staff
+ * here would silence exactly the notification the route exists for.
+ *
+ * WHAT IS CONSTRAINED INSTEAD: THE BODY
+ *
+ * This spread the caller's whole JSON into the stored record
+ * (`...stripBase64(body)`), so any signed-in account could post an alert
+ * saying anything — a fabricated `critical` security warning among them —
+ * onto the one screen whose entire job is to say what needs attention.
+ * `AdminAlertsPanel` already carries the reason that matters, about the
+ * demo alerts it used to invent: a made-up security alert either triggers a
+ * response to an attack that never happened, or it teaches the owner that the
+ * panel can be ignored. Both destroy the only thing the panel is for — and
+ * this is now the Alerts tab on every administrator's dashboard.
+ *
+ * So the fields are named rather than spread, `type` and `priority` are held
+ * to known values, free text is capped, and `source` records who actually
+ * posted it instead of whatever the body claimed.
+ */
+const ALERT_TYPES = new Set(['approval', 'error', 'warning', 'info', 'urgent', 'pending']);
+const ALERT_PRIORITIES = new Set(['critical', 'high', 'medium', 'low']);
+const alertText = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
+
 app.post('/make-server-3eae23a6/notifications/admin-alert', async (c) => {
   try {
     const body = await c.req.json();
+    const actor = c.get('actor');
+    const type = String(body?.type || 'info').toLowerCase();
+    const priority = String(body?.priority || 'medium').toLowerCase();
     const alert = {
       id: `alert_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      ...stripBase64(body),
+      /* Named, not spread. `critical` has to be earned, so an unknown
+         priority lands as `medium` rather than at the top of the list. */
+      type: ALERT_TYPES.has(type) ? type : 'info',
+      priority: ALERT_PRIORITIES.has(priority) ? priority : 'medium',
+      category: alertText(body?.category, 60) || 'General',
+      title: alertText(body?.title, 200) || 'Alert',
+      description: alertText(body?.description, 2000),
+      /* Only when the caller actually said. `AdminAlertsPanel` reads this as
+         `a.actionRequired ?? true`, so writing a hard `false` for an absent
+         field would quietly demote every alert that used to need acting on. */
+      ...(typeof body?.actionRequired === 'boolean' ? { actionRequired: body.actionRequired } : {}),
+      metadata: stripBase64(body?.metadata ?? {}),
+      /* Who posted it, from the token the auth gate already resolved — never
+         from a field, which is the whole point. */
+      source: String(actor?.email || '').toLowerCase() || 'unauthenticated',
       timestamp: new Date().toISOString(),
       status: 'unread',
     };
@@ -6744,8 +6790,64 @@ app.post('/make-server-3eae23a6/bid-room/notify-invites', async (c) => {
 });
 
 // ── LABOR RATES — global rate card used by the auto-quote generator ────────────
+
+/**
+ * THE COST BASIS IS OURS. A CUSTOMER MAY NOT READ IT.
+ *
+ * Eric, 2026-12-06: *"the labor rates are internal cost basis, customers
+ * shouldnt see them."*
+ *
+ * This reverses a deliberate earlier decision, and the note that recorded it is
+ * still on `labor-rates/save` a few routes below: *"Reading stays open to any
+ * signed-in user because the pipeline prices work with them."* That reasoning
+ * was wrong in one specific way — **the pipeline does not price over HTTP.**
+ * Eleven server-side `kv.get('labor_rates:global')` / `pricing_config:global`
+ * reads do the actual pricing, inside the same process, and none of them goes
+ * through this route. The only callers of these three GETs are browsers.
+ *
+ * WHAT WAS LEAKING, AND TO WHOM
+ *
+ * `design-center` / `deck-designer` mounts `DeckQuotePanel`, `RoomDesigner`,
+ * `FlooringTakeoff` and `OpeningsTakeoff` with no role check at all, and
+ * `DeckQuotePanel` pulled `carpentry.hourlyRate`, `config.profitMargin` and
+ * `config.taxRate` into browser state. So any signed-in customer who opened the
+ * design centre received our hourly cost and our profit margin in a network
+ * response — whether or not the screen displayed them.
+ *
+ * STAFF, NOT ADMIN
+ *
+ * The three `/save` siblings are administrator-only and stay that way: changing
+ * what every quote charges is a different act from reading the card. An
+ * estimator building a quote legitimately needs it, so the test is
+ * `isTrustedStaff` — which admits owner, admin, management, staff, employee,
+ * project_manager, estimator and office, and excludes every portal account:
+ * customer, vendor, tenant, landlord, investor, advertiser, subcontractor.
+ *
+ * WHAT THIS DOES NOT DO
+ *
+ * It does not give the customer something else to look at. The design centre
+ * will now show material prices — vendor prices, which they may see — and
+ * quantities, with labour unpriced; `DeckQuotePanel` already handles that
+ * ("A quote from quantities alone is still worth showing") and counts it in
+ * `unpricedCount`. A customer-facing price has to come from the server pricing
+ * the whole thing and returning only the total, which is
+ * `tasks/instant-estimate-for-the-customer.md` and still has open questions
+ * for Eric. Closing the leak does not wait on that.
+ */
+async function requireCostBasisStaff(c: any): Promise<Response | null> {
+  const actor = c.get('actor') || await intakeActor(c);
+  if (!actor?.email) return c.json({ success: false, error: 'Sign in required.' }, 401);
+  if (isTrustedStaff(actor) || await intakeIsAdmin(actor)) return null;
+  return c.json({
+    success: false,
+    error: 'Labour rates and pricing settings are internal.',
+  }, 403);
+}
+
 app.get('/make-server-3eae23a6/labor-rates/get', async (c) => {
   try {
+    const refused = await requireCostBasisStaff(c);
+    if (refused) return refused;
     const stored = await kv.get('labor_rates:global') as any;
     // Standards when nothing has been saved, and `usingStandards` says so —
     // otherwise the rates screen shows twelve trades while the quote engine
@@ -7046,8 +7148,14 @@ app.put('/make-server-3eae23a6/market-price-book', async (c) => {
 app.post('/make-server-3eae23a6/labor-rates/save', async (c) => {
   try {
     // These rates decide what every quote charges, so writing them is an
-    // administrator's job. Reading stays open to any signed-in user because the
-    // pipeline prices work with them.
+    // administrator's job.
+    //
+    // Reading used to stay open to any signed-in user, "because the pipeline
+    // prices work with them". That was wrong: the pipeline prices from
+    // `kv.get('labor_rates:global')` inside this process and never over HTTP,
+    // so the only thing the open read served was a browser — including a
+    // customer's in the design centre. It is staff-only now; Eric, 2026-12-06:
+    // "the labor rates are internal cost basis, customers shouldnt see them."
     const actor = await intakeActor(c);
     if (!actor?.email || !(await intakeIsAdmin(actor))) {
       return c.json({ success: false, error: 'Administrator access is required to change labour rates.' }, 403);
@@ -7085,6 +7193,9 @@ app.post('/make-server-3eae23a6/labor-rates/save', async (c) => {
  */
 app.get('/make-server-3eae23a6/pricing-config/get', async (c) => {
   try {
+    /* Internal cost basis — see `requireCostBasisStaff`. */
+    const refused = await requireCostBasisStaff(c);
+    if (refused) return refused;
     const stored = await kv.get('pricing_config:global') as any;
     /**
      * Read with the labour rates record as well, so this screen shows the
@@ -7187,6 +7298,9 @@ app.post('/make-server-3eae23a6/pricing-config/save', async (c) => {
 
 app.get('/make-server-3eae23a6/labor-tasks/get', async (c) => {
   try {
+    /* Internal cost basis — see `requireCostBasisStaff`. */
+    const refused = await requireCostBasisStaff(c);
+    if (refused) return refused;
     const stored = await kv.get('labor_tasks:global') as any;
     if (!stored) return c.json({ success: true, tasks: [], lastSaved: null });
     return c.json({ success: true, tasks: stored.tasks || [], lastSaved: stored.lastSaved || null });
@@ -14474,21 +14588,95 @@ app.post('/make-server-3eae23a6/owner-provisioning/invite-test-sms', async (c) =
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to send test SMS.' }, 500); }
 });
 
-// Entitlements: does this user have full-access via a trial grant, is it still
-// active, and do they now need to buy a plan? Drives portal gating + banners.
+/**
+ * What is this account entitled to, right now — asked of the one thing that
+ * knows.
+ *
+ * TWO BUGS THIS ROUTE HAD, BOTH FOUND IN PRODUCTION DATA ON 2026-12-05
+ *
+ * It did its own trial arithmetic instead of calling `resolveEntitlement`, so
+ * it was a second answer to a question that already had one, and the two
+ * disagreed in the expensive direction.
+ *
+ * **It told the only paying subscriber on the platform that they had no plan.**
+ * A paid grant carries `tierId` and `stripeSubscriptionId` and no trial dates,
+ * so `new Date(grant.trialEnd)` was `NaN`, `nowMs < NaN` was false, and the
+ * account fell through to `level: 'standard', needsPlan: true`. The live
+ * vendor on tier `stocked` was being shown "choose a plan".
+ *
+ * **And the paid-plan escape hatch could never fire.** `hasPlan` read
+ * `subscription:<email>`, but that prefix is keyed by SUBSCRIPTION ID — it is
+ * what `hour-transfers.tsx` and `condo-associations.tsx` write, and
+ * `planTier.ts` says so in as many words. Both rows in production are
+ * `subscription:SUB-<uuid>`. So the lookup was a constant false dressed as a
+ * check, which is why the first bug had nothing to catch it.
+ *
+ * It also ignored `grant.status`, so a cancelled grant with a future trial end
+ * still read as a live trial.
+ *
+ * `resolveEntitlement` has all three right, and ranks a paid subscription above
+ * the trial clock precisely so that paying cannot leave somebody worse off.
+ *
+ * WHAT CALLERS SHOULD GATE ON
+ *
+ * `needsPlan`, not `level`. `level` is the real level — a tier id like
+ * `stocked` for a subscriber, `full` for a trialist, `free` for neither — so
+ * `level === 'full'` is false for everybody who pays. `PortalTrialBanner` and
+ * `FeatureGate` both tested exactly that and so would have locked a paying
+ * subscriber out of the features they had just bought.
+ *
+ * `addOnIds` is what they hold now; `paidAddOnIds` is what survives the trial.
+ * Eric's rule is that a trial includes every extra and only the bought ones add
+ * up afterwards, so a conversion screen needs both: what they own, and what
+ * they are only borrowing.
+ */
 app.get('/make-server-3eae23a6/me/entitlements', async (c) => {
   try {
     const user = await intakeActor(c);
     if (!user?.email) return c.json({ success: false, error: 'Sign in to view entitlements.' }, 401);
     const email = String(user.email).toLowerCase();
-    if (await intakeIsAdmin(user)) return c.json({ success: true, entitlements: { level: 'full', trialActive: true, needsPlan: false, admin: true, daysLeft: null, trialEnd: null } });
+    if (await intakeIsAdmin(user)) {
+      return c.json({ success: true, entitlements: {
+        level: 'full', source: 'staff', trialActive: false, needsPlan: false,
+        admin: true, hasGrant: false, daysLeft: null, trialEnd: null,
+        portalType: null, tierId: null, addOnIds: [], paidAddOnIds: [],
+      } });
+    }
+
     const grant = await kv.get(`feature_grant:${email}`) as any;
-    // An active paid plan overrides the trial requirement.
-    const hasPlan = Boolean(await kv.get(`subscription:${email}`));
-    if (!grant) return c.json({ success: true, entitlements: { level: hasPlan ? 'full' : 'standard', trialActive: false, needsPlan: !hasPlan, hasGrant: false, daysLeft: null, trialEnd: null } });
-    const end = new Date(grant.trialEnd).getTime(); const nowMs = Date.now();
-    const trialActive = nowMs < end; const daysLeft = Math.max(0, Math.ceil((end - nowMs) / (24 * 60 * 60 * 1000)));
-    return c.json({ success: true, entitlements: { level: (trialActive || hasPlan) ? grant.level || 'full' : 'standard', trialActive, hasGrant: true, needsPlan: !trialActive && !hasPlan, daysLeft, trialEnd: grant.trialEnd, trialMonths: grant.trialMonths, portalType: grant.portalType } });
+    /* The tier as well as the grant, because an extra can be held two ways —
+       bought alongside the subscription, or included in the tier at no charge —
+       and reading only the grant makes the dearest plan look like the one that
+       paid for least. Same pairing `addOnAccess.tsx` does. */
+    const tier = grant?.portalType && grant?.tierId
+      ? await kv.get(`plan_tier:${grant.portalType}:${grant.tierId}`) as any
+      : null;
+
+    const ent = resolveEntitlement(grant);
+    const needsPlan = ent.source === 'free';
+    const addOnIds = needsPlan ? [] : heldAddOnIds(grant, tier);
+    const paidAddOnIds = addOnIds.filter((id: string) => paysForAddOn(id, grant, tier));
+
+    const endMs = ent.trialEndsAt ? Date.parse(ent.trialEndsAt) : NaN;
+    const daysLeft = Number.isFinite(endMs)
+      ? Math.max(0, Math.ceil((endMs - Date.now()) / (24 * 60 * 60 * 1000)))
+      : null;
+
+    return c.json({ success: true, entitlements: {
+      level: ent.level,
+      source: ent.source,
+      trialActive: ent.inTrial,
+      needsPlan,
+      admin: false,
+      hasGrant: Boolean(grant),
+      daysLeft,
+      trialEnd: ent.trialEndsAt,
+      trialMonths: grant?.trialMonths ?? null,
+      portalType: grant?.portalType ?? null,
+      tierId: grant?.tierId ?? null,
+      addOnIds,
+      paidAddOnIds,
+    } });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to load entitlements.' }, 500); }
 });
 

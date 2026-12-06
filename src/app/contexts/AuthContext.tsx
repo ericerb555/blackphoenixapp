@@ -69,6 +69,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [userRole, setUserRole] = useState<UserRole | null>(null);
   const [isOwner, setIsOwner] = useState(false);
+  /**
+   * An administrator, as the SERVER means it — and not the same person as the
+   * owner.
+   *
+   * The server has always answered both halves separately: `/me/permissions`
+   * returns `isPlatformOwner` (the owner allowlist) and `isAdmin` (the role)
+   * as two fields. This client collapsed them — `setIsOwner(true)` on either —
+   * so on screen an admin WAS the owner, with the owner's control centre as
+   * their home and every owner-only page one typed path away.
+   *
+   * Held separately now. `isOwner` means the platform owner; this means an
+   * administrator who is not. Everything that should serve both still asks for
+   * both, and most already did: `InvoicesNew`, `ThemeManager` and
+   * `MaintenancePlanTracker` all read `isOwner || isAdmin` already.
+   */
+  const [isAdminStaff, setIsAdminStaff] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const [companyContext, setCompanyContext] = useState<CompanySessionContext>(DEFAULT_COMPANY_CONTEXT);
 
@@ -124,7 +140,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       const json = await res.json().catch(() => null);
       if (!json?.signedIn) return;
-      if (json.isPlatformOwner || json.isAdmin) setIsOwner(true);
+      if (json.isPlatformOwner) setIsOwner(true);
+      if (json.isAdmin) setIsAdminStaff(true);
       if (json.role) {
         setUserRole(prev => prev || ({ role_name: json.role } as UserRole));
       }
@@ -250,7 +267,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []); // Run once on mount
 
   const isMasterAdmin = userRole?.role_name === 'master_admin' || isOwner;
-  const isAdmin = userRole?.role_name === 'admin' || isMasterAdmin;
+  /**
+   * Administrator OR above. The server's answer is folded in here rather than
+   * into `isOwner`, so an administrator is recognised as one everywhere
+   * without being mistaken for the owner. `src/app/lib/adminAccess.ts` holds
+   * what the difference actually costs them.
+   */
+  const isAdmin = userRole?.role_name === 'admin' || isAdminStaff || isMasterAdmin;
 
   const hasPermission = (permission: string): boolean => {
     if (isOwner) return true;
@@ -378,6 +401,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSession(null);
     setUserRole(null);
     setIsOwner(false);
+    setIsAdminStaff(false);
   };
 
   /**

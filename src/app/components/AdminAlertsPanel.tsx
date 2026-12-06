@@ -36,9 +36,18 @@ const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
 interface AdminAlertsPanelProps {
   onNavigate?: (route: string) => void;
+  /**
+   * How many alerts are still unread, reported upward as this panel learns it.
+   *
+   * Added so a host screen can badge the tab this panel lives behind — the
+   * employee portal does, for an administrator — WITHOUT fetching the alerts a
+   * second time to count them. A second fetch would be a second answer, and
+   * the two would disagree the moment somebody marked one read.
+   */
+  onCountChange?: (unread: number) => void;
 }
 
-export default function AdminAlertsPanel({ onNavigate }: AdminAlertsPanelProps) {
+export default function AdminAlertsPanel({ onNavigate, onCountChange }: AdminAlertsPanelProps) {
   const [activeFilter, setActiveFilter] = useState<'all' | 'unread' | 'urgent' | 'handled'>('all');
   const [openingPipeline, setOpeningPipeline] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -401,6 +410,11 @@ export default function AdminAlertsPanel({ onNavigate }: AdminAlertsPanelProps) 
     critical: alerts.filter(a => a.priority === 'critical').length,
     actionRequired: alerts.filter(a => a.actionRequired && a.status === 'unread').length
   };
+
+  // Tell the host what the badge should say. Derived from the same `alerts`
+  // state the panel renders, so the number on the tab and the number on the
+  // screen are one fact.
+  useEffect(() => { onCountChange?.(stats.unread); }, [stats.unread, onCountChange]);
 
   // Handle alert actions
   const handleApprove = (alertId: string) => {

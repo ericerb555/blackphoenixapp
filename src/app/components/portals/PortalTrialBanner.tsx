@@ -6,7 +6,17 @@ import { API_BASE_URL } from '../../lib/apiConfig';
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
 export interface Entitlements {
-  level: 'full' | 'standard';
+  /**
+   * The REAL level, which is why this is no longer `'full' | 'standard'`.
+   *
+   * A trialist is `full`, somebody with nothing is `free`, and a subscriber is
+   * their tier id — `stocked`, `preferred`, `agency`. The old union said
+   * otherwise and the gates below tested `level === 'full'`, so every paying
+   * subscriber failed it. Gate on `needsPlan`.
+   */
+  level: string;
+  /** 'trial' | 'subscription' | 'free' | 'staff', from `resolveEntitlement`. */
+  source?: string;
   trialActive: boolean;
   needsPlan: boolean;
   hasGrant?: boolean;
@@ -15,6 +25,11 @@ export interface Entitlements {
   trialEnd: string | null;
   trialMonths?: number;
   portalType?: string;
+  tierId?: string | null;
+  /** Every extra held right now. A trial holds all of them but owns none. */
+  addOnIds?: string[];
+  /** The ones actually paid for, and so the ones that survive the trial. */
+  paidAddOnIds?: string[];
 }
 
 /**
@@ -320,7 +335,18 @@ export default function PortalTrialBanner() {
 export function FeatureGate({ children, feature }: { children: React.ReactNode; feature?: string }) {
   const { entitlements, loading } = useEntitlements();
   if (loading) return <div className="flex items-center justify-center py-12 text-sm text-gray-400"><LoaderCircle className="mr-2 h-4 w-4 animate-spin" /> Loading…</div>;
-  if (!entitlements || entitlements.admin || entitlements.level === 'full') return <>{children}</>;
+  /**
+   * `needsPlan`, not `level === 'full'`.
+   *
+   * `full` is the TRIAL's level. A subscriber's level is their tier id, so this
+   * test failed for everybody who paid — and this gate is live on the
+   * landlord portal's Market Rent Finder, Tenant Sub-Portals and Document
+   * Vault. A landlord who converted from trial to a paid plan would have
+   * watched all three blur over with "requires a plan" the day they started
+   * paying. `needsPlan` is false for a trialist and a subscriber alike, and
+   * true only for an account holding neither.
+   */
+  if (!entitlements || entitlements.admin || !entitlements.needsPlan) return <>{children}</>;
 
   return (
     <div className="relative">

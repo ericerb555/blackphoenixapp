@@ -2070,7 +2070,7 @@ ignored, which is why it cost a week.
 
 ---
 
-## Phoenix Exchange is empty, and the job that fills it cannot run
+## Phoenix Exchange stopped growing in October — Hudson and Windham have never compiled
 
 **Found 2026-12-06**, checking the Exchange at Eric's request.
 
@@ -2078,16 +2078,33 @@ ignored, which is why it cost a week.
 — listing, directory, category, claim, account, places, towns, business deals,
 and three review screens. None of that is the problem.
 
-**It holds no businesses.** Production, read 2026-12-06:
+**CORRECTION, same day.** This entry first said the Exchange "holds no
+businesses". That was wrong, and wrong in the way that matters: I counted the
+kv store, and the Exchange writes to real Postgres tables. It holds **1,110
+organisations across three live towns**. The entry is kept rather than deleted
+because the mistake is the reusable part — `kv_store_57095a78` is where most of
+this app lives, which is exactly why it is the wrong place to look for the one
+subsystem that does not.
 
-```
-listings / directory / towns / claims / deals rows : 0
-exchange:* rows                                    : 3   (a lock, a run log, a refusal marker)
-exchange_ai:* rows                                 : 4   (assistant usage counters)
-```
+**What it actually holds**, read 2026-12-06:
 
-The only evidence anyone has ever touched it is the assistant counters —
-about fifteen calls across October and November, one of them Eric's.
+| town | status | last compiled | businesses |
+|---|---|---|---|
+| Manchester NH | active | 2026-10-06 | 897 |
+| Salem NH | active | 2026-10-06 | 145 |
+| Pelham NH | active | 2026-10-05 | 54 |
+| Hudson NH | **hidden** | **never** | 0 |
+| Windham NH | **hidden** | **never** | 0 |
+
+And it is used: 416 `exchange_demand_event`, 235 category aliases, 180
+categories, 28 `exchange_lead_event`, 2 claims.
+
+**It is not adding companies.** 1,090 of the 1,110 arrived on 5–6 October in
+one compile. Since then: one on 6 November, one on 3 December. Two in two
+months.
+
+So the Exchange is not empty — it is **stalled**, with two towns that have
+never compiled at all, and the hourly job exists to compile one of them.
 
 **The ingest has never succeeded.** `exchange-upkeep` is cron job 12, active,
 `7 * * * *`, and the run log holds **60 runs between 2026-12-04 and
@@ -2129,8 +2146,170 @@ The fault is the choice of endpoint, not the handling.
 4. keep the public endpoint but back off properly and accept that a town may
    take days — only honest if the Exchange is not being sold on yet.
 
-**Until one is chosen the Exchange cannot fill itself**, and every hour the
-cron adds another failed row to the log.
+**Until one is chosen the Exchange cannot grow**: Manchester, Salem and
+Pelham keep the businesses they have, Hudson and Windham stay hidden and
+empty, and every hour the cron adds another failed row to the log.
+
+### Why it stopped, and why no alert fired — Eric asked both, 2026-12-06
+
+**Why no alert.** Nothing watches it, in three separate places:
+
+- `exchangeUpkeepRoutes.tsx` and `exchangeIngestRun.ts` **never raise an admin
+  alert**. A failed tick writes a row to its own log and nothing else.
+- Those failures **never reach `app_error_log`** either, so the error feed and
+  anything built on it cannot see them. Confirmed by querying it: the only
+  Exchange rows in thirty days are four browser `Failed to fetch` on
+  `/exchange/nearby` from 14 November.
+- `attentionItems.ts` — the "needs you" feed — watches stuck payments, drifted
+  quote schedules and failed mail. **It does not watch scheduled jobs at all.**
+
+So a cron job can fail every hour for two months and the only trace is a
+capped array in the kv store that nobody opens. That is the actual defect
+here, and it is not specific to the Exchange: **no scheduled job in this app
+has a watcher.** There are eleven of them.
+
+**Why it stopped — honestly, the evidence does not survive.** The run log is
+capped at `RUN_HISTORY` entries, which at hourly is about two and a half days,
+and the failures are not in `app_error_log`. So the exact date it broke cannot
+be recovered.
+
+What the data does support: Manchester, Salem and Pelham compiled on 5–6
+October and still hold their businesses. Hudson and Windham have
+`last_compiled_at` **null** — the job has never once succeeded on them. So it
+did not so much stop as never get past the first three towns, and whether
+Overpass has been saturated throughout or something changed in October cannot
+be told from what is retained.
+
+**That is the thing worth fixing first** — not the endpoint. A system that
+cannot say when it broke will not be able to prove the fix worked either.
 
 **Not a live-data task**, except that turning the cron off, or changing what it
 points at, affects production.
+
+---
+
+## Authorisation sweep of all 431 server handlers — 2026-12-05
+
+> **Note, 2026-12-06.** This section was committed in `a8fe910f5` and pushed to
+> `main`, then disappeared from `main` — one of three commits from another
+> session rewrote this file rather than appending to it. Restored here with the
+> other session's entries left intact. It is the hazard CLAUDE.md §11 describes;
+> append to this file, never rewrite it.
+
+
+
+Done while closing Eric's *"i dont want people having access to things they are
+not suppose to"*. **The server held up.** One real hole, fixed
+(`POST /notifications/admin-alert` spread the caller's body onto the alerts
+panel — see `tests/adminAlertInjection.test.ts`).
+
+### How the sweep went, because the method matters more than the number
+
+A regex over named guard helpers reported **214** handlers with no
+authorisation. Better patterns took it to 126, then 87. **Nearly every one was
+a false positive**, and each in a different way:
+
+| looked unguarded | actually |
+|---|---|
+| `GET /kv/get-by-prefix` | `requireKvStaff` |
+| `GET /time-tracking/employees` | `requireAdmin` |
+| `GET /customers` | `customerAdmin` |
+| `PUT /compliance/:orgId` | `complianceOrgIds` — staff, or your own org |
+| `POST /plan-tiers/:id/stripe-price` | inline `['owner','admin',…].includes(role)` |
+| `PATCH /territory/customers/:id/status` | delegates to a factory that checks |
+| `GET /messaging/conversations/:userId` | filters by the VIEWER, ignores the path id |
+| `GET /invoices`, `/work-requests` | role-aware: records for staff, a projection for a customer |
+
+There is also a tiered global gate — `authTier(path, method)` in `index.tsx`
+returns public / user / admin, and `AUTH_ENFORCE` is **on**, proven by request:
+13 of 15 sensitive endpoints answer `Sign in required.` to the public key, and
+the two that answer (`giveaways`, `business-profiles`) are public by design.
+
+**So do not re-run a grep and panic.** A count is not a finding. The real
+surface is: tier `user` in the global gate AND no check of any kind in the
+handler — and that has to be confirmed by reading the handler, because guards
+hide in factories, inline role arrays and shared helpers.
+
+### What is NOT fixed, and needs Eric's call before it can be
+
+Three endpoints are open to any signed-in account and I could not close them
+safely, because customer-facing screens call them:
+
+- ~~**`GET /labor-rates/get`, `GET /pricing-config/get`, `GET /labor-tasks/get`**~~
+  **ANSWERED AND FIXED, 2026-12-06.** Eric: *"the labor rates are internal cost
+  basis, customers shouldnt see them"*, *"labor rates are internal only"*. All
+  three now require `isTrustedStaff` (`requireCostBasisStaff`). It was worse
+  than a network-response leak: `DeckQuotePanel` renders the hourly rate and
+  the margin percentage on screen, so a customer in the design centre read
+  both. The panel withholds the money block on a 403 rather than computing
+  with a zero margin, which would have understated the job.
+  **What remains:** the customer now sees material lines and no total there. A
+  customer-facing figure has to come from the server pricing the whole job —
+  `tasks/instant-estimate-for-the-customer.md`, which still has open questions.
+
+- **`/product-ads/*` writes** (`create-bulk`, `PUT`/`DELETE /:id`) — called by
+  `ProductAdCreatorClient` and `ClientWorkRequestForm` as well as the staff
+  `AdStudio`, so a blanket admin check would break a customer form. Needs the
+  client path separated from the staff one first.
+
+Neither is a data leak today — both would need a signed-in portal account, and
+neither returns customer records. Recorded rather than guessed at.
+
+---
+
+## `scheduledLedger.ts` is merged to main, undeployed, and has no callers — 2026-12-06
+
+Found while finishing the `session/admindash` merge-and-deploy check after two
+sessions were killed mid-command at 11:07.
+
+**The merge and the site are fine.** `session/admindash` == `origin/main` ==
+`9f6867cda`. Vercel reports success, the live entry bundle is
+`main-DsshiPSG-1796573246338.js` whose build epoch is 16:07:26Z — 47 seconds
+after the commit — and the design-centre withholding was verified in the chunk
+that actually holds it, `DeckDesigner-BI0DS1_h-…js`: it serves "Your price
+comes from the office" and carries `labourRate` only behind the staff path.
+`/labor-rates/get` and `/pricing-config/get` both refuse unauthenticated.
+
+**The server is one commit behind, and the gap is inert.** Production
+`/health` reports `commit: c7b50b8d5`, built 15:15:08Z. `baf724491` added
+`supabase/functions/server/scheduledLedger.ts` (172 lines) after that, so it
+is on main and not in production.
+
+**UPDATE, same day — the wiring is now on main; only the deploy is left.**
+`0cf2f3688` recovered it from the dead checkout and landed it, so the module
+is no longer callerless. All three call sites reach the wrapper: scheduled,
+by hand, control page. `npm run precommit` passed whole — 5437 tests,
+typecheck at baseline (app 275, server 82), 393 smoke renders.
+
+**Production is still `c7b50b8d5` and still does not have any of it.** The
+deploy was refused by the permission classifier, not skipped: it is a
+production deployment and needs Eric's go-ahead. One
+`npm run deploy:server` from a clean tree ships the ledger and its callers
+together. **Nothing writes a `scheduled_run_log` row until that runs** — the
+table exists and will stay empty, which per §13 looks exactly like a feature
+that was never built.
+
+**Verified in production rather than assumed** (read-only): `scheduled_run_log`
+exists, RLS on with **zero policies**, nine columns matching what the helper
+writes, and the helper holds a service-role client — so it is the only thing
+that can write it, which is right for an internal ledger.
+
+**Still missing, and it is the repo's own convention: there is no migration
+file for `scheduled_run_log`.** 65 migrations exist, including one per table
+like `20261119210000_security_audit_log.sql`, but this table was created
+straight against production. The repo cannot recreate it, so a fresh
+environment silently has no ledger. Worth adding as
+`CREATE TABLE IF NOT EXISTS` matching the live schema above.
+
+**The stale main checkout can be reset without losing anything**, which was
+not obvious: its `tasks/todo.md` and `tasks/found-not-fixed.md` are strict
+*subsets* of `origin/main` — zero unique lines — and its three untracked
+server files are byte-identical to what is committed. The one thing in there
+that was genuinely unique was `docs/third-party-script-audit.md`, a finished
+93-line audit from 16 Nov; it is committed now as `5704b70b6`. After that,
+local `main` fast-forwards once those files are discarded.
+
+**One repo repair done here:** `.git/refs/remotes/origin/main` was 41 bytes of
+NULs — a ref half-written when the processes were killed, which made every
+`git fetch` fail with `bad object refs/remotes/origin/main` and hid the fact
+that the merge had already reached main. Removed and re-fetched.
