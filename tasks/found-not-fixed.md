@@ -2356,3 +2356,76 @@ safely, because customer-facing screens call them:
 Neither is a data leak today — both would need a signed-in portal account, and
 neither returns customer records. Recorded rather than guessed at.
 
+
+---
+
+## The content centre and on-call are priced, modelled, and unsellable — 2026-12-06
+
+Found while pointing the stale pricing constants at the catalogue. **Not a
+defect in the modelling — that part is right.** It is revenue that is fully
+designed and cannot currently be taken.
+
+### What is actually there
+
+The content centre is add-ons, exactly as Eric ruled on 2026-09-28: bought on
+top of the portal an account already has. Production holds **18 content
+records** — Solo $79, Studio $199, Agency $499 — across the six buying
+audiences (`vendor`, `subcontractor`, `advertiser`, `condo_association`,
+`property_manager`, `landlord`), plus **6 on-call records** for three of them.
+
+**Every one is `active: false` with no Stripe price.** That is deliberate and
+documented: an add-on with no Stripe price cannot be bought, so publishing it
+switched on would offer a plan that fails at checkout in front of the customer.
+
+### What that means commercially, stated carefully
+
+It does NOT mean the content centre is unreachable. `EnterpriseContentCenter`
+is gated by nothing — anybody signed in can open it. What the subscription
+sells is **metered capacity**: model calls, renders, reels and seats, enforced
+by `aiSpend` against a free backstop its own comment gives as 300 calls and 10
+renders a month.
+
+So the position today is that everyone gets the backstop and nobody can pay for
+more. (An earlier note of mine said "the content centre cannot be bought at
+all", which overstated it — the screen is open; the capacity is what is
+unsold.)
+
+### Why it is stuck, which is already written down
+
+`tasks/plan-catalogue-unification.md`, U3b: catalogue add-ons are deliberately
+not offered for purchase, and the blocker is the grant model rather than
+effort. A checkout from the plan panel ends at the webhook, which reads
+`bp_tier_id` off the subscription and writes the entitlement grant from it.
+Send an add-on down that path and **the grant lands pointing at the add-on, so
+somebody buying a top-up would lose the record of which plan they are on** —
+they pay for an extra and lose their tier.
+
+Doing it properly means adding a line item to the subscription they already
+have rather than opening a second one: Stripe subscription-item work, plus a
+decision about what the grant should then say.
+
+### The small untidy thing beside it
+
+Three **superseded** `plan_tier:content:*` records are still in production —
+Solo, Studio and Agency as a `content` AUDIENCE. `contentAddOns.ts` says these
+"stop being `plan_tier:content:*` — which nobody could ever reach, because no
+account can be on the `content` audience". The add-ons carried their figures
+across verbatim; the old tier rows were never removed.
+
+They are harmless — inactive, unpriced, unreachable — but they make the
+catalogue read as though it holds a content ladder, which is what sent this
+session down the wrong path for a while.
+
+**Removing them is a write to live catalogue data and needs Eric's go-ahead.
+Do not delete them on the strength of this entry.**
+
+### What to tell Eric, if he asks what it would take
+
+Two decisions and one piece of Stripe work, in this order:
+
+1. Whether add-on capacity should be sold at all yet, given U3b.
+2. If yes: the subscription-item work, so an add-on joins the subscription
+   somebody already has instead of opening a second one, and a decision about
+   what the grant records when it does.
+3. Only then do the Stripe prices get created and the records switched on —
+   through Pricing and Packages, which already has the buttons for it.
