@@ -36,6 +36,8 @@
  * audited rather than remembered.
  */
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
+/* Where a half-fetched town waits between ticks. See `partialKey`. */
+import * as kv from "./kv_store.tsx";
 import {
   osmToRegistryRecord,
   osmCoordinates,
@@ -142,31 +144,97 @@ function edgeOriginSecret(): string {
 const OVERPASS_TIMEOUT_MS = 90_000;
 
 /**
- * The whole Overpass phase, not one query.
+ * How long one TICK may spend asking Overpass, before it saves what it has and
+ * leaves the rest to the next tick.
  *
- * WHY A SECOND, SMALLER BUDGET. A town is four class queries and each is
- * allowed 90 seconds, so the per-query ceiling permits a run of six minutes —
- * longer than an edge function lives. A run killed by the runtime reports
- * NOTHING: it leaves the scheduled-run row saying `running` for ever and the
- * private log without an entry, which is the least diagnosable failure this
- * path can have.
+ * WHY A TOWN IS NO LONGER COMPILED IN ONE GO. Measured 2026-12-06: the same
+ * Hudson queries answered in 34, 46, 52, 63 and 70 seconds. Four of those in
+ * series is three to five minutes, which is longer than an edge function
+ * lives — so compiling a town atomically required four consecutive fast
+ * answers from a free endpoint that rarely gives one. Hudson and Windham never
+ * compiled once in eleven weeks.
  *
- * Measured 2026-12-06: Hudson's queries came back in 34, 46, 52, 63 and 70
- * seconds for the same shapes, so four of them genuinely can exceed any
- * sensible function budget. 150 seconds leaves room for two or three slow
- * classes and then gives up IN WORDS, naming the classes it got, which is a
- * fixable report rather than a silence.
+ * 90 seconds fits comfortably inside the runtime and leaves room for the
+ * listing writes on the tick that finishes. On a fast day it swallows two
+ * classes; on a slow one it gets one and that is still progress, which is the
+ * difference between this and what came before.
  *
- * It does not make a town compile — see the plan for the per-tick work that
- * will. It makes the failure say what happened.
+ * A tick that runs out of budget is a SUCCESS, not a failure: it did its work
+ * and said how far it got. Only an error is an error.
  */
-const OVERPASS_PHASE_BUDGET_MS = 150_000;
+const OVERPASS_PHASE_BUDGET_MS = 90_000;
+
+/**
+ * Where a half-fetched town waits for the next tick.
+ *
+ * Raw OSM elements, by class, because the dedupe and the listing write have to
+ * see all four classes at once — a bakery that bakes on site answers both
+ * `shop` and `craft`, and identity is OSM's own type and id. Writing listings
+ * class by class would mean four partial passes over the same town and a
+ * second chance to create a duplicate of something we already hold.
+ *
+ * So the elements accumulate and NOTHING is written until the set is whole.
+ * Hudson's `shop` class is about 240KB of JSON; four classes is well within
+ * what a JSONB value holds.
+ */
+const partialKey = (slug: string) => `exchange:ingest:partial:${slug}`;
+
+/**
+ * How long a half-finished town may sit before it is started again.
+ *
+ * Six hours. Long enough for four hourly ticks to finish a town even if each
+ * only manages one class, short enough that a town abandoned mid-way — the
+ * radius changed, the run crashed, somebody compiled it by hand — is not
+ * stitched together from this morning's data and tonight's.
+ */
+const PARTIAL_STALE_AFTER_MS = 6 * 60 * 60 * 1000;
+
+interface PartialTown {
+  radiusMetres: number;
+  startedAt: string;
+  /** Class name to the raw elements it returned. */
+  classes: Record<string, OverpassElement[]>;
+}
+
+/** Null when there is nothing usable to resume — a fresh start is the answer. */
+async function readPartial(slug: string, radiusMetres: number): Promise<PartialTown | null> {
+  try {
+    const held = (await kv.get(partialKey(slug))) as PartialTown | null;
+    if (!held || typeof held !== "object" || !held.classes) return null;
+
+    /* A different radius is a different question, and mixing the answers would
+       produce a town compiled from two different areas. */
+    if (Number(held.radiusMetres) !== Number(radiusMetres)) return null;
+
+    const age = Date.now() - Date.parse(String(held.startedAt || ""));
+    if (!Number.isFinite(age) || age > PARTIAL_STALE_AFTER_MS) return null;
+
+    return held;
+  } catch {
+    /* Unreadable progress is the same as none: start again rather than fail
+       the tick over bookkeeping. */
+    return null;
+  }
+}
+
 
 /** The same size ceiling `safeFetch` applied, kept now that it is gone. */
 const OVERPASS_MAX_BYTES = 8_000_000;
 
 export interface IngestOutcome {
   territory: string;
+  /**
+   * Whether this run finished the town, or only moved it along.
+   *
+   * FALSE MEANS NOTHING WAS WRITTEN AND NOTHING MAY BE STAMPED. A town is
+   * four Overpass classes and they no longer have to arrive in one tick — see
+   * `OVERPASS_PHASE_BUDGET_MS`. An incomplete run is a success that got part
+   * of the way; the caller must leave `last_compiled_at` alone so the same
+   * town is picked again next tick and carries on.
+   */
+  complete: boolean;
+  /** Which classes are in hand and which are still owed, when incomplete. */
+  progress?: { fetched: string[]; remaining: string[] };
   /**
    * Whether residents can see this town yet.
    *
@@ -511,43 +579,92 @@ async function askOverpass(query: string): Promise<OverpassElement[]> {
  * truncation gives, and a run that hides it is the bug all over again.
  */
 async function fetchTown(
+  slug: string,
   lat: number,
   lng: number,
   radiusMetres: number,
-): Promise<{ elements: OverpassElement[]; truncated: string[] }> {
-  const counts: Record<string, number> = {};
-  const collected: OverpassElement[] = [];
+): Promise<{
+  elements: OverpassElement[];
+  truncated: string[];
+  /** False when classes remain; the caller must not write or stamp anything. */
+  complete: boolean;
+  fetched: string[];
+  remaining: string[];
+}> {
   const startedAt = Date.now();
-  const done: string[] = [];
+  const queries = overpassClassQueries(lat, lng, radiusMetres);
+
+  /* What an earlier tick already got, if anything still usable. */
+  const held = await readPartial(slug, radiusMetres);
+  const classes: Record<string, OverpassElement[]> = { ...(held?.classes ?? {}) };
+  const fetchedBefore = Object.keys(classes);
 
   // Sequentially, not in parallel: this is a shared free endpoint and four
   // simultaneous queries from one caller is not the courtesy its terms ask
   // for.
-  for (const { className, query } of overpassClassQueries(lat, lng, radiusMetres)) {
+  for (const { className, query } of queries) {
+    if (classes[className]) continue;
+
     /*
-     * Checked BEFORE starting a class, not after. Starting a 90-second query
+     * Checked BEFORE starting a class, not after. Beginning a 90-second query
      * with ten seconds of budget left is how a run gets killed by the runtime
      * instead of reporting, and a killed run leaves a `running` row and no
      * explanation at all.
+     *
+     * Stopping here is not a failure. What has been fetched is saved below and
+     * the next tick carries on from it.
      */
-    const spent = Date.now() - startedAt;
-    if (spent > OVERPASS_PHASE_BUDGET_MS) {
-      throw new Error(
-        `Overpass is answering too slowly to finish this town in one run: `
-        + `${Math.round(spent / 1000)}s spent on ${done.length} of 4 classes `
-        + `(${done.join(", ") || "none"}) before ${className}. `
-        + `It answers, but not fast enough to compile a whole town in one tick.`,
-      );
-    }
-    const elements = await askOverpass(query);
-    counts[className] = elements.length;
-    collected.push(...elements);
-    done.push(className);
+    if (Date.now() - startedAt > OVERPASS_PHASE_BUDGET_MS) break;
+
+    classes[className] = await askOverpass(query);
+  }
+
+  const fetched = queries.map((q) => q.className).filter((c) => classes[c]);
+  const remaining = queries.map((q) => q.className).filter((c) => !classes[c]);
+
+  if (remaining.length) {
+    /*
+     * Saved, so the next tick starts where this one stopped. `startedAt` is
+     * the moment the FIRST class of this town was fetched, not now — otherwise
+     * a town that gains one class per tick would never look stale and could
+     * stitch together data from days apart.
+     */
+    await kv.set(partialKey(slug), {
+      radiusMetres,
+      startedAt: held?.startedAt ?? new Date().toISOString(),
+      classes,
+    } satisfies PartialTown);
+
+    return {
+      elements: [],
+      truncated: [],
+      complete: false,
+      fetched,
+      remaining,
+    };
+  }
+
+  /* Whole. Clear the scratch space before anything can fail downstream and
+     leave it behind to be resumed into a town that is already compiled. */
+  await kv.del(partialKey(slug)).catch(() => {});
+
+  const counts: Record<string, number> = {};
+  const collected: OverpassElement[] = [];
+  for (const { className } of queries) {
+    const got = classes[className] ?? [];
+    counts[className] = got.length;
+    collected.push(...got);
   }
 
   // A feature can answer two classes — a bakery that bakes on site is both
   // `shop` and `craft` — so identity is OSM's own type and id.
-  return { elements: dedupeOsmElements(collected), truncated: truncatedClasses(counts) };
+  return {
+    elements: dedupeOsmElements(collected),
+    truncated: truncatedClasses(counts),
+    complete: true,
+    fetched,
+    remaining: [],
+  };
 }
 
 /**
@@ -632,6 +749,7 @@ export async function ingestTerritory(
 ): Promise<IngestOutcome> {
   const outcome: IngestOutcome = {
     territory: territorySlug,
+    complete: false,
     found: 0, outsideTerritory: 0, notListable: 0, duplicates: 0,
     created: 0, filled: 0, untouched: 0, uncategorised: 0, categorised: 0,
     truncated: [],
@@ -677,12 +795,29 @@ export async function ingestTerritory(
   }
   outcome.status = String(territory.status || '');
 
-  const aliases = await aliasIndex(sb);
-  const { elements, truncated } = await fetchTown(
+  const { elements, truncated, complete, fetched, remaining } = await fetchTown(
+    territorySlug,
     Number(territory.center_lat),
     Number(territory.center_lng),
     options.radiusMetres ?? 6000,
   );
+
+  /*
+   * PART OF THE WAY IS NOT FAILURE, AND IT IS NOT DONE EITHER.
+   *
+   * Returned before a single listing is touched. Writing a town from two of
+   * its four classes would produce a directory missing every office and every
+   * amenity, looking complete because every listing in it is real — the same
+   * shape of fault as the truncation that cost Manchester 431 features.
+   */
+  if (!complete) {
+    outcome.complete = false;
+    outcome.progress = { fetched, remaining };
+    return outcome;
+  }
+
+  const aliases = await aliasIndex(sb);
+  outcome.complete = true;
   outcome.found = elements.length;
   outcome.truncated = truncated;
 

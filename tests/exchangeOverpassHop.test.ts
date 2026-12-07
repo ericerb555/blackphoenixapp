@@ -98,15 +98,118 @@ test('the Overpass phase has a budget smaller than four query timeouts', () => {
 
   /* And it is checked BEFORE starting a class: beginning a 90-second query
      with ten seconds left is how a run gets killed instead of reporting. */
-  const loop = src.slice(src.indexOf('for (const { className, query } of overpassClassQueries'));
+  const loop = src.slice(src.indexOf('for (const { className, query } of queries)'));
   const beforeAsk = loop.slice(0, loop.indexOf('await askOverpass'));
   assert.match(beforeAsk, /OVERPASS_PHASE_BUDGET_MS/);
 });
 
-test('running out of budget names what it got, not just that it failed', () => {
-  /* "It answers, but not fast enough" is a different problem from "it refused
-     us", and the next person needs to be sent to the right one. */
-  const msg = src.slice(src.indexOf('Overpass is answering too slowly'));
-  assert.match(msg.slice(0, 500), /of 4 classes/);
-  assert.match(msg.slice(0, 500), /done\.join/);
+test('running out of budget STOPS the tick rather than failing it', () => {
+  /*
+   * This threw when it first landed, which was wrong: a tick that fetched two
+   * of four classes did its work and should say so. Throwing made the run a
+   * failure, put the Exchange on the needs-you list for working correctly, and
+   * threw away the two classes it had paid 90 seconds for.
+   *
+   * Now it breaks, saves, and reports progress. Only an actual error is an
+   * error.
+   */
+  const loop = src.slice(src.indexOf('for (const { className, query } of queries)'));
+  const budgetCheck = loop.slice(loop.indexOf('OVERPASS_PHASE_BUDGET_MS'));
+  assert.match(budgetCheck.slice(0, 80), /break;/, 'the budget must stop the loop, not throw');
+  assert.equal(
+    src.includes('Overpass is answering too slowly'), false,
+    'the old throw-on-budget message should be gone, not left beside the new path',
+  );
+});
+
+/* ── a town now compiles across ticks, and that has sharp edges ───────────── */
+
+/**
+ * WHY THIS CHANGED. Overpass answers each of Hudson's four class queries in 34
+ * to 70 seconds, measured. Four in series is three to five minutes, longer
+ * than an edge function lives — so compiling a town atomically needed four
+ * consecutive fast answers from a free endpoint that rarely gives one. Hudson
+ * and Windham never compiled once in eleven weeks.
+ *
+ * Now a tick fetches what fits in 90 seconds, saves it, and the next tick
+ * carries on. The edges below are the ones that would corrupt a town rather
+ * than merely fail it, which is why each is asserted.
+ */
+
+test('an incomplete tick writes nothing and stamps nothing', () => {
+  /*
+   * THE EDGE THAT MATTERS MOST. Writing a town from two of its four classes
+   * produces a directory missing every office and every amenity, looking
+   * complete because every listing in it is real — the same shape of fault as
+   * the truncation that cost Manchester 431 features.
+   *
+   * And the stamp IS the queue mechanism: an unstamped town stays
+   * never-compiled, so pickTownToRefresh keeps it at the front and the next
+   * tick adds the next class. Stamping early would mark Hudson compiled with
+   * nothing written at all.
+   */
+  const ingest = readFileSync('supabase/functions/server/exchangeIngestRun.ts', 'utf8');
+  const fn = ingest.slice(ingest.indexOf('export async function ingestTerritory'));
+  const beforeAliases = fn.slice(0, fn.indexOf('const aliases = await aliasIndex'));
+  assert.match(beforeAliases, /if \(!complete\)/, 'the early return must precede any listing work');
+  assert.match(beforeAliases, /return outcome;/);
+
+  const routes = readFileSync('supabase/functions/server/exchangeUpkeepRoutes.tsx', 'utf8');
+  const run = routes.slice(routes.indexOf('const outcome = await ingestTerritory'));
+  const guard = run.indexOf('if (!outcome.complete)');
+  /* The UPDATE, not the words — `last_compiled_at` also appears in the comment
+     explaining why it is not stamped, which sits above the guard and made the
+     first version of this assertion fail against correct code. */
+  const stamp = run.indexOf('.update({ last_compiled_at');
+  assert.ok(guard > -1, 'the upkeep tick must check completeness');
+  assert.ok(guard < stamp, 'the completeness guard must come BEFORE the stamp');
+});
+
+test('a resumed town must match on radius, or start again', () => {
+  /* A different radius is a different question. Mixing the answers compiles a
+     town out of two different areas, which no count would reveal. */
+  const ingest = readFileSync('supabase/functions/server/exchangeIngestRun.ts', 'utf8');
+  const readFn = ingest.slice(ingest.indexOf('async function readPartial'));
+  assert.match(readFn.slice(0, 900), /radiusMetres\) !== Number\(radiusMetres\)/);
+});
+
+test('half-finished progress goes stale rather than being stitched together', () => {
+  /* Otherwise a town abandoned mid-way is compiled from this morning's data
+     and tonight's, and nothing in the result says so. */
+  const ingest = readFileSync('supabase/functions/server/exchangeIngestRun.ts', 'utf8');
+  assert.match(ingest, /PARTIAL_STALE_AFTER_MS/);
+  const readFn = ingest.slice(ingest.indexOf('async function readPartial'));
+  assert.match(readFn.slice(0, 900), /age > PARTIAL_STALE_AFTER_MS/);
+});
+
+test('the saved startedAt is the first class fetched, not the latest tick', () => {
+  /*
+   * If each tick reset the clock, a town gaining one class per tick would
+   * never look stale and the staleness check above would never fire — the
+   * guard would exist and do nothing.
+   */
+  const ingest = readFileSync('supabase/functions/server/exchangeIngestRun.ts', 'utf8');
+  const save = ingest.slice(ingest.indexOf('await kv.set(partialKey(slug)'));
+  assert.match(save.slice(0, 300), /startedAt: held\?\.startedAt \?\? new Date\(\)\.toISOString\(\)/);
+});
+
+test('the scratch space is cleared before the listing work can fail', () => {
+  /* Left behind, it would later be resumed into a town that is already
+     compiled. */
+  const ingest = readFileSync('supabase/functions/server/exchangeIngestRun.ts', 'utf8');
+  const del = ingest.indexOf('kv.del(partialKey(slug))');
+  const ret = ingest.indexOf('complete: true');
+  assert.ok(del > -1 && ret > -1 && del < ret, 'the clear must happen before the complete return');
+});
+
+test('a partial tick does not read as an empty town', () => {
+  /* "0 new, 0 filled in" is the exact sentence that made eleven weeks of
+     failure look like eleven weeks of an empty town. */
+  const upkeep = readFileSync('supabase/functions/server/exchangeUpkeep.ts', 'utf8');
+  const describe = upkeep.slice(upkeep.indexOf('export function describeRun'));
+  const progressBranch = describe.indexOf('run.progress');
+  const counts = describe.indexOf("`${run.created ?? 0} new`");
+  assert.ok(progressBranch > -1, 'describeRun must know about progress');
+  assert.ok(progressBranch < counts, 'progress must be reported BEFORE the zeroed counts');
+  assert.match(describe, /feature classes fetched/);
 });

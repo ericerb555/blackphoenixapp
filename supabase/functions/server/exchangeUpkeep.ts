@@ -200,6 +200,19 @@ export interface UpkeepRun {
   status?: string;
   error?: string;
   ms?: number;
+  /**
+   * Set when the tick moved a town along without finishing it.
+   *
+   * A town is four Overpass classes and they answer in 34 to 70 seconds each,
+   * so they no longer have to arrive in one tick. Present means NOTHING was
+   * written and `last_compiled_at` was deliberately left alone, so the same
+   * town is picked again next tick and carries on from here.
+   *
+   * Absent on a run that finished, which is how `describeRun` tells them
+   * apart. A run with `progress` and a run with `created` are different
+   * events and must never read alike.
+   */
+  progress?: { fetched: string[]; remaining: string[] };
 }
 
 /** A sentence for the screen, from a run record. */
@@ -207,6 +220,23 @@ export function describeRun(run: UpkeepRun | null | undefined): string {
   if (!run) return 'The Exchange refresh has never run.';
   if (!run.ok) return `Last run failed: ${run.error || 'no reason recorded'}.`;
   if (!run.town) return `Last tick did nothing: ${run.why}`;
+
+  /*
+   * PART OF THE WAY, SAID AS SUCH.
+   *
+   * Checked before the counts below, because those are all zero on a tick
+   * like this and "0 new, 0 filled in" would read as a town that holds
+   * nothing — which is exactly the sentence that made eleven weeks of
+   * failure look like eleven weeks of an empty town.
+   */
+  if (run.progress) {
+    const got = run.progress.fetched ?? [];
+    const owed = run.progress.remaining ?? [];
+    const total = got.length + owed.length;
+    return `${run.town}: ${got.length} of ${total} feature classes fetched`
+      + `${got.length ? ` (${got.join(', ')})` : ''}, still to get ${owed.join(', ') || 'none'}. `
+      + 'Nothing is written until all of them are in, and the next tick carries on from here.';
+  }
 
   const parts = [
     `${run.created ?? 0} new`,

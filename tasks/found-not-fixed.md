@@ -129,12 +129,37 @@ six-minute run, which is longer than an edge function lives — and a run killed
 by the runtime reports *nothing*, leaving the scheduled-run row saying
 `running` and no entry in the private log.
 
-**STILL NOT FIXED, and it needs a decision rather than a patch.** Even with a
-working endpoint, four classes at 34-70 seconds each cannot reliably compile a
-town inside one tick. The real answer is one class per tick with progress
-stored, so a town fills over four hours instead of needing four consecutive
-fast answers. That is a change to how `ingestTerritory` is driven and wants
-Eric's go-ahead, not a quiet rewrite.
+**DONE, 2026-12-06, on Eric's go-ahead — "fix it".** A town no longer has to
+compile in one tick. Each tick fetches whatever fits in 90 seconds, saves the
+raw elements under `exchange:ingest:partial:<slug>`, and the next tick carries
+on; nothing is written and `last_compiled_at` is not stamped until all four
+classes are in hand. Hudson therefore fills over two to four hourly ticks
+instead of needing four consecutive fast answers from a busy free endpoint.
+
+The stamp IS the queue mechanism, which is what makes this work with no new
+scheduling: an unstamped town stays never-compiled, `pickTownToRefresh` keeps
+it at the front (never-compiled first, slug as tie-break, so `hudson-nh`
+before `windham-nh`), and the next tick picks the same town again.
+
+Four edges that would corrupt a town rather than merely fail it, each asserted
+in `tests/exchangeOverpassHop.test.ts`:
+
+- **Nothing is written while incomplete.** A town built from two of four
+  classes has no offices and no amenities and looks finished, because every
+  listing in it is real — the shape of fault that cost Manchester 431
+  features.
+- **A resumed town must match on radius**, or it starts again. Mixing answers
+  compiles a town out of two different areas and no count reveals it.
+- **Progress goes stale after six hours** rather than being stitched together
+  from this morning and tonight.
+- **The saved `startedAt` is the first class fetched, not the latest tick** —
+  otherwise a town gaining one class an hour never looks stale and the
+  staleness guard above would exist and never fire.
+
+A partial tick is a SUCCESS and says "2 of 4 feature classes fetched (shop,
+craft), still to get office, amenity". It is reported before the counts,
+because "0 new, 0 filled in" is the exact sentence that made eleven weeks of
+failure look like eleven weeks of an empty town.
 
 **And the mirrors are not the way out** — see the `overpass.osm.ch` warning
 below, which this confirmed again the hard way: `overpass.kumi.systems` and
