@@ -176,7 +176,26 @@ constants are deleted last.
       and what the legacy checkout compares against. The catalogue stores cents,
       so that conversion happens once, in one place — it is a factor of a
       hundred in either direction if it is done twice or not at all.
-- [ ] **U3b. Selling an add-on.** Catalogue add-ons are deliberately NOT offered
+- [x] **U3b. Selling an add-on. DONE — and this entry misled a session on
+      2026-12-06 before anybody noticed.** `POST /plan-add-on` adds a line item
+      to the subscription somebody already has instead of opening a second one;
+      the tier stays in line item zero, `bp_tier_id` is never touched, and the
+      same call updates the subscription's `bp_add_ons` metadata so the
+      `customer.subscription.updated` event carries the purchase the webhook
+      then writes to `addOnIds`. Proration is `create_prorations` deliberately.
+      `SubscriptionAddOnsPanel` is mounted in the vendor and advertiser portals
+      and posts to it.
+
+      **What is left is not code.** Every add-on record is `active: false` with
+      no Stripe price, so the panel tells customers "There are no add-ons
+      published for your plan yet". Creating the price and switching it on is a
+      button in Pricing and Packages, and a pricing decision rather than an
+      engineering one.
+
+      The original text is kept below because the REASONING in it is still the
+      reason the route is shaped as it is — just not a reason it is unbuilt.
+
+      <s>Catalogue add-ons are deliberately NOT offered</s>
       for purchase yet, and the reason is the grant model rather than effort. A
       checkout started from this panel ends at the webhook, which reads
       `bp_tier_id` off the subscription and writes the entitlement grant from

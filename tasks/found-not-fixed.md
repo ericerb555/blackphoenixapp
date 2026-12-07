@@ -2390,19 +2390,38 @@ more. (An earlier note of mine said "the content centre cannot be bought at
 all", which overstated it — the screen is open; the capacity is what is
 unsold.)
 
-### Why it is stuck, which is already written down
+### CORRECTED, 2026-12-06, hours after the above was written
 
-`tasks/plan-catalogue-unification.md`, U3b: catalogue add-ons are deliberately
-not offered for purchase, and the blocker is the grant model rather than
-effort. A checkout from the plan panel ends at the webhook, which reads
-`bp_tier_id` off the subscription and writes the entitlement grant from it.
-Send an add-on down that path and **the grant lands pointing at the add-on, so
-somebody buying a top-up would lose the record of which plan they are on** —
-they pay for an extra and lose their tier.
+**The paragraph that was here was wrong, and it was wrong in the expensive
+direction: it would have had somebody commission a build that already exists.**
+It said, following U3b, that add-ons could not be sold because a checkout would
+make the webhook overwrite the tier, and that it needed Stripe
+subscription-item work.
 
-Doing it properly means adding a line item to the subscription they already
-have rather than opening a second one: Stripe subscription-item work, plus a
-decision about what the grant should then say.
+That work is **done**. `POST /plan-add-on` adds a line item to the subscription
+somebody already has rather than opening a second one — its own header says
+"the answer is not a safer checkout, it is not opening one". The tier stays in
+line item zero, `bp_tier_id` is never touched, the subscription's `bp_add_ons`
+metadata is updated in the same call so the `customer.subscription.updated`
+event carries the purchase, and the webhook reads `bp_add_ons` and writes
+`addOnIds` onto the grant. Proration is Stripe's `create_prorations` on
+purpose, so somebody adding on-call at 2am is not charged in that moment.
+
+It is reachable, too: `SubscriptionAddOnsPanel` is mounted in the vendor and
+advertiser portals and posts to that route.
+
+**So nothing is blocked and nothing needs building.** What customers see today
+is that panel saying "There are no add-ons published for your plan yet",
+because all 24 records are `active: false` with no Stripe price.
+
+### What it actually takes, which is not an engineering project
+
+Create the Stripe price for each add-on and switch it on. Pricing and Packages
+already has those buttons — U2b added them so an add-on can be priced exactly
+the way a tier can, through one handler parameterised by kind.
+
+That is Eric's to do, or to ask for: it decides what the business charges, and
+it creates real objects in Stripe. Nothing in the code is waiting on anybody.
 
 ### The small untidy thing beside it
 
@@ -2419,13 +2438,12 @@ session down the wrong path for a while.
 **Removing them is a write to live catalogue data and needs Eric's go-ahead.
 Do not delete them on the strength of this entry.**
 
-### What to tell Eric, if he asks what it would take
+### The one decision left
 
-Two decisions and one piece of Stripe work, in this order:
+Whether to sell this capacity, and at what figure. The $79 / $199 / $499 rungs
+were carried across from the old content tiers verbatim — nothing was repriced
+when they became add-ons — so they are last year's numbers rather than a
+decision anybody has taken recently. Eric's own rule is market average for New
+Hampshire plus ten percent, which nobody has applied to these.
 
-1. Whether add-on capacity should be sold at all yet, given U3b.
-2. If yes: the subscription-item work, so an add-on joins the subscription
-   somebody already has instead of opening a second one, and a decision about
-   what the grant records when it does.
-3. Only then do the Stripe prices get created and the records switched on —
-   through Pricing and Packages, which already has the buttons for it.
+Everything downstream of that decision is built.
