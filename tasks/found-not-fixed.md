@@ -2562,3 +2562,53 @@ is a decision about how that business sounds, not a mechanical step.
 unbriefed mid-change, and it is logged every time it happens. Once the screens
 send a company, `content_studio:brand_kit` has no readers and can be deleted —
 check the logs for "named no company" before deleting it.
+
+---
+
+## Twelve agents are stoppable but invisible — 2026-12-07
+
+Found while closing the kill-switch gaps Eric asked for: *"lets put a kill
+swich in to protect from ai also i dont want my buisness to be leaked out of
+this app."*
+
+**The protection is fine.** Each of these goes through `recordedAnthropic` or
+`recordedOpenAIFetch`, which assert `assertAiAllowed` before the request
+leaves, so a global stop halts every one of them.
+
+**What they are not is visible.** They write `ai_call_log` rows under names
+`agentRegistry.ts` does not declare, so `agent_registry` under-reports, asking
+Phoenix "what agents do we have" still misses them, and none can be stopped by
+name rather than globally:
+
+    advertising        bid-intake        content-studio    creative-studio
+    house-capture      marketplace       page-pilot        plan-catalog
+    project-vision     property-inspections                seo-engine
+    store-ai-pricing
+
+**Seven of the twelve already have a resolved route**, read off their router
+mounts:
+
+| agent | route |
+|---|---|
+| advertising | `/make-server-3eae23a6/advertising/images/generate` |
+| creative-studio | `/make-server-3eae23a6/creative-studio/generate` |
+| plan-catalog | `/make-server-3eae23a6/plan-draft` |
+| project-vision | `/make-server-3eae23a6/project-vision/analyze` |
+| property-inspections | `/make-server-3eae23a6/inspection-plan/:id` |
+| bid-intake | `/make-server-3eae23a6/bid-intake/read` |
+| house-capture | mount + `/analyze` — mount still to confirm |
+
+The remaining five — `content-studio`, `marketplace`, `page-pilot`,
+`seo-engine`, `store-ai-pricing` — mount their routers in ways the scan did
+not resolve and need reading by hand.
+
+**Not guessed, deliberately.** A wrong route in the registry is worse than a
+missing one: `delegable` resolves the route from this file and never from the
+model, so a wrong entry sends Phoenix into a 404 and the failure reads as the
+agent being broken.
+
+**The gate is shut behind them.** `tests/noModelCallEscapesTheKillSwitch.test.ts`
+carries these twelve as a named baseline and fails on a thirteenth, and fails
+again if one is declared without being struck off the list. Shrink it, never
+grow it.
+

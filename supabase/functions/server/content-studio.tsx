@@ -1068,7 +1068,9 @@ async function speakBeat(text: string, voice: string): Promise<string | null> {
   if (!key || !text.trim()) return null;
   for (const model of ["gpt-4o-mini-tts", "tts-1"]) {
     try {
-      const res = await fetch("https://api.openai.com/v1/audio/speech", {
+      const res = await recordedOpenAIFetch(
+        { agent: "content-studio", operation: "read a script aloud", bucket: "ai" },
+        "https://api.openai.com/v1/audio/speech", {
         method: "POST",
         headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
         body: JSON.stringify({ model, voice, input: text.slice(0, 4000), response_format: "mp3" }),

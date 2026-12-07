@@ -1172,7 +1172,9 @@ videoStudioRouter.post("/video-studio/voiceover", async (c) => {
     if (!text) return c.json({ success: false, error: "Narration text is required." }, 400);
     const voice = OPENAI_VOICES.includes(String(body.voice)) ? String(body.voice) : "nova";
 
-    const aiRes = await fetch("https://api.openai.com/v1/audio/speech", {
+    const aiRes = await recordedOpenAIFetch(
+      { agent: "video-studio", operation: "narrate a video", bucket: "ai" },
+      "https://api.openai.com/v1/audio/speech", {
       method: "POST",
       headers: { Authorization: `Bearer ${openaiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({ model: "tts-1", voice, input: text, response_format: "mp3" }),

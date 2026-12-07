@@ -305,6 +305,43 @@ export const AGENTS: readonly DeclaredAgent[] = [
       + 'again would let him delegate to himself by another name.',
   },
 
+  /* ── The rental portal's three, brought under the kill switch 2026-12-07. ─ */
+  /*
+   * These were calling OpenAI with a bare `fetch`: no kill switch, and no
+   * ledger row. Eric could neither stop them nor see that they had run, and
+   * what they send is not trivial — property photographs, a full lease, the
+   * names and rent and deposit on it. They now go through
+   * `recordedOpenAIFetch` like everything else, which asserts the switch
+   * before the call and records what was sent.
+   *
+   * Declared here in the same change, because adding a new agent name to the
+   * ledger without declaring it is how the drift fixed earlier today began.
+   */
+  {
+    agent: 'rental-condition-reader', domain: 'design',
+    does: 'Assesses a rental property’s condition from its photographs.',
+    route: '/landlord/properties/:id/analyze', ui: ['LandlordPortalView'], state: 'live',
+    note: 'Sends the property photographs themselves. Not delegable: it reads somebody’s '
+      + 'home and returns a judgement about its condition.',
+  },
+  {
+    agent: 'lease-drafter', domain: 'money',
+    does: 'Drafts a residential lease, and revises one section of an existing one.',
+    /* Two routes, one agent: `/draft` writes a lease and
+       `/leases/regenerate-section` rewrites one section of it. */
+    route: '/landlord/leases/draft', ui: ['LandlordLeaseManager'], state: 'live',
+    note: 'SENDS THE WHOLE LEASE, including the parties, the rent and the deposit. Not '
+      + 'delegable: a lease is an agreement between two people and a model must not be '
+      + 'asked to alter one on anybody’s behalf without them reading it.',
+  },
+  {
+    agent: 'rent-analyst', domain: 'money',
+    does: 'Reports current market rental rates for an area.',
+    route: '/landlord/market-rent', ui: ['MarketRentWidget'], state: 'live',
+    note: 'Sends an address and nothing about a tenant. The figures are a model’s '
+      + 'recollection, not a market feed — treat them as a starting point to check.',
+  },
+
   /* ── Built, and nothing calls it. ──────────────────────────────────────── */
   {
     agent: 'bid-router', domain: 'bids',
