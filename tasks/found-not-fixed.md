@@ -2447,3 +2447,61 @@ decision anybody has taken recently. Eric's own rule is market average for New
 Hampshire plus ten percent, which nobody has applied to these.
 
 Everything downstream of that decision is built.
+
+---
+
+## The Content Library is per company; the Content Studio is not — 2026-12-06
+
+Eric, confirming the shape of the platform: *"yes this has multiple companies"*.
+Production holds **three**, and they are not test rows:
+
+| company_id | name | where | content pieces |
+|---|---|---|---|
+| `company_1779134832918_fmecvpu0y` | The Black Phoenix Company | Salem, NH | 3 |
+| `company_1781371229574_a03bpsenj` | The Black Phoenix Company | Boston, MA | 0 |
+| `company_1779134613265_5c5gi7cde` | Black Phoenix Builds | Salem, NH | 0 |
+
+### The inconsistency
+
+`cms:piece:` records carry a `company_id`, and `/content-pieces` refuses to
+answer without one — it returns `[]` rather than everything, which is the right
+way round. So the Content Library is properly multi-tenant.
+
+`content-studio.tsx` is not. Three global keys, no company anywhere in them:
+
+```
+content_studio:brand_kit     the voice, audience, rules and palette
+content_studio:pack:<id>     every generated content pack
+content_studio:plan          the 30-day calendar
+```
+
+So all three companies share one brand voice, one pack shelf and one calendar.
+The brand kit is the one that bites: `loadBrandContext()` feeds it into the
+reel writer, the composer, the SEO Engine and Creative Studio, so **whichever
+company you are in, the output is written in the voice of whoever edited the
+kit last.** Two of these companies have the same name and different cities, so
+the mix-up would not even look obviously wrong on screen.
+
+### Said plainly, because I caused half of it
+
+On 2026-12-06 I wrote a brand kit for the Salem company at Eric's request. It
+is global, so Boston and Black Phoenix Builds are now also being written in
+Salem's voice. That is an improvement on the generic fallback they had before —
+`"No brand kit set; use a clean, professional, confident tone"` — but it is not
+correct, and it is only invisible while nobody generates from the other two.
+
+### What fixing it needs, and why it is not done here
+
+A decision first: **does each company get its own brand voice, pack shelf and
+calendar, or is there one house voice for all three?** Both are defensible —
+Black Phoenix Builds may genuinely be the same brand — and it is Eric's call,
+not a mechanical one.
+
+If per company, the work is: key them `content_studio:<companyId>:brand_kit`
+and so on, read the company from the request the way `/content-pieces`
+already does, and migrate the existing global kit to the Salem company. The
+migration is one record today, so this is the cheapest it will ever be.
+
+**Needs Eric's go-ahead before any key is moved** — re-keying a live record
+is a write to company data, and getting it wrong leaves every generator
+unbriefed again.
