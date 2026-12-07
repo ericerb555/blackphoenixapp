@@ -27,6 +27,8 @@ import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { trustedRole } from "./trustedRole.ts";
 import { recordedOpenAIFetch } from "./aiLedger.ts";
+/* Receipts and note photographs are private now; a browser needs a signed link. */
+import { signMediaValues } from "./mediaSigning.ts";
 
 const router = new Hono();
 
@@ -86,6 +88,64 @@ const ALLOWED_KEY = new RegExp(
   + '|(?:time_entries|purchases|materials|job_folders|job_activity_logs|notes)_[A-Za-z0-9_-]{1,64})$',
 );
 
+
+/**
+ * Mint readable links for job media that is no longer world-readable.
+ *
+ * Receipts and note photographs used to go to a PUBLIC bucket, which meant a
+ * stored value was a working link for ever and for anybody — proved by
+ * request on 2026-12-07, HTTP 200 and 1.8MB of JPEG with no credentials. New
+ * uploads go to `make-57095a78-private` and are stored as
+ * `storage://bucket/path`, so they need signing before a browser can show
+ * them.
+ *
+ * NOTHING IS MIGRATED, AND NOTHING NEEDS TO BE. `parseStoredMedia` returns
+ * null for any bucket that is not on the private list, and `signMediaValues`
+ * leaves those values exactly as they are — so the receipts already holding
+ * public URLs keep opening while every new one is private and expires in an
+ * hour. The same trick let the project-photo buckets go private without
+ * rewriting thousands of records.
+ */
+async function signJobMedia(entries: any[]): Promise<any[]> {
+  /* The service role, because signing an object requires reaching storage;
+     this route has already proved the caller is staff. */
+  const sb = createClient(
+    Deno.env.get("SUPABASE_URL") || "",
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "",
+    { auth: { persistSession: false } },
+  );
+
+  return await Promise.all(entries.map(async (entry: any) => {
+    const key = String(entry?.key || "");
+    const value = entry?.value;
+    if (!Array.isArray(value)) return entry;
+
+    /* Purchases carry `receiptUrl` plus the newer `receiptUrls`; notes carry
+       one `photoUrl`. Named rather than walked generically, so a field added
+       later is a deliberate decision rather than a silent signing. */
+    const fields = key.startsWith("purchases_")
+      ? ["receiptUrl", "receiptUrls"]
+      : key.startsWith("notes_") ? ["photoUrl"] : [];
+    if (!fields.length) return entry;
+
+    const rows = await Promise.all(value.map(async (row: any) => {
+      if (!row || typeof row !== "object") return row;
+      const next: any = { ...row };
+      for (const field of fields) {
+        const held = next[field];
+        if (Array.isArray(held)) {
+          next[field] = await signMediaValues(sb, held);
+        } else if (typeof held === "string" && held) {
+          next[field] = (await signMediaValues(sb, [held]))[0];
+        }
+      }
+      return next;
+    }));
+
+    return { ...entry, value: rows };
+  }));
+}
+
 router.get("/make-server-3eae23a6/job-financials/snapshot", async (c) => {
   if (!await isStaff(c)) {
     // Empty rather than an error: this is the company's costing, and confirming
@@ -96,7 +156,7 @@ router.get("/make-server-3eae23a6/job-financials/snapshot", async (c) => {
   try {
     const rows = (await kv.getByPrefix(PREFIX)) || [];
     const entries = rows.filter((r: any) => r && typeof r.key === "string");
-    return c.json({ success: true, entries });
+    return c.json({ success: true, entries: await signJobMedia(entries) });
   } catch (err) {
     console.log("Error loading job-financials snapshot:", err);
     return c.json({ success: false, error: String(err) }, 500);
