@@ -36,6 +36,8 @@
  * audited rather than remembered.
  */
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
+/* Where a half-fetched town waits between ticks. See `partialKey`. */
+import * as kv from "./kv_store.tsx";
 import {
   osmToRegistryRecord,
   osmCoordinates,
@@ -66,6 +68,59 @@ import {
 const OVERPASS_VIA = "https://api.theblackphoenixcompany.com/__osm/interpreter";
 
 /**
+ * Overpass itself, used ONLY when the hop above fails in the one way that is
+ * about the hop rather than about Overpass.
+ *
+ * MEASURED 2026-12-06, after eleven weeks in which Hudson and Windham never
+ * compiled and every tick recorded "Overpass refused 521/522":
+ *
+ *   overpass-api.de, asked directly        200, 573 shops for Hudson, 46s
+ *   the same query again                   200, 34s / 52s / 63s / 70s
+ *   overpass-api.de response headers       `Server: nginx`, no `cf-ray`
+ *   the proxy hop, every tick              521 after ~0.5s, or 522 after ~39s
+ *
+ * Overpass IS NOT BEHIND CLOUDFLARE, so it cannot be the thing emitting 521 or
+ * 522 — and the Worker catches its own subrequest failures and answers 502
+ * ("Overpass could not be reached through the proxy"), so those codes are not
+ * the Worker either. They are Cloudflare's, for our own hostname, when the
+ * Worker does not finish. A query that takes 34 to 70 seconds cannot be held
+ * open through that hop; one that takes two can.
+ *
+ * So the recorded conclusion — "nothing is wrong with us, Overpass is at
+ * capacity" — was true on 2026-11-14 and is not what has been happening since.
+ * It reads identically from the outside, which is why it stood for weeks.
+ *
+ * WHY THE HOP IS STILL TRIED FIRST. It exists to add a User-Agent that this
+ * runtime was believed unable to send, and if that is still true a direct call
+ * earns a 406 and nothing else. Trying the proxy first keeps the working path
+ * working; the fallback only runs when the proxy has already failed in the
+ * Cloudflare way, where the alternative today is giving the town up for an
+ * hour. The ledger records which route answered, so this settles the open
+ * question in `found-not-fixed.md` with evidence instead of argument.
+ */
+const OVERPASS_DIRECT = "https://overpass-api.de/api/interpreter";
+
+/**
+ * One agent for the whole project, byte-identical to the Worker's.
+ *
+ * `cloudflare/origin-proxy.js` says why: Overpass rates and blocks by client,
+ * and two agents from one project is two things to be blocked for.
+ */
+const OVERPASS_AGENT =
+  "PhoenixExchange/1.0 (local business directory; contact blackphoenixbuilds@proton.me)";
+
+/**
+ * The statuses that mean "the hop broke", not "Overpass has an opinion".
+ *
+ * 520-524 are Cloudflare's own range and Overpass is not behind Cloudflare, so
+ * seeing one of these on the proxy path is positive evidence about the hop. A
+ * 429 or a 406 is NOT here on purpose: those are Overpass talking, and asking
+ * it again by a different door would be rude at best and get us blocked at
+ * worst.
+ */
+const HOP_BROKE = new Set([520, 521, 522, 523, 524]);
+
+/**
  * Proof to the Worker that the caller is us.
  *
  * Throws rather than sending an empty header. Without it the Worker answers
@@ -88,11 +143,98 @@ function edgeOriginSecret(): string {
 /** Overpass is slow by nature; this is the ceiling before we give the town up. */
 const OVERPASS_TIMEOUT_MS = 90_000;
 
+/**
+ * How long one TICK may spend asking Overpass, before it saves what it has and
+ * leaves the rest to the next tick.
+ *
+ * WHY A TOWN IS NO LONGER COMPILED IN ONE GO. Measured 2026-12-06: the same
+ * Hudson queries answered in 34, 46, 52, 63 and 70 seconds. Four of those in
+ * series is three to five minutes, which is longer than an edge function
+ * lives — so compiling a town atomically required four consecutive fast
+ * answers from a free endpoint that rarely gives one. Hudson and Windham never
+ * compiled once in eleven weeks.
+ *
+ * 90 seconds fits comfortably inside the runtime and leaves room for the
+ * listing writes on the tick that finishes. On a fast day it swallows two
+ * classes; on a slow one it gets one and that is still progress, which is the
+ * difference between this and what came before.
+ *
+ * A tick that runs out of budget is a SUCCESS, not a failure: it did its work
+ * and said how far it got. Only an error is an error.
+ */
+const OVERPASS_PHASE_BUDGET_MS = 90_000;
+
+/**
+ * Where a half-fetched town waits for the next tick.
+ *
+ * Raw OSM elements, by class, because the dedupe and the listing write have to
+ * see all four classes at once — a bakery that bakes on site answers both
+ * `shop` and `craft`, and identity is OSM's own type and id. Writing listings
+ * class by class would mean four partial passes over the same town and a
+ * second chance to create a duplicate of something we already hold.
+ *
+ * So the elements accumulate and NOTHING is written until the set is whole.
+ * Hudson's `shop` class is about 240KB of JSON; four classes is well within
+ * what a JSONB value holds.
+ */
+const partialKey = (slug: string) => `exchange:ingest:partial:${slug}`;
+
+/**
+ * How long a half-finished town may sit before it is started again.
+ *
+ * Six hours. Long enough for four hourly ticks to finish a town even if each
+ * only manages one class, short enough that a town abandoned mid-way — the
+ * radius changed, the run crashed, somebody compiled it by hand — is not
+ * stitched together from this morning's data and tonight's.
+ */
+const PARTIAL_STALE_AFTER_MS = 6 * 60 * 60 * 1000;
+
+interface PartialTown {
+  radiusMetres: number;
+  startedAt: string;
+  /** Class name to the raw elements it returned. */
+  classes: Record<string, OverpassElement[]>;
+}
+
+/** Null when there is nothing usable to resume — a fresh start is the answer. */
+async function readPartial(slug: string, radiusMetres: number): Promise<PartialTown | null> {
+  try {
+    const held = (await kv.get(partialKey(slug))) as PartialTown | null;
+    if (!held || typeof held !== "object" || !held.classes) return null;
+
+    /* A different radius is a different question, and mixing the answers would
+       produce a town compiled from two different areas. */
+    if (Number(held.radiusMetres) !== Number(radiusMetres)) return null;
+
+    const age = Date.now() - Date.parse(String(held.startedAt || ""));
+    if (!Number.isFinite(age) || age > PARTIAL_STALE_AFTER_MS) return null;
+
+    return held;
+  } catch {
+    /* Unreadable progress is the same as none: start again rather than fail
+       the tick over bookkeeping. */
+    return null;
+  }
+}
+
+
 /** The same size ceiling `safeFetch` applied, kept now that it is gone. */
 const OVERPASS_MAX_BYTES = 8_000_000;
 
 export interface IngestOutcome {
   territory: string;
+  /**
+   * Whether this run finished the town, or only moved it along.
+   *
+   * FALSE MEANS NOTHING WAS WRITTEN AND NOTHING MAY BE STAMPED. A town is
+   * four Overpass classes and they no longer have to arrive in one tick — see
+   * `OVERPASS_PHASE_BUDGET_MS`. An incomplete run is a success that got part
+   * of the way; the caller must leave `last_compiled_at` alone so the same
+   * town is picked again next tick and carries on.
+   */
+  complete: boolean;
+  /** Which classes are in hand and which are still owed, when incomplete. */
+  progress?: { fetched: string[]; remaining: string[] };
   /**
    * Whether residents can see this town yet.
    *
@@ -247,29 +389,91 @@ async function aliasIndex(sb: any): Promise<Map<string, string>> {
  * Being anonymous to a free service is also the thing its terms ask us not to
  * do — the hop keeps us identified, which is the point.
  */
-async function askOverpass(query: string): Promise<OverpassElement[]> {
+/** Which door the answer came through, for the record and for the message. */
+type Route = "proxy" | "direct";
+
+/**
+ * One attempt, against one route. Returns the response rather than throwing on
+ * a non-2xx, because deciding what a status MEANS is `askOverpass`'s job and
+ * the fallback depends on it.
+ */
+async function overpassAttempt(query: string, route: Route): Promise<Response> {
   const form = new URLSearchParams({ data: query }).toString();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OVERPASS_TIMEOUT_MS);
-  let res: Response;
   try {
-    res = await fetch(OVERPASS_VIA, {
+    return await fetch(route === "proxy" ? OVERPASS_VIA : OVERPASS_DIRECT, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        // The ONE header that matters on this hop, and the whole reason the hop
-        // exists. The agent is set by the Worker, which is allowed to.
-        "X-Edge-Auth": edgeOriginSecret(),
-        Accept: "application/json",
-      },
+      headers: route === "proxy"
+        ? {
+          "Content-Type": "application/x-www-form-urlencoded",
+          // The ONE header that matters on this hop, and the whole reason the
+          // hop exists. The agent is set by the Worker, which is allowed to.
+          "X-Edge-Auth": edgeOriginSecret(),
+          Accept: "application/json",
+        }
+        : {
+          "Content-Type": "application/x-www-form-urlencoded",
+          /*
+           * Set here because there is no Worker in this path to set it. If the
+           * runtime drops or overrides it, Overpass answers 406 and the run
+           * record says exactly that — which is the measurement the proxy was
+           * built on, finally taken.
+           */
+          "User-Agent": OVERPASS_AGENT,
+          Accept: "application/json",
+        },
       body: form,
       redirect: "error",
       signal: controller.signal,
     });
-  } catch (e: any) {
-    throw new Error(`Overpass refused: ${e?.message || "the request never completed"}`);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function askOverpass(query: string): Promise<OverpassElement[]> {
+  let res: Response;
+  let route: Route = "proxy";
+  try {
+    res = await overpassAttempt(query, "proxy");
+  } catch (e: any) {
+    throw new Error(`Overpass refused: ${e?.message || "the request never completed"}`);
+  }
+
+  /*
+   * THE FALLBACK, AND THE ONLY CASE IT COVERS.
+   *
+   * A Cloudflare-range status on the proxy path is evidence about the hop, not
+   * about Overpass — see OVERPASS_DIRECT. Overpass answers these same queries
+   * in 34 to 70 seconds when asked directly, so giving the town up for an hour
+   * on one of these is losing data we can have.
+   *
+   * ONE retry, not a loop: if the direct door also fails, that is worth
+   * recording rather than hammering a free endpoint over.
+   */
+  if (!res.ok && HOP_BROKE.has(res.status)) {
+    try {
+      const second = await overpassAttempt(query, "direct");
+      if (second.ok) {
+        console.log(
+          `[exchange] the Overpass proxy answered ${res.status}; the direct call answered ${second.status}`,
+        );
+        res = second;
+        route = "direct";
+      } else {
+        /* Keep the direct answer: its status is the more informative of the
+           two, and a 406 here is the measurement the proxy exists for. */
+        console.log(
+          `[exchange] proxy ${res.status}, direct ${second.status} — neither door answered`,
+        );
+        res = second;
+        route = "direct";
+      }
+    } catch {
+      /* The direct attempt never completed. Fall through reporting the
+         PROXY's status, which is what actually happened first. */
+    }
   }
 
   const text = (await res.text().catch(() => "")).slice(0, OVERPASS_MAX_BYTES);
@@ -345,7 +549,10 @@ async function askOverpass(query: string): Promise<OverpassElement[]> {
     const said = result.body
       ? ` It said: ${result.body.replace(/\s+/g, " ").trim().slice(0, 200)}`
       : "";
-    throw new Error(`Overpass refused${status}: ${detail}.${said}`);
+    /* Which door, because a failure through the proxy and a failure direct
+       send somebody to different files. */
+    const via = route === "direct" ? " (asked directly, the proxy having failed first)" : "";
+    throw new Error(`Overpass refused${status}: ${detail}.${said}${via}`);
   }
   // A 504 comes back as an HTML page, not JSON. Saying so plainly beats a
   // JSON parse error that reads like our bug.
@@ -372,25 +579,92 @@ async function askOverpass(query: string): Promise<OverpassElement[]> {
  * truncation gives, and a run that hides it is the bug all over again.
  */
 async function fetchTown(
+  slug: string,
   lat: number,
   lng: number,
   radiusMetres: number,
-): Promise<{ elements: OverpassElement[]; truncated: string[] }> {
-  const counts: Record<string, number> = {};
-  const collected: OverpassElement[] = [];
+): Promise<{
+  elements: OverpassElement[];
+  truncated: string[];
+  /** False when classes remain; the caller must not write or stamp anything. */
+  complete: boolean;
+  fetched: string[];
+  remaining: string[];
+}> {
+  const startedAt = Date.now();
+  const queries = overpassClassQueries(lat, lng, radiusMetres);
+
+  /* What an earlier tick already got, if anything still usable. */
+  const held = await readPartial(slug, radiusMetres);
+  const classes: Record<string, OverpassElement[]> = { ...(held?.classes ?? {}) };
+  const fetchedBefore = Object.keys(classes);
 
   // Sequentially, not in parallel: this is a shared free endpoint and four
   // simultaneous queries from one caller is not the courtesy its terms ask
   // for.
-  for (const { className, query } of overpassClassQueries(lat, lng, radiusMetres)) {
-    const elements = await askOverpass(query);
-    counts[className] = elements.length;
-    collected.push(...elements);
+  for (const { className, query } of queries) {
+    if (classes[className]) continue;
+
+    /*
+     * Checked BEFORE starting a class, not after. Beginning a 90-second query
+     * with ten seconds of budget left is how a run gets killed by the runtime
+     * instead of reporting, and a killed run leaves a `running` row and no
+     * explanation at all.
+     *
+     * Stopping here is not a failure. What has been fetched is saved below and
+     * the next tick carries on from it.
+     */
+    if (Date.now() - startedAt > OVERPASS_PHASE_BUDGET_MS) break;
+
+    classes[className] = await askOverpass(query);
+  }
+
+  const fetched = queries.map((q) => q.className).filter((c) => classes[c]);
+  const remaining = queries.map((q) => q.className).filter((c) => !classes[c]);
+
+  if (remaining.length) {
+    /*
+     * Saved, so the next tick starts where this one stopped. `startedAt` is
+     * the moment the FIRST class of this town was fetched, not now — otherwise
+     * a town that gains one class per tick would never look stale and could
+     * stitch together data from days apart.
+     */
+    await kv.set(partialKey(slug), {
+      radiusMetres,
+      startedAt: held?.startedAt ?? new Date().toISOString(),
+      classes,
+    } satisfies PartialTown);
+
+    return {
+      elements: [],
+      truncated: [],
+      complete: false,
+      fetched,
+      remaining,
+    };
+  }
+
+  /* Whole. Clear the scratch space before anything can fail downstream and
+     leave it behind to be resumed into a town that is already compiled. */
+  await kv.del(partialKey(slug)).catch(() => {});
+
+  const counts: Record<string, number> = {};
+  const collected: OverpassElement[] = [];
+  for (const { className } of queries) {
+    const got = classes[className] ?? [];
+    counts[className] = got.length;
+    collected.push(...got);
   }
 
   // A feature can answer two classes — a bakery that bakes on site is both
   // `shop` and `craft` — so identity is OSM's own type and id.
-  return { elements: dedupeOsmElements(collected), truncated: truncatedClasses(counts) };
+  return {
+    elements: dedupeOsmElements(collected),
+    truncated: truncatedClasses(counts),
+    complete: true,
+    fetched,
+    remaining: [],
+  };
 }
 
 /**
@@ -475,6 +749,7 @@ export async function ingestTerritory(
 ): Promise<IngestOutcome> {
   const outcome: IngestOutcome = {
     territory: territorySlug,
+    complete: false,
     found: 0, outsideTerritory: 0, notListable: 0, duplicates: 0,
     created: 0, filled: 0, untouched: 0, uncategorised: 0, categorised: 0,
     truncated: [],
@@ -520,12 +795,29 @@ export async function ingestTerritory(
   }
   outcome.status = String(territory.status || '');
 
-  const aliases = await aliasIndex(sb);
-  const { elements, truncated } = await fetchTown(
+  const { elements, truncated, complete, fetched, remaining } = await fetchTown(
+    territorySlug,
     Number(territory.center_lat),
     Number(territory.center_lng),
     options.radiusMetres ?? 6000,
   );
+
+  /*
+   * PART OF THE WAY IS NOT FAILURE, AND IT IS NOT DONE EITHER.
+   *
+   * Returned before a single listing is touched. Writing a town from two of
+   * its four classes would produce a directory missing every office and every
+   * amenity, looking complete because every listing in it is real — the same
+   * shape of fault as the truncation that cost Manchester 431 features.
+   */
+  if (!complete) {
+    outcome.complete = false;
+    outcome.progress = { fetched, remaining };
+    return outcome;
+  }
+
+  const aliases = await aliasIndex(sb);
+  outcome.complete = true;
   outcome.found = elements.length;
   outcome.truncated = truncated;
 

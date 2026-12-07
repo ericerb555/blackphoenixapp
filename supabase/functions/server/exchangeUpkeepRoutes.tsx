@@ -255,6 +255,36 @@ async function runUpkeepInner(reason: string): Promise<UpkeepRun> {
     // reports what it would have done and never does it.
     const outcome = await ingestTerritory(sb, slug, { dryRun: false });
 
+    /*
+     * A TICK THAT GOT PART OF THE WAY IS A SUCCESS AND IS NOT DONE.
+     *
+     * Overpass answers these queries in 34 to 70 seconds and a town is four of
+     * them, so they no longer have to arrive in one tick — see
+     * `OVERPASS_PHASE_BUDGET_MS`. The classes fetched so far are saved and the
+     * next tick carries on.
+     *
+     * `last_compiled_at` must NOT be stamped here, and that is the whole
+     * mechanism: an unstamped town stays never-compiled, `pickTownToRefresh`
+     * keeps it at the front of the queue, and the next tick picks the same
+     * town and adds the next class. Stamping it would mark Hudson compiled
+     * with two of its four classes fetched and nothing written at all.
+     */
+    if (!outcome.complete) {
+      const got = outcome.progress?.fetched ?? [];
+      const owed = outcome.progress?.remaining ?? [];
+      const run: UpkeepRun = {
+        at: new Date().toISOString(),
+        town: slug,
+        why: `${choice.why} (${reason})`,
+        ok: true,
+        progress: { fetched: got, remaining: owed },
+        ms: Date.now() - startedAt,
+      };
+      await recordRun(run);
+      console.log(`[exchange-upkeep] ${describeRun(run)}`);
+      return run;
+    }
+
     // Stamped only on a run that actually completed, so a failure leaves the
     // town at the front of the queue instead of quietly deferring it a week.
     await sb

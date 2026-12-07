@@ -89,7 +89,85 @@ ahead of stale — then Windham, then Salem and Manchester refresh.
 `exchange_territory`. If Hudson is still NEVER after a day of hourly ticks,
 that is a new problem and the run record will name it.
 
-**2026-12-06, and now it names itself.** Still failing, and no longer only in a
+**2026-12-06, SECOND LOOK: the diagnosis above is out of date, and the cause is
+on our side of the hop.**
+
+Measured against the live endpoint rather than inferred:
+
+| asked | answer |
+|---|---|
+| overpass-api.de, Hudson's `shop` query, direct | **200, 573 elements, 46s** |
+| the same shapes, four more times | 34s / 52s / 63s / 70s, all 200 |
+| its response headers | `Server: nginx`, **no `cf-ray`** |
+| the proxy hop, every tick for weeks | 521 after ~0.5s, or 522 after ~39s |
+
+**Overpass is not behind Cloudflare, so it cannot be emitting 521 or 522.** And
+`cloudflare/origin-proxy.js` catches its own subrequest failures and answers
+502 with "Overpass could not be reached through the proxy" — so those codes are
+not the Worker either. They are Cloudflare's own, for
+`api.theblackphoenixcompany.com`, when the Worker does not finish. A query that
+takes 34 to 70 seconds cannot be held open through that hop; the 401 this proxy
+returns to an unauthenticated probe comes back in 130ms, so the hop itself is
+healthy.
+
+So "nothing to fix and nobody to chase" was true on 14 November and has not
+been true since. The two read identically from outside, which is why it stood
+for three weeks.
+
+**Done about it:** `askOverpass` now falls back to a direct Overpass call when
+and only when the proxy answers in the Cloudflare range — 429 and 406 are
+Overpass talking and are never retried by another door. It sends the Worker's
+exact agent string, because Overpass blocks by client and two agents from one
+project is two things to be blocked for. The run record says which door
+answered, which also settles the open "can pg_net/the edge runtime set a
+User-Agent" question below with evidence: if the direct call earns a 406, that
+is the proxy's reason for existing, confirmed at last.
+
+**Also done:** the Overpass phase now has a 150-second budget, checked before
+each class rather than after. Four classes at 90 seconds each permitted a
+six-minute run, which is longer than an edge function lives — and a run killed
+by the runtime reports *nothing*, leaving the scheduled-run row saying
+`running` and no entry in the private log.
+
+**DONE, 2026-12-06, on Eric's go-ahead — "fix it".** A town no longer has to
+compile in one tick. Each tick fetches whatever fits in 90 seconds, saves the
+raw elements under `exchange:ingest:partial:<slug>`, and the next tick carries
+on; nothing is written and `last_compiled_at` is not stamped until all four
+classes are in hand. Hudson therefore fills over two to four hourly ticks
+instead of needing four consecutive fast answers from a busy free endpoint.
+
+The stamp IS the queue mechanism, which is what makes this work with no new
+scheduling: an unstamped town stays never-compiled, `pickTownToRefresh` keeps
+it at the front (never-compiled first, slug as tie-break, so `hudson-nh`
+before `windham-nh`), and the next tick picks the same town again.
+
+Four edges that would corrupt a town rather than merely fail it, each asserted
+in `tests/exchangeOverpassHop.test.ts`:
+
+- **Nothing is written while incomplete.** A town built from two of four
+  classes has no offices and no amenities and looks finished, because every
+  listing in it is real — the shape of fault that cost Manchester 431
+  features.
+- **A resumed town must match on radius**, or it starts again. Mixing answers
+  compiles a town out of two different areas and no count reveals it.
+- **Progress goes stale after six hours** rather than being stitched together
+  from this morning and tonight.
+- **The saved `startedAt` is the first class fetched, not the latest tick** —
+  otherwise a town gaining one class an hour never looks stale and the
+  staleness guard above would exist and never fire.
+
+A partial tick is a SUCCESS and says "2 of 4 feature classes fetched (shop,
+craft), still to get office, amenity". It is reported before the counts,
+because "0 new, 0 filled in" is the exact sentence that made eleven weeks of
+failure look like eleven weeks of an empty town.
+
+**And the mirrors are not the way out** — see the `overpass.osm.ch` warning
+below, which this confirmed again the hard way: `overpass.kumi.systems` and
+`overpass.private.coffee` both answer 200 with
+`runtime error: open64: 2 No such file or directory /opt/osm/db//osm3s_osm_base`.
+They look alive and serve nothing.
+
+**It also names itself now.** Still failing, and no longer only in a
 private log that keeps 2.5 days. The shared scheduled-work ledger went live
 this afternoon and the 21:07 tick wrote:
 
