@@ -313,6 +313,35 @@ export default function ExchangeTowns() {
     }, `${apply ? 'compile' : 'dry'}:${slug}`);
     if (body?.outcome) {
       const o = body.outcome;
+
+      /*
+        A TOWN NOW COMPILES OVER SEVERAL TICKS, AND A PART-WAY RUN MUST NOT
+        REPORT ITSELF AS A FINISHED ONE.
+
+        Overpass answers each of a town's four feature classes in 34 to 70
+        seconds, so a run takes whatever fits in its budget and the next one
+        carries on. On such a run every count below is zero, and the sentence
+        this used to produce was "Compiled hudson-nh: 0 new, 0 filled in, 0
+        left alone, 0 with no category" — which reads as a town that holds
+        nothing, the exact reading that let eleven weeks of failure look like
+        eleven weeks of an empty town.
+
+        Same reasoning as the hidden-town note below: a run that did not
+        finish the job has to say which part it did.
+      */
+      if (o.complete === false) {
+        const got: string[] = o.progress?.fetched ?? [];
+        const owed: string[] = o.progress?.remaining ?? [];
+        setSaid({
+          ok: true,
+          text: `${slug}: ${got.length} of ${got.length + owed.length} feature classes fetched`
+            + `${got.length ? ` (${got.join(', ')})` : ''}, still to get ${owed.join(', ') || 'none'}. `
+            + 'Nothing is written until all of them are in. The hourly clock carries on from here, '
+            + 'or press compile again.',
+        });
+        return;
+      }
+
       setSaid({
         ok: true,
         text: `${apply ? 'Compiled' : 'A dry run of'} ${slug}: ${o.created ?? 0} new, ${o.filled ?? 0} filled in, `

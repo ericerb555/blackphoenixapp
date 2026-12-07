@@ -68,57 +68,56 @@ import {
 const OVERPASS_VIA = "https://api.theblackphoenixcompany.com/__osm/interpreter";
 
 /**
- * Overpass itself, used ONLY when the hop above fails in the one way that is
- * about the hop rather than about Overpass.
+ * THE PROXY IS NOT OPTIONAL, AND THAT IS NOW MEASURED RATHER THAN BELIEVED.
  *
- * MEASURED 2026-12-06, after eleven weeks in which Hudson and Windham never
- * compiled and every tick recorded "Overpass refused 521/522":
+ * `found-not-fixed.md` carried this open since 2026-11-14: the hop exists to
+ * add a `User-Agent` "the edge runtime will not send", and if that were no
+ * longer true the hop could go and with it the Cloudflare limit that breaks
+ * long requests. A direct fallback was added on 2026-12-06 purely to find out,
+ * and the 01:07 tick answered:
  *
- *   overpass-api.de, asked directly        200, 573 shops for Hudson, 46s
- *   the same query again                   200, 34s / 52s / 63s / 70s
- *   overpass-api.de response headers       `Server: nginx`, no `cf-ray`
- *   the proxy hop, every tick              521 after ~0.5s, or 522 after ~39s
+ *     Overpass refused 406: it refused the request as unidentified
+ *     (asked directly, the proxy having failed first)
  *
- * Overpass IS NOT BEHIND CLOUDFLARE, so it cannot be the thing emitting 521 or
- * 522 — and the Worker catches its own subrequest failures and answers 502
- * ("Overpass could not be reached through the proxy"), so those codes are not
- * the Worker either. They are Cloudflare's, for our own hostname, when the
- * Worker does not finish. A query that takes 34 to 70 seconds cannot be held
- * open through that hop; one that takes two can.
+ * Confirmed from outside, four requests, same query:
  *
- * So the recorded conclusion — "nothing is wrong with us, Overpass is at
- * capacity" — was true on 2026-11-14 and is not what has been happening since.
- * It reads identically from the outside, which is why it stood for weeks.
+ *     User-Agent + Accept: application/json    502  (transient capacity)
+ *     User-Agent only                          200
+ *     Accept only, NO User-Agent               406 Not Acceptable
+ *     neither                                  406 Not Acceptable
  *
- * WHY THE HOP IS STILL TRIED FIRST. It exists to add a User-Agent that this
- * runtime was believed unable to send, and if that is still true a direct call
- * earns a 406 and nothing else. Trying the proxy first keeps the working path
- * working; the fallback only runs when the proxy has already failed in the
- * Cloudflare way, where the alternative today is giving the town up for an
- * hour. The ledger records which route answered, so this settles the open
- * question in `found-not-fixed.md` with evidence instead of argument.
+ * So the 406 is the missing agent, not content negotiation — `Accept` is
+ * harmless. **This runtime does not send our User-Agent**, Overpass sees an
+ * unidentified caller, and the Worker is the only reason any of this works.
+ * The fallback was removed with its answer recorded: it could never succeed,
+ * and keeping it spent an extra doomed request on a free endpoint and buried
+ * the real status under a 406 that reads as "the Worker is not deployed" when
+ * the Worker is deployed and fine.
+ *
+ * WHAT IS LEFT, AND WHY RETRYING IS THE ANSWER
+ *
+ * Measured the same night: overpass-api.de answers in 34 to 70 seconds when it
+ * answers, and refuses with 502 in about a THIRD OF A SECOND when it does not
+ * — three times in a row, minutes after serving a 35-second query. Its own 502
+ * says "Retry your request using exponential backoff", and the cheapness is
+ * the point: a refusal costs 350ms, so several attempts cost less than one
+ * success and may land in a window where it is serving. Before this, one
+ * instant 502 ended the tick for an hour.
  */
-const OVERPASS_DIRECT = "https://overpass-api.de/api/interpreter";
+const OVERPASS_RETRY_BACKOFF_MS = [1_500, 4_000, 9_000];
 
 /**
- * One agent for the whole project, byte-identical to the Worker's.
+ * Statuses worth asking again about, and the ones that are not.
  *
- * `cloudflare/origin-proxy.js` says why: Overpass rates and blocks by client,
- * and two agents from one project is two things to be blocked for.
- */
-const OVERPASS_AGENT =
-  "PhoenixExchange/1.0 (local business directory; contact blackphoenixbuilds@proton.me)";
-
-/**
- * The statuses that mean "the hop broke", not "Overpass has an opinion".
+ * 502/503/504 are Overpass at capacity and 520-524 are Cloudflare failing to
+ * hold our own hop open — both are "come back later" and both are what this
+ * retry exists for.
  *
- * 520-524 are Cloudflare's own range and Overpass is not behind Cloudflare, so
- * seeing one of these on the proxy path is positive evidence about the hop. A
- * 429 or a 406 is NOT here on purpose: those are Overpass talking, and asking
- * it again by a different door would be rude at best and get us blocked at
- * worst.
+ * 429 IS DELIBERATELY ABSENT. That one is about us asking too often, and the
+ * answer to being rate-limited is not to ask again sooner. 406 is absent too:
+ * an unidentified caller stays unidentified however many times it asks.
  */
-const HOP_BROKE = new Set([520, 521, 522, 523, 524]);
+const WORTH_RETRYING = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
 
 /**
  * Proof to the Worker that the caller is us.
@@ -389,40 +388,21 @@ async function aliasIndex(sb: any): Promise<Map<string, string>> {
  * Being anonymous to a free service is also the thing its terms ask us not to
  * do — the hop keeps us identified, which is the point.
  */
-/** Which door the answer came through, for the record and for the message. */
-type Route = "proxy" | "direct";
-
-/**
- * One attempt, against one route. Returns the response rather than throwing on
- * a non-2xx, because deciding what a status MEANS is `askOverpass`'s job and
- * the fallback depends on it.
- */
-async function overpassAttempt(query: string, route: Route): Promise<Response> {
+/** One attempt through the proxy. Non-2xx comes back as a response, not a throw. */
+async function overpassAttempt(query: string): Promise<Response> {
   const form = new URLSearchParams({ data: query }).toString();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OVERPASS_TIMEOUT_MS);
   try {
-    return await fetch(route === "proxy" ? OVERPASS_VIA : OVERPASS_DIRECT, {
+    return await fetch(OVERPASS_VIA, {
       method: "POST",
-      headers: route === "proxy"
-        ? {
-          "Content-Type": "application/x-www-form-urlencoded",
-          // The ONE header that matters on this hop, and the whole reason the
-          // hop exists. The agent is set by the Worker, which is allowed to.
-          "X-Edge-Auth": edgeOriginSecret(),
-          Accept: "application/json",
-        }
-        : {
-          "Content-Type": "application/x-www-form-urlencoded",
-          /*
-           * Set here because there is no Worker in this path to set it. If the
-           * runtime drops or overrides it, Overpass answers 406 and the run
-           * record says exactly that — which is the measurement the proxy was
-           * built on, finally taken.
-           */
-          "User-Agent": OVERPASS_AGENT,
-          Accept: "application/json",
-        },
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        // The ONE header that matters on this hop, and the whole reason the
+        // hop exists — proven 2026-12-06, see the note above.
+        "X-Edge-Auth": edgeOriginSecret(),
+        Accept: "application/json",
+      },
       body: form,
       redirect: "error",
       signal: controller.signal,
@@ -432,48 +412,44 @@ async function overpassAttempt(query: string, route: Route): Promise<Response> {
   }
 }
 
+/** How long the endpoint asked us to wait, when it says so. Seconds only. */
+function retryAfterMs(res: Response): number | null {
+  const raw = res.headers.get("retry-after");
+  if (!raw) return null;
+  const seconds = Number(raw.trim());
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  /* Capped: a cooperative hint, not permission to hold a tick open. */
+  return Math.min(seconds, 30) * 1000;
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 async function askOverpass(query: string): Promise<OverpassElement[]> {
   let res: Response;
-  let route: Route = "proxy";
-  try {
-    res = await overpassAttempt(query, "proxy");
-  } catch (e: any) {
-    throw new Error(`Overpass refused: ${e?.message || "the request never completed"}`);
-  }
+  let attempt = 0;
 
-  /*
-   * THE FALLBACK, AND THE ONLY CASE IT COVERS.
-   *
-   * A Cloudflare-range status on the proxy path is evidence about the hop, not
-   * about Overpass — see OVERPASS_DIRECT. Overpass answers these same queries
-   * in 34 to 70 seconds when asked directly, so giving the town up for an hour
-   * on one of these is losing data we can have.
-   *
-   * ONE retry, not a loop: if the direct door also fails, that is worth
-   * recording rather than hammering a free endpoint over.
-   */
-  if (!res.ok && HOP_BROKE.has(res.status)) {
+  for (;;) {
     try {
-      const second = await overpassAttempt(query, "direct");
-      if (second.ok) {
-        console.log(
-          `[exchange] the Overpass proxy answered ${res.status}; the direct call answered ${second.status}`,
-        );
-        res = second;
-        route = "direct";
-      } else {
-        /* Keep the direct answer: its status is the more informative of the
-           two, and a 406 here is the measurement the proxy exists for. */
-        console.log(
-          `[exchange] proxy ${res.status}, direct ${second.status} — neither door answered`,
-        );
-        res = second;
-        route = "direct";
-      }
-    } catch {
-      /* The direct attempt never completed. Fall through reporting the
-         PROXY's status, which is what actually happened first. */
+      res = await overpassAttempt(query);
+    } catch (e: any) {
+      throw new Error(`Overpass refused: ${e?.message || "the request never completed"}`);
     }
+
+    /* Done, or not worth asking again about. */
+    if (res.ok || !WORTH_RETRYING.has(res.status) || attempt >= OVERPASS_RETRY_BACKOFF_MS.length) break;
+
+    /*
+     * The endpoint's own hint wins over our schedule when it gives one. A
+     * refusal arrives in about 350ms, so the whole retry budget here is a few
+     * seconds against a query that takes 34 to 70 when it works.
+     */
+    const pause = retryAfterMs(res) ?? OVERPASS_RETRY_BACKOFF_MS[attempt];
+    console.log(
+      `[exchange] Overpass answered ${res.status}; asking again in ${pause}ms `
+      + `(attempt ${attempt + 2} of ${OVERPASS_RETRY_BACKOFF_MS.length + 1})`,
+    );
+    await wait(pause);
+    attempt += 1;
   }
 
   const text = (await res.text().catch(() => "")).slice(0, OVERPASS_MAX_BYTES);
@@ -549,10 +525,10 @@ async function askOverpass(query: string): Promise<OverpassElement[]> {
     const said = result.body
       ? ` It said: ${result.body.replace(/\s+/g, " ").trim().slice(0, 200)}`
       : "";
-    /* Which door, because a failure through the proxy and a failure direct
-       send somebody to different files. */
-    const via = route === "direct" ? " (asked directly, the proxy having failed first)" : "";
-    throw new Error(`Overpass refused${status}: ${detail}.${said}${via}`);
+    /* How many times we asked, so a one-off refusal reads differently from an
+       endpoint that refused every attempt. */
+    const tried = attempt > 0 ? ` (asked ${attempt + 1} times)` : "";
+    throw new Error(`Overpass refused${status}: ${detail}.${said}${tried}`);
   }
   // A 504 comes back as an HTML page, not JSON. Saying so plainly beats a
   // JSON parse error that reads like our bug.

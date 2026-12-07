@@ -114,14 +114,43 @@ So "nothing to fix and nobody to chase" was true on 14 November and has not
 been true since. The two read identically from outside, which is why it stood
 for three weeks.
 
-**Done about it:** `askOverpass` now falls back to a direct Overpass call when
-and only when the proxy answers in the Cloudflare range — 429 and 406 are
-Overpass talking and are never retried by another door. It sends the Worker's
-exact agent string, because Overpass blocks by client and two agents from one
-project is two things to be blocked for. The run record says which door
-answered, which also settles the open "can pg_net/the edge runtime set a
-User-Agent" question below with evidence: if the direct call earns a 406, that
-is the proxy's reason for existing, confirmed at last.
+**ANSWERED, and the answer is that the proxy is not optional.** A direct
+fallback was added purely to find out, and the 01:07 tick on 2026-12-07 said:
+
+```
+Overpass refused 406: it refused the request as unidentified
+(asked directly, the proxy having failed first)
+```
+
+Confirmed from outside, four requests, same query:
+
+| headers sent | answer |
+|---|---|
+| User-Agent + `Accept: application/json` | 502 (transient capacity) |
+| User-Agent only | **200** |
+| `Accept` only, **no** User-Agent | **406 Not Acceptable** |
+| neither | **406 Not Acceptable** |
+
+So the 406 is the missing agent and not content negotiation. **This runtime
+does not send our User-Agent**, Overpass sees an unidentified caller, and the
+Worker is the only reason any of this works. That closes the pg_net question
+below as well: the answer does not depend on pg_net, because the hop has to
+stay regardless.
+
+The fallback was **removed** with its answer recorded, rather than left in
+place: it could never succeed, it spent a doomed extra request on a free
+endpoint, and its 406 reads as "the Worker is not deployed" when the Worker is
+deployed and healthy.
+
+**Done instead: bounded retry, because the refusals are instant.** Measured the
+same night — overpass-api.de refuses with 502 in about 350 MILLISECONDS and
+answers in 34-70 seconds when it works; three instant 502s arrived minutes
+after a successful 35-second query. Its own 502 asks for exponential backoff,
+and retrying is cheap exactly because failure is instant: the whole retry
+budget is under 20 seconds against a query that costs 34-70 when it succeeds.
+Before this, one 502 ended the tick for an hour. 429 and 406 are deliberately
+not retried — asking again sooner is the wrong answer to being rate-limited,
+and an unidentified caller stays unidentified.
 
 **Also done:** the Overpass phase now has a 150-second budget, checked before
 each class rather than after. Four classes at 90 seconds each permitted a

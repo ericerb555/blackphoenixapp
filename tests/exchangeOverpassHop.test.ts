@@ -29,59 +29,67 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync('supabase/functions/server/exchangeIngestRun.ts', 'utf8');
 
-test('the proxy is still tried FIRST', () => {
-  /* It exists to add a User-Agent this runtime was believed unable to send. If
-     that is still true, a direct call earns a 406 and nothing else — so the
-     working path has to stay the default. The fallback is for when the proxy
-     has already failed. */
-  const ask = src.slice(src.indexOf('async function askOverpass'));
-  const firstAttempt = ask.slice(0, ask.indexOf('HOP_BROKE'));
-  assert.match(firstAttempt, /overpassAttempt\(query, "proxy"\)/);
-  assert.equal(firstAttempt.includes('"direct"'), false, 'the direct door must not be tried first');
-});
-
-test('only the Cloudflare range triggers the fallback', () => {
+test('the proxy is the ONLY door, and the reason is recorded', () => {
   /*
-   * THE DISCRIMINATION THAT MATTERS. 520-524 are Cloudflare's own and Overpass
-   * is not behind Cloudflare, so one of those on the proxy path is evidence
-   * about the hop. A 429 or a 406 is Overpass talking, and asking it again by
-   * another door would be rude at best and get the project blocked at worst.
+   * SETTLED BY MEASUREMENT, 2026-12-06. A direct fallback was added purely to
+   * find out whether the hop was still needed, and the 01:07 tick answered
+   * "Overpass refused 406: it refused the request as unidentified". Confirmed
+   * from outside with four requests: User-Agent alone gets 200, no User-Agent
+   * gets 406, and `Accept: application/json` is harmless either way.
+   *
+   * So this runtime does not send our agent and the Worker is the only reason
+   * any of this works. The fallback was REMOVED rather than left in place:
+   * it could never succeed, it spent a doomed request on a free endpoint, and
+   * its 406 read as "the Worker is not deployed" when the Worker is fine.
    */
-  /* Just the literal, not 200 characters of whatever follows it — the first
-     version of this test read a neighbouring comment and failed on a 401
-     mentioned there. */
-  const from = src.indexOf('const HOP_BROKE');
+  assert.match(src, /This runtime does not send our User-Agent/);
+  assert.match(src, /406 Not Acceptable/);
+
+  /* And it is gone, not merely unused. */
+  assert.equal(src.includes('OVERPASS_DIRECT'), false, 'the dead endpoint constant should be gone');
+  assert.equal(src.includes('"direct"'), false, 'the dead route should be gone');
+  assert.equal((src.match(/fetch\(/g) || []).length, 1, 'exactly one outbound fetch in this file');
+});
+
+test('a transient refusal is asked again, a meaningful one is not', () => {
+  /*
+   * Overpass refuses with 502 in about 350 MILLISECONDS and answers in 34 to
+   * 70 seconds when it works — three instant 502s were measured minutes after
+   * a successful 35-second query. Its own 502 text asks for exponential
+   * backoff, and retrying is cheap precisely because the failure is instant.
+   * Before this, one 502 ended the tick for an hour.
+   */
+  const from = src.indexOf('const WORTH_RETRYING');
   const set = src.slice(from, src.indexOf(']);', from) + 3);
-  for (const status of [520, 521, 522, 523, 524]) {
-    assert.ok(set.includes(String(status)), `${status} must trigger the fallback`);
+  for (const status of [502, 503, 504, 520, 521, 522, 523, 524]) {
+    assert.ok(set.includes(String(status)), `${status} is "come back later" and must be retried`);
   }
-  for (const status of [429, 406, 401, 405, 503]) {
-    assert.equal(set.includes(String(status)), false,
-      `${status} is Overpass or our Worker talking, and must NOT be retried by another door`);
+  /* The two that must NOT be: asking again sooner is the wrong answer to
+     being rate-limited, and an unidentified caller stays unidentified. */
+  assert.equal(set.includes('429'), false, '429 means we are asking too often');
+  assert.equal(set.includes('406'), false, '406 means unidentified, which a retry cannot change');
+});
+
+test('the retry is bounded and the endpoint can overrule the schedule', () => {
+  const backoff = src.match(/OVERPASS_RETRY_BACKOFF_MS = \[([^\]]+)\]/);
+  assert.ok(backoff, 'the backoff schedule must be declared, not inlined');
+  const steps = backoff[1].split(',').map((n) => Number(n.replace(/[_\s]/g, '')));
+  assert.ok(steps.length >= 2 && steps.length <= 5, 'a few attempts, not a hammer');
+  for (let i = 1; i < steps.length; i += 1) {
+    assert.ok(steps[i] > steps[i - 1], 'the waits must grow, which is what backoff means');
   }
+  /* Total retry cost must stay small against a 34-70s success. */
+  assert.ok(steps.reduce((a, b) => a + b, 0) < 20_000, 'the whole retry budget stays under 20s');
+
+  /* Retry-After wins when given, capped so a hint cannot hold a tick open. */
+  assert.match(src, /retryAfterMs/);
+  assert.match(src, /Math\.min\(seconds, 30\)/);
 });
 
-test('the fallback retries ONCE, not in a loop', () => {
-  /* A free endpoint. If the direct door also fails, that is worth recording
-     rather than hammering it. */
-  const ask = src.slice(src.indexOf('async function askOverpass'), src.indexOf('async function fetchTown'));
-  assert.equal((ask.match(/overpassAttempt\(query, "direct"\)/g) || []).length, 1);
-  assert.doesNotMatch(ask, /for \(|while \(/, 'no retry loop around a shared free endpoint');
-});
-
-test('the direct call sends the SAME agent as the Worker', () => {
-  /* `cloudflare/origin-proxy.js` says why: Overpass rates and blocks by
-     client, and two agents from one project is two things to be blocked for. */
-  const worker = readFileSync('cloudflare/origin-proxy.js', 'utf8');
-  const agent = worker.match(/'(PhoenixExchange\/[^']+)'/);
-  assert.ok(agent, 'the Worker no longer declares an agent');
-  assert.ok(src.includes(agent[1]), 'the direct call must send the Worker\u2019s exact agent string');
-});
-
-test('a failure says which door it came through', () => {
-  /* A failure through the proxy and a failure direct send somebody to
-     different files. */
-  assert.match(src, /asked directly, the proxy having failed first/);
+test('a failure says how many times it asked', () => {
+  /* A one-off refusal and an endpoint that refused every attempt are
+     different problems. */
+  assert.match(src, /asked \$\{attempt \+ 1\} times/);
 });
 
 test('the Overpass phase has a budget smaller than four query timeouts', () => {
