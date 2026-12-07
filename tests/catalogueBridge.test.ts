@@ -196,3 +196,61 @@ test('a ladder seeded under the agreed names still matches on its id alone', () 
   assert.equal(result.fromCatalogue, true);
   assert.equal(result.plan.regularPrice, 25);
 });
+
+/* ── the revenue hub reads the catalogue, and no longer lies about saving ─── */
+
+/*
+ * Found 2026-12-06 while pointing the stale display constants at the catalogue.
+ *
+ * The Revenue & Monetization Hub did two things worth pinning against return.
+ * It reduced `regularPrice` across the shipped constants to a headline average
+ * — on the screen used to judge what the business earns, from prices nobody
+ * pays, with the vendor entry ladder at $149 in the config against $49 in the
+ * catalogue. And its plan editor called `setSubscriptionPlans` and announced
+ * "Subscription plan updated successfully!", which was React state and nothing
+ * else: no request, no record, and the old number back on reload. Deleting
+ * claimed the same.
+ *
+ * Those are the plans this platform sells, so the screen offered to reprice the
+ * business and quietly did nothing — the third time this repository has found
+ * that exact shape, after a role manager and a user hub.
+ */
+import { readFileSync as readSource } from 'node:fs';
+
+const hub = readSource('src/app/pages/RevenueMonetizationHub.tsx', 'utf8');
+const hubCode = hub
+  .replace(/\/\*[\s\S]*?\*\//g, ' ')
+  .replace(/\/\/[^\n]*/g, ' ');
+
+test('THE REVENUE HUB NO LONGER CLAIMS TO HAVE SAVED A PRICE IT DID NOT', () => {
+  assert.ok(
+    !/toast\.success\('Subscription plan updated/.test(hubCode),
+    'it must not report a save it never made',
+  );
+  assert.ok(
+    !/toast\.success\('Subscription plan deleted/.test(hubCode),
+    'nor a deletion',
+  );
+  assert.ok(
+    !/setSubscriptionPlans\(subscriptionPlans\.(map|filter)/.test(hubCode),
+    'and it must not edit the plan list in state as though that were persistence',
+  );
+  /* It sends somebody to the editor that does write, instead. */
+  assert.match(hubCode, /pricing-and-packages/, 'it must point at the real editor');
+});
+
+test('the hub prices its figures from the catalogue, not the shipped constants', () => {
+  assert.match(hubCode, /applyCatalogue/, 'it must apply the published ladder');
+  assert.match(
+    hubCode, /public\/plan-tiers\?audience=/,
+    'read through the public route, which answers only with tiers that can be bought',
+  );
+  assert.ok(
+    !/subscriptionPlans\.reduce\(\(acc, p\) => acc \+ p\.regularPrice/.test(hubCode),
+    'the headline average must come from the priced list, not the raw constants',
+  );
+  assert.match(
+    hubCode, /pricedPlans\.reduce/,
+    'the average is of what customers are actually charged',
+  );
+});
