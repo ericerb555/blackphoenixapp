@@ -285,7 +285,15 @@ seoEngineRouter.post(`${PREFIX}/seo-engine/articles/generate`, async (c) => {
 
     // Apply Brand Kit (opt-in, defaults on) so articles match the brand voice.
     const useBrandKit = body.useBrandKit !== false;
-    const brandVoice = useBrandKit ? await loadBrandContext() : "";
+    /*
+     * The company whose voice to write in. Absent, `loadBrandContext` reads the
+     * shared legacy kit, which is what every caller got before brand kits were
+     * per company — see content-studio.tsx. Send `companyId` and an article for
+     * Builds stops sounding like the ecommerce side.
+     */
+    const brandVoice = useBrandKit
+      ? await loadBrandContext(String(body.companyId || body.company_id || ""))
+      : "";
 
     const system =
       "You are an expert SEO content writer optimizing for both Google rankings and AI-assistant citations (GEO). " +

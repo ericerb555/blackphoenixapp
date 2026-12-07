@@ -2490,18 +2490,46 @@ Salem's voice. That is an improvement on the generic fallback they had before �
 `"No brand kit set; use a clean, professional, confident tone"` — but it is not
 correct, and it is only invisible while nobody generates from the other two.
 
-### What fixing it needs, and why it is not done here
+### FIXED the same day, once Eric said what the companies are
 
-A decision first: **does each company get its own brand voice, pack shelf and
-calendar, or is there one house voice for all three?** Both are defensible —
-Black Phoenix Builds may genuinely be the same brand — and it is Eric's call,
-not a mechanical one.
+Eric: *"fix it black phoenix builds is the construction and junk. the black
+phoenix company is ecommerce"*. So they are genuinely different brands and the
+answer is per company, not one house voice.
 
-If per company, the work is: key them `content_studio:<companyId>:brand_kit`
-and so on, read the company from the request the way `/content-pieces`
-already does, and migrate the existing global kit to the Salem company. The
-migration is one record today, so this is the cheapest it will ever be.
+Done:
 
-**Needs Eric's go-ahead before any key is moved** — re-keying a live record
-is a write to company data, and getting it wrong leaves every generator
-unbriefed again.
+- The three stores are keyed `content_studio:<companyId>:…`, with the company
+  resolved once in middleware from `?companyId=` or either spelling in the
+  body, and read through one accessor so no route parses the request itself.
+- The SEO engine and Creative Studio pass a company through to the loaders.
+  They have no company of their own, so they read it off their request.
+- Six assertions in `tests/contentStudioIsPerCompany.test.ts`. The one that
+  matters most forbids a bare `loadBrand()` or `loadBrandContext()`, because
+  that is the whole bug in one line: it compiles, it returns the shared kit,
+  and the copy comes out in the wrong brand's voice with nothing on screen
+  looking wrong.
+- The brand kit written earlier that day was construction copy, so it moved to
+  **Black Phoenix Builds** and its `brandName` was corrected — it had the
+  ecommerce company's name on it. The two content pieces about deck posts moved
+  with it.
+- The Boston company record was removed at Eric's request. It was never in the
+  `companies` table — only inside three `companies_<userId>` KV arrays whose
+  accounts no longer exist in `auth.users` — so it was already invisible to the
+  tenant check. Its element was removed from each array; your two Salem
+  companies were left untouched. A `data_backup_` blob still mentions it, and
+  was deliberately left alone, because editing a backup to match the present
+  defeats the point of having one.
+
+### What is left, and it is Eric's to write
+
+**The ecommerce company has no brand kit.** `The Black Phoenix Company`
+(`company_1779134832918_fmecvpu0y`) is the ecommerce side and nobody has
+described its voice, so anything generated for it falls back to the shared
+legacy kit — which now holds construction copy. Writing an ecommerce brand kit
+is a decision about how that business sounds, not a mechanical step.
+
+**And the legacy key still has readers.** Any screen that does not yet send
+`companyId` reads the old global record. That is deliberate so nothing went
+unbriefed mid-change, and it is logged every time it happens. Once the screens
+send a company, `content_studio:brand_kit` has no readers and can be deleted —
+check the logs for "named no company" before deleting it.

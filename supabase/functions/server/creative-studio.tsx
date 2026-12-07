@@ -137,7 +137,11 @@ creativeStudioRouter.post("/creative-studio/generate", async (c) => {
 
     const preset = body.presetId ? PRESETS.find((p) => p.id === body.presetId) : undefined;
     // Apply Brand Kit (opt-in via useBrandKit) so imagery uses the brand palette.
-    const brandStyle = body.useBrandKit ? await loadBrandVisual() : "";
+    // Same company rule as the SEO engine: named, it uses that brand's palette;
+    // absent, it falls back to the shared legacy kit.
+    const brandStyle = body.useBrandKit
+      ? await loadBrandVisual(String(body.companyId || body.company_id || ""))
+      : "";
     const QUALITY_DIRECTIVE =
       "Masterpiece, award-winning, ultra-detailed, professional studio-grade lighting, high dynamic range, crisp focus, cohesive color grading, clean composition. No watermark, no logo, no gibberish text.";
     const finalPrompt = [subject, preset ? preset.suffix : "", brandStyle, QUALITY_DIRECTIVE].filter(Boolean).join(". ");
