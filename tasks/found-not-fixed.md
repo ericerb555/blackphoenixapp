@@ -2385,3 +2385,94 @@ safely, because customer-facing screens call them:
 Neither is a data leak today — both would need a signed-in portal account, and
 neither returns customer records. Recorded rather than guessed at.
 
+
+---
+
+## The content centre and on-call are priced, modelled, and unsellable — 2026-12-06
+
+Found while pointing the stale pricing constants at the catalogue. **Not a
+defect in the modelling — that part is right.** It is revenue that is fully
+designed and cannot currently be taken.
+
+### What is actually there
+
+The content centre is add-ons, exactly as Eric ruled on 2026-09-28: bought on
+top of the portal an account already has. Production holds **18 content
+records** — Solo $79, Studio $199, Agency $499 — across the six buying
+audiences (`vendor`, `subcontractor`, `advertiser`, `condo_association`,
+`property_manager`, `landlord`), plus **6 on-call records** for three of them.
+
+**Every one is `active: false` with no Stripe price.** That is deliberate and
+documented: an add-on with no Stripe price cannot be bought, so publishing it
+switched on would offer a plan that fails at checkout in front of the customer.
+
+### What that means commercially, stated carefully
+
+It does NOT mean the content centre is unreachable. `EnterpriseContentCenter`
+is gated by nothing — anybody signed in can open it. What the subscription
+sells is **metered capacity**: model calls, renders, reels and seats, enforced
+by `aiSpend` against a free backstop its own comment gives as 300 calls and 10
+renders a month.
+
+So the position today is that everyone gets the backstop and nobody can pay for
+more. (An earlier note of mine said "the content centre cannot be bought at
+all", which overstated it — the screen is open; the capacity is what is
+unsold.)
+
+### CORRECTED, 2026-12-06, hours after the above was written
+
+**The paragraph that was here was wrong, and it was wrong in the expensive
+direction: it would have had somebody commission a build that already exists.**
+It said, following U3b, that add-ons could not be sold because a checkout would
+make the webhook overwrite the tier, and that it needed Stripe
+subscription-item work.
+
+That work is **done**. `POST /plan-add-on` adds a line item to the subscription
+somebody already has rather than opening a second one — its own header says
+"the answer is not a safer checkout, it is not opening one". The tier stays in
+line item zero, `bp_tier_id` is never touched, the subscription's `bp_add_ons`
+metadata is updated in the same call so the `customer.subscription.updated`
+event carries the purchase, and the webhook reads `bp_add_ons` and writes
+`addOnIds` onto the grant. Proration is Stripe's `create_prorations` on
+purpose, so somebody adding on-call at 2am is not charged in that moment.
+
+It is reachable, too: `SubscriptionAddOnsPanel` is mounted in the vendor and
+advertiser portals and posts to that route.
+
+**So nothing is blocked and nothing needs building.** What customers see today
+is that panel saying "There are no add-ons published for your plan yet",
+because all 24 records are `active: false` with no Stripe price.
+
+### What it actually takes, which is not an engineering project
+
+Create the Stripe price for each add-on and switch it on. Pricing and Packages
+already has those buttons — U2b added them so an add-on can be priced exactly
+the way a tier can, through one handler parameterised by kind.
+
+That is Eric's to do, or to ask for: it decides what the business charges, and
+it creates real objects in Stripe. Nothing in the code is waiting on anybody.
+
+### The small untidy thing beside it
+
+Three **superseded** `plan_tier:content:*` records are still in production —
+Solo, Studio and Agency as a `content` AUDIENCE. `contentAddOns.ts` says these
+"stop being `plan_tier:content:*` — which nobody could ever reach, because no
+account can be on the `content` audience". The add-ons carried their figures
+across verbatim; the old tier rows were never removed.
+
+They are harmless — inactive, unpriced, unreachable — but they make the
+catalogue read as though it holds a content ladder, which is what sent this
+session down the wrong path for a while.
+
+**Removing them is a write to live catalogue data and needs Eric's go-ahead.
+Do not delete them on the strength of this entry.**
+
+### The one decision left
+
+Whether to sell this capacity, and at what figure. The $79 / $199 / $499 rungs
+were carried across from the old content tiers verbatim — nothing was repriced
+when they became add-ons — so they are last year's numbers rather than a
+decision anybody has taken recently. Eric's own rule is market average for New
+Hampshire plus ten percent, which nobody has applied to these.
+
+Everything downstream of that decision is built.

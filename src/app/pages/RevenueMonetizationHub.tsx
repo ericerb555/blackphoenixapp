@@ -5,7 +5,7 @@
  * Tabs: Payments | Subscriptions | Advertising | Vendor Ops | Subcontractor Ops | Promotions | Referrals | Marketing | Cohorts
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowLeft, Wallet, TrendingUp, Megaphone, ShoppingCart, Wrench,
@@ -42,6 +42,8 @@ import {
 } from '../lib/services/revenueService';
 import { authedHeaders } from '../utils/authHeaders';
 import { API_BASE_URL } from '../lib/apiConfig';
+import { publicAnonKey } from '../utils/supabase/info';
+import { applyCatalogue, audiencesFor, type CatalogueTier } from '../config/catalogueBridge';
 import { FeatureNotBuilt } from '../components/FeatureNotBuilt';
 
 type TabType = 'payments' | 'subscriptions' | 'advertising' | 'vendor-ops' | 'subcontractor-ops' | 'promotions' | 'referrals' | 'marketing' | 'cohorts';
@@ -75,6 +77,56 @@ export default function RevenueMonetizationHub({ onNavigate }: RevenueMonetizati
   const [editingPlan, setEditingPlan] = useState<SubscriptionPlan | null>(null);
   const [showPlanEditModal, setShowPlanEditModal] = useState(false);
   const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlan[]>(ALL_SUBSCRIPTION_PLANS);
+
+  /**
+   * The published ladder, so the figures on this page are the ones customers
+   * are actually charged.
+   *
+   * `config/subscriptionPlans.ts` carries shipped defaults, and they have
+   * drifted: it has the vendor entry ladder at $149 while the catalogue sells
+   * it at $49 with a Stripe price behind it. This page reduces those numbers to
+   * a headline average, so reading the constants meant an average of prices
+   * nobody pays — on the screen used to judge what the business earns.
+   *
+   * `applyCatalogue` is the same bridge the public pricing page uses, including
+   * its one-directional rung mapping: "Professional" is the TOP rung in the
+   * config and the MIDDLE one in the catalogue, so matching them by name would
+   * price the top plan at the middle figure. Where the catalogue publishes
+   * nothing, the shipped default stands.
+   */
+  const [catalogueTiers, setCatalogueTiers] = useState<Record<string, CatalogueTier[]>>({});
+
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      const found: Record<string, CatalogueTier[]> = {};
+      await Promise.all(audiencesFor(ALL_SUBSCRIPTION_PLANS as any).map(async (audience) => {
+        try {
+          /*
+           * The public route, which answers only with tiers that can actually
+           * be bought and strips the Stripe price ids before replying. An
+           * unbuyable tier has nothing to say about what a plan costs.
+           */
+          const res = await fetch(
+            `${API_BASE_URL}/make-server-3eae23a6/public/plan-tiers?audience=${encodeURIComponent(audience)}`,
+            { headers: { Authorization: `Bearer ${publicAnonKey}` } },
+          );
+          const json = await res.json().catch(() => null);
+          if (res.ok && json?.success && Array.isArray(json.tiers)) found[audience] = json.tiers;
+        } catch {
+          /* A catalogue that cannot be read leaves the shipped defaults alone. */
+        }
+      }));
+      if (live) setCatalogueTiers(found);
+    })();
+    return () => { live = false; };
+  }, []);
+
+  /** What the plans cost once the catalogue has had its say. */
+  const pricedPlans = useMemo(
+    () => subscriptionPlans.map((p) => applyCatalogue(p as any, catalogueTiers).plan as unknown as SubscriptionPlan),
+    [subscriptionPlans, catalogueTiers],
+  );
   
   // Real-time revenue data from cohorts system
   const [revenueData, setRevenueData] = useState<any>(null);
@@ -216,20 +268,49 @@ export default function RevenueMonetizationHub({ onNavigate }: RevenueMonetizati
     setShowPlanEditModal(true);
   };
 
+  /**
+   * WHAT THIS USED TO DO, AND WHY IT HAD TO STOP
+   *
+   * It called `setSubscriptionPlans` and said "Subscription plan updated
+   * successfully!". That is React state and nothing else — no request, no
+   * record. The figure changed on screen, the toast said it had saved, and a
+   * reload put the old number back. Deleting was the same: a confident
+   * "Subscription plan deleted" and the plan returning on refresh.
+   *
+   * Those are the plans this platform SELLS, so the screen was offering to
+   * reprice the business and quietly doing nothing. A screen that looks like it
+   * works is worse than one that does not — somebody spends an afternoon in it
+   * and changes nothing, and this repository has now found that same failure in
+   * a role manager, a user hub, and here.
+   *
+   * WHY IT POINTS SOMEWHERE RATHER THAN BEING WIRED UP
+   *
+   * Because the real editor already exists and this is not it. Prices live in
+   * the catalogue — `plan_tier:` records — and they are edited in Pricing and
+   * Packages, which also creates the Stripe Price that makes a tier sellable.
+   * A price in this app and a Price in Stripe are different objects and only
+   * the second can take money, so an editor that wrote the first and not the
+   * second would be a new way to publish a plan nobody can buy.
+   *
+   * The owner dashboard's Plans tab was already changed to say exactly this.
+   * This is the same signpost, not a second answer.
+   */
   const handleSavePlan = () => {
-    if (editingPlan) {
-      setSubscriptionPlans(subscriptionPlans.map(p =>
-        p.id === editingPlan.id ? editingPlan : p
-      ));
-      setShowPlanEditModal(false);
-      setEditingPlan(null);
-      toast.success('Subscription plan updated successfully!');
-    }
+    setShowPlanEditModal(false);
+    setEditingPlan(null);
+    toast.info('Prices are edited in Pricing and Packages, where the Stripe price is created too.', {
+      action: onNavigate
+        ? { label: 'Open pricing', onClick: () => onNavigate('pricing-and-packages') }
+        : undefined,
+    });
   };
 
-  const handleDeletePlan = (id: string) => {
-    setSubscriptionPlans(subscriptionPlans.filter(p => p.id !== id));
-    toast.success('Subscription plan deleted');
+  const handleDeletePlan = (_id: string) => {
+    toast.info('Plans are withdrawn in Pricing and Packages, so the catalogue and Stripe stay in step.', {
+      action: onNavigate
+        ? { label: 'Open pricing', onClick: () => onNavigate('pricing-and-packages') }
+        : undefined,
+    });
   };
 
   // Fetch real-time revenue data from cohorts system
@@ -501,7 +582,7 @@ export default function RevenueMonetizationHub({ onNavigate }: RevenueMonetizati
                   <p className="text-sm text-blue-200">Avg Price</p>
                   <DollarSign className="w-5 h-5 text-blue-400" />
                 </div>
-                <p className="text-3xl font-bold text-white">${Math.round(subscriptionPlans.reduce((acc, p) => acc + p.regularPrice, 0) / subscriptionPlans.length)}</p>
+                <p className="text-3xl font-bold text-white">${Math.round(pricedPlans.reduce((acc, p) => acc + p.regularPrice, 0) / (pricedPlans.length || 1))}</p>
                 <p className="text-sm text-blue-300 mt-1">Per month</p>
               </div>
 
@@ -524,7 +605,7 @@ export default function RevenueMonetizationHub({ onNavigate }: RevenueMonetizati
               { category: 'subcontractor' as const, title: 'Subcontractor Plans', icon: Wrench, iconClass: 'text-green-500' },
               { category: 'advertiser' as const, title: 'Advertiser Plans', icon: Megaphone, iconClass: 'text-pink-500' }
             ].map(({ category, title, icon: Icon, iconClass }) => {
-              const categoryPlans = subscriptionPlans.filter(p => p.category === category);
+              const categoryPlans = pricedPlans.filter(p => p.category === category);
               if (categoryPlans.length === 0) return null;
 
               return (
