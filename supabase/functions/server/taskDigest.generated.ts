@@ -12,14 +12,14 @@
  * PlanSnapshot type and casts on load.
  */
 
-export const GENERATED_AT = "2026-12-06T23:15:41.444Z";
+export const GENERATED_AT = "2026-12-07T20:43:31.413Z";
 export const PLANS = [
   {
     "file": "todo.md",
     "title": "PLAN — connecting work requests to the schedule",
     "open": 116,
     "done": 314,
-    "lastTouched": "2026-12-06T15:03:25-05:00"
+    "lastTouched": "2026-12-06T19:23:05-05:00"
   },
   {
     "file": "phoenix-exchange-build.md",
@@ -120,18 +120,18 @@ export const PLANS = [
     "lastTouched": "2026-10-04T10:12:41-04:00"
   },
   {
-    "file": "plan-catalogue-unification.md",
-    "title": "One catalogue behind every plan",
-    "open": 6,
-    "done": 4,
-    "lastTouched": "2026-09-21T16:17:11-04:00"
-  },
-  {
     "file": "ready-for-use.md",
     "title": "Must-dos before the app is ready for use",
     "open": 6,
     "done": 19,
     "lastTouched": "2026-11-13T15:06:40-05:00"
+  },
+  {
+    "file": "plan-catalogue-unification.md",
+    "title": "One catalogue behind every plan",
+    "open": 5,
+    "done": 5,
+    "lastTouched": "2026-12-06T19:57:26-05:00"
   },
   {
     "file": "pricing-in-one-place.md",
