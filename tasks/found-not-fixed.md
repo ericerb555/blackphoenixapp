@@ -2598,3 +2598,109 @@ holds Builds' own copy of the same mark.
 If the three copies are ever worth collapsing, the direction is storage, not
 the build asset — and `REEL_LOGO` in `src/app/lib/showreels.ts` is the one
 reference that would have to change with it.
+
+---
+
+## 25 PAGES CRASH AT PHONE WIDTH — 2026-12-07
+
+Eric: *"we really need to scan every page to make sure that mobile view is
+working"*. It is not. This is the finding of that sweep, and it is worse than
+layout.
+
+### The measurement, both ways round
+
+| sweep | result |
+|---|---|
+| `npm run smoke -- --all` (desktop) | **393 rendered, 0 threw** |
+| `npm run smoke -- --mobile --all` (390x844) | **368 rendered, 25 threw** |
+
+Same pages, same seeded data, same flags. **The only variable is the window
+width**, so the width is what breaks them. They are all data-shape errors —
+`undefined.toFixed`, `companies.map is not a function` — which means a
+narrow-width code path renders a component the desktop one never mounts, and
+that component reads a field nothing gave it.
+
+That is why nobody has seen it: every desktop browser and every screenshot at
+desktop width is clean, and these only fail on the device Eric actually tests
+on.
+
+### All 25, grouped by cause — one fix should close each group
+
+| error | pages |
+|---|---|
+| `reading 'color'` | crm, customer-management, customer-management-hub, unified-crm |
+| `reading 'toFixed'` | affiliate, financial-reconciliation, refer, referral |
+| `.map is not a function` | check-my-companies, enterprise-coding-tracking, subcontractor-portal |
+| `reading 'reduce'` | **estimates, invoice** |
+| `reading 'active'` | scheduling-board, work-board |
+| `reading 'icon'` | digital-products-admin, marketplace-admin |
+| `reading 'length'` | exchange-towns, video-studio |
+| `reading 'filter'` | lead-crm, leads |
+| `reading 'slice'` | autopilot-campaigns |
+| `reading 'fulfils'` | **pricing-and-packages** |
+| `reading 'toLocaleString'` | supplier-management-hub |
+| `reading 'replace'` | waste-disposal-tracking |
+
+**Start with `estimates`, `invoice` and `pricing-and-packages`.** The first two
+are money documents and the third is where plan and add-on prices are created —
+and on 2026-12-07 Eric was told to go and press buttons on that page, without
+anybody knowing it crashes on a phone.
+
+### How to reproduce one
+
+```
+npm run smoke -- --mobile --all        # the whole sweep, ~25 minutes, 1 page at a time
+```
+
+`--mobile` forces one page at a time because the measurement needs its own
+window, and `--all` is required — without it the sweep only runs pages affected
+by the current diff, so a clean tree measures almost nothing. That is how this
+stayed hidden even though the flag has existed for a while: the obvious command
+reports on fifteen modals and says everything is fine.
+
+Per-page detail, including every measurement, is in
+`node_modules/.smoke/last-run.json`.
+
+### The layout findings, which are the smaller half
+
+**12 pages reach past 390px and scroll sideways.** `pai`, `property-ai` and
+`property-ai-enterprise` are the extreme at **1045px** — nearly three screens
+wide. Then `enterprise-email` 517, `portal-global-settings` 454 (an input),
+`code-tracker` 420 (an input), `live-chat` and `live-chat-manager` 412,
+`module-access-control` and `module-manager` 405, `subcontractor-enterprise`
+398, `change-order-camera` 394.
+
+**24 pages hide a control underneath something else, so it cannot be tapped.**
+Mostly six shared components rather than 24 separate bugs:
+
+- **"Punch in" under "Timesheet"** on `admin-dashboard` and `employee-portal` —
+  the worst of these operationally, because punching in is done on a phone, in
+  a van, by somebody who is not going to debug it.
+- **"+ Connect Store" under the tab strip** on all six materials pages.
+- **"Advertise Here" under a heading** on the six landing pages. Note the
+  standing instruction not to restyle the landing page — this is a repair to an
+  untappable control, not a redesign, and should stay minimal.
+- **A search input collapsed to 54px wide, under its own magnifier icon**, on
+  `blog-manager`, `catalog-pricing`, `product-catalog`, `exchange-services`,
+  `first-refusal` and `invoices`. The overlap is a symptom; the input losing its
+  width is the bug.
+- **"Quote to Contract Workflow" under "People"** on `dashboard`,
+  `unified-dashboard` and `stakeholder-hub`.
+- **The quote editor's "What the job is." textarea under the quote header** —
+  Eric's own desk.
+
+**One field will zoom iOS and never zoom back:** a 14px `select` on
+`exchange-business-deals`. Three lines of CSS; see
+`tests/mobileFieldZoom.test.ts` for why the rule it needs must live outside any
+`@layer`.
+
+### Two things the sweep says about itself, worth believing
+
+**113 pages rendered almost no controls**, and the report says plainly that a
+clean score there means the harness never saw the screen rather than that the
+screen is fine. So 25 crashes and 12 bleeds are a floor, not a total.
+
+**2,616 controls measure under 40px, and that is NOT a finding** — the 44px
+floor sits behind `@media (pointer: coarse)`, which a desktop browser never
+matches. Confirming tap sizes needs a real device, which is Eric's phone and
+not this harness.
