@@ -1,0 +1,83 @@
+-- Two things an anonymous caller could reach, closed 2026-12-07.
+--
+-- Eric: "i dont want personal or app data to be leaked anywhere."
+--
+-- Found by asking the database what it would allow rather than by reading the
+-- code that was supposed to prevent it. Both were APPLIED TO PRODUCTION the
+-- same day and verified by request afterwards; this file is so the next
+-- database built from this repository starts closed.
+--
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 1. prune_scheduled_run_log COULD BE RUN BY ANYONE
+-- ─────────────────────────────────────────────────────────────────────────────
+--
+-- A `SECURITY DEFINER` function that DELETES rows, reachable at
+-- `/rest/v1/rpc/prune_scheduled_run_log` by the `anon` role — which is the
+-- publishable key that ships inside the browser bundle. Anybody could have
+-- posted `{"keep_days": 1}` and erased the scheduled-work audit trail built
+-- the day before. `greatest(keep_days, 1)` would have spared the current day
+-- and nothing older.
+--
+-- Its three siblings — prune_app_error_log, prune_ai_call_log and
+-- prune_security_audit_log — were revoked when 20261119220000 created them,
+-- which is why only this one appeared in the advisor.
+--
+-- HOW IT GOT THERE, because the shape of the mistake matters more than the
+-- mistake. The function was applied to production by hand. The migration that
+-- documents it, 20261206190000, DOES carry these three revokes — and that
+-- file was never applied, on the reasoning that everything in it was already
+-- live. That was true of the table and true of the function, and false of the
+-- grants. "Already applied" was asserted about a file rather than checked
+-- statement by statement.
+--
+-- Verified after: has_function_privilege('anon', …) is false, and the
+-- log-retention-nightly job still runs because pg_cron executes it as the
+-- owner, which a revoke from anon/authenticated/public does not touch.
+
+revoke execute on function public.prune_scheduled_run_log(integer) from public;
+revoke execute on function public.prune_scheduled_run_log(integer) from anon;
+revoke execute on function public.prune_scheduled_run_log(integer) from authenticated;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- 2. organization_territory WAS READABLE BY ANYONE, FOR NO REASON
+-- ─────────────────────────────────────────────────────────────────────────────
+--
+-- Its only policy was `organization_territory_read` with a qualifier of
+-- literally `true`: every row, to anybody holding the publishable key. The
+-- table maps a business to the town it trades in — 1,096 rows.
+--
+-- Not catastrophic on its own, because `organizations` denies `anon`
+-- everything (its policies need `my_org_ids()` or `is_platform_operator()`),
+-- so an outsider got UUIDs it could not resolve to a name. But it handed over
+-- the count of businesses per town, and a permissive policy on a join table
+-- becomes a real leak the moment the table it joins to is loosened.
+--
+-- DROPPED RATHER THAN NARROWED, because nothing needs it. No file under `src/`
+-- mentions this table: every reader is server-side, and the server holds the
+-- service role, which bypasses RLS entirely. The policy was granting access to
+-- a caller that does not exist.
+--
+-- Verified after: an anonymous select returns `[]`, and
+-- `/exchange/nearby?territory=pelham-nh` still answers 200 with its places —
+-- the public directory reads through the server, as it always did.
+--
+-- RLS stays ON with no policies, which is deny-all and is the posture every
+-- other private table here uses.
+
+drop policy if exists organization_territory_read on public.organization_territory;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- WHAT THIS FILE DELIBERATELY DOES NOT FIX
+-- ─────────────────────────────────────────────────────────────────────────────
+--
+-- Job receipts and job note photographs are in a PUBLIC storage bucket and are
+-- fetchable with no key at all — proved by request: HTTP 200, image/jpeg,
+-- 1.8MB, no credentials sent. See the entry in `tasks/found-not-fixed.md`.
+--
+-- It is not fixed here because it cannot be fixed with a grant. The bucket is
+-- shared with company logos, which are meant to be permanently public, and
+-- twenty-one receipts already hold public URLs inside job records — flipping
+-- the bucket would break every one of them along with the logos. It needs the
+-- upload path changed, the stored URLs migrated, and a signing read route, in
+-- one deliberate piece of work. That is Eric's call to schedule, not a thing
+-- to half-do inside a security migration.

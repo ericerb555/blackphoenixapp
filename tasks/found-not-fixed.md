@@ -2646,3 +2646,66 @@ carries these twelve as a named baseline and fails on a thirteenth, and fails
 again if one is declared without being struck off the list. Shrink it, never
 grow it.
 
+---
+
+## Job receipts are in a public bucket — 2026-12-07
+
+**Proved by request, with no credentials sent at all:**
+
+```
+GET /storage/v1/object/public/make-57095a78-images/job-receipts/2026/12/<name>.jpg
+HTTP 200   content-type: image/jpeg   1,875,134 bytes
+```
+
+A photographed receipt — vendor, amounts, date, whatever else is on the paper
+— served to anybody who has the URL. Twenty-one objects, the most recent 4
+December. `job-notes/` photographs sit in the same bucket.
+
+**Not enumerable, which is the only good news.** An anonymous list of the
+bucket returns `[]`, and the filenames carry a timestamp plus a random suffix,
+so they cannot be guessed. The exposure is every URL that has ever been
+copied, logged, emailed or put in a job record — and those URLs never expire.
+
+### How it happened
+
+`image-upload.tsx` is honest about what it is, in its own header: *"Logos and
+brand assets must display forever, so this uses a PUBLIC bucket and returns
+permanent public URLs (unlike media-library's 24h signed URLs)."*
+
+`JobDetail.tsx:308` then calls that same route with a different folder name:
+
+```ts
+const url = await uploadPhoto(dataUrl, 'job-receipts');   // and 'job-notes'
+```
+
+A route built for public brand assets, reused for private financial documents
+by passing a string. Nothing in the call site says the destination is world
+readable, and nothing in the route refuses a folder that should not be.
+
+### Why it is not fixed in the same change that found it
+
+**Flipping the bucket breaks two things at once.** Company logos live in it and
+are meant to be permanently public; and the twenty-one receipts already hold
+public URLs inside job records, so making the bucket private 404s every receipt
+a staff member tries to open — on a live app, for data that is evidence of what
+a job cost.
+
+### What the fix actually is — NEEDS ERIC'S GO-AHEAD
+
+1. A private destination for `job-receipts` and `job-notes`, alongside the
+   public one rather than instead of it, so logos keep working.
+2. Store the object PATH on the job record, not a URL.
+3. A read route that signs on demand, the way `media-library` and the rental
+   portal's `createSignedUrl` already do.
+4. Move the twenty-one existing objects and rewrite their stored URLs in the
+   same step — a receipt that stops opening is worse than one that is exposed,
+   because the first is noticed immediately and the second has already happened.
+
+Step 4 writes to live job records, so it does not get done without Eric saying
+so — see [[never-write-to-live-customer-data]].
+
+**A smaller first step that is safe on its own:** make `images/upload` refuse a
+folder that is not on a short allowlist of genuinely public ones (logos, brand,
+website). That stops the next private thing being added to a public bucket
+without touching anything that already exists.
+
