@@ -36,9 +36,67 @@ export const contentStudioRouter = new Hono();
  */
 contentStudioRouter.use('*', requireStaffOn(['/make-server-3eae23a6/content-studio']));
 
-const BRAND_KEY = "content_studio:brand_kit";
-const PACK_PREFIX = "content_studio:pack:";
-const PLAN_KEY = "content_studio:plan";
+/**
+ * Resolve the company once, from wherever the caller put it.
+ *
+ * Hono caches the parsed body, so reading it here does not stop the handler
+ * reading it again — the same reason the CMS router can check it in middleware.
+ */
+contentStudioRouter.use('*', async (c, next) => {
+  let id = String(c.req.query("companyId") || "").trim();
+  if (!id && c.req.method !== "GET" && c.req.method !== "DELETE") {
+    try {
+      const body = await c.req.json();
+      id = String(body?.companyId || body?.company_id || "").trim();
+    } catch { /* no body, or not JSON */ }
+  }
+  if (!id) {
+    console.log(`[content-studio] ${c.req.method} ${new URL(c.req.url).pathname} named no company; using the shared legacy brand kit`);
+  }
+  c.set("studioCompany", id);
+  await next();
+});
+
+/**
+ * ONE BRAND KIT PER COMPANY, as of 2026-12-06.
+ *
+ * Eric: *"black phoenix builds is the construction and junk. the black phoenix
+ * company is ecommerce"* — two of his own companies, two genuinely different
+ * brands, and until now these three keys had no company in them at all. One
+ * global brand kit fed the reel writer, the composer, the SEO engine and
+ * Creative Studio, so whichever company you were working in, the output came
+ * out in the voice of whoever edited the kit last. The CMS beside this router
+ * has been company-scoped all along; this half never was.
+ *
+ * WHY THE LEGACY KEY IS STILL READ
+ *
+ * Because dropping it would take the brand voice away from every caller that
+ * has not yet learned to name a company — and an unbriefed generator does not
+ * fail, it quietly writes generic copy, which is the hardest kind of
+ * regression to notice. So a request that names no company still reads the old
+ * global record, and says so in the log. Once the screens send `companyId`,
+ * the legacy key has no readers left and can be deleted.
+ */
+const LEGACY_BRAND_KEY = "content_studio:brand_kit";
+const LEGACY_PACK_PREFIX = "content_studio:pack:";
+const LEGACY_PLAN_KEY = "content_studio:plan";
+
+const brandKeyFor = (companyId: string) =>
+  companyId ? `content_studio:${companyId}:brand_kit` : LEGACY_BRAND_KEY;
+const packPrefixFor = (companyId: string) =>
+  companyId ? `content_studio:${companyId}:pack:` : LEGACY_PACK_PREFIX;
+const planKeyFor = (companyId: string) =>
+  companyId ? `content_studio:${companyId}:plan` : LEGACY_PLAN_KEY;
+
+/**
+ * The company this request is acting for, or '' when it named none.
+ *
+ * Set by the middleware below so every route reads it the same way. This
+ * router is staff-only, so the id selects which of the company's own brands to
+ * use rather than crossing a tenant boundary — the boundary is the staff check
+ * already in front of it.
+ */
+const studioCompany = (c: any): string => String(c.get("studioCompany") || "");
 
 function id(prefix: string): string {
   return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -212,8 +270,8 @@ async function openaiJson(system: string, user: string, maxTokens = 2500): Promi
   }
 }
 
-async function loadBrand(): Promise<any> {
-  const raw = await kv.get(BRAND_KEY);
+async function loadBrand(companyId: string): Promise<any> {
+  const raw = await kv.get(brandKeyFor(companyId));
   return raw ? (typeof raw === "string" ? JSON.parse(raw) : raw) : {};
 }
 
@@ -222,9 +280,9 @@ async function loadBrand(): Promise<any> {
  * Returns a compact instruction string, or "" if no brand kit exists, so
  * callers can conditionally fold the brand voice into their prompts.
  */
-export async function loadBrandContext(): Promise<string> {
+export async function loadBrandContext(companyId = ""): Promise<string> {
   try {
-    const b = await loadBrand();
+    const b = await loadBrand(companyId);
     if (!b || !Object.keys(b).length) return "";
     return brandContext(b);
   } catch {
@@ -236,9 +294,9 @@ export async function loadBrandContext(): Promise<string> {
  * Visual brand directive for image generators (Creative Studio) — references the
  * brand palette + mood. Returns "" when no usable brand info exists.
  */
-export async function loadBrandVisual(): Promise<string> {
+export async function loadBrandVisual(companyId = ""): Promise<string> {
   try {
-    const b = await loadBrand();
+    const b = await loadBrand(companyId);
     if (!b || !Object.keys(b).length) return "";
     const parts: string[] = [];
     if (b.primaryColor) parts.push(`primary brand color ${b.primaryColor}`);
@@ -256,9 +314,9 @@ export async function loadBrandVisual(): Promise<string> {
  * Lightweight "is a brand kit configured?" check for frontends that want to warn
  * when the kit is empty. Returns { configured, brandName }.
  */
-export async function brandKitStatus(): Promise<{ configured: boolean; brandName: string }> {
+export async function brandKitStatus(companyId = ""): Promise<{ configured: boolean; brandName: string }> {
   try {
-    const b = await loadBrand();
+    const b = await loadBrand(companyId);
     const meaningful = b && Object.keys(b).some((k) => k !== "updatedAt" && b[k] && (!Array.isArray(b[k]) || b[k].length));
     return { configured: Boolean(meaningful), brandName: String(b?.brandName || "") };
   } catch {
@@ -320,7 +378,7 @@ async function unmeterAi(user: any, n = 1): Promise<void> {
 
 contentStudioRouter.get("/content-studio/brand-kit", async (c) => {
   try {
-    const brand = await loadBrand();
+    const brand = await loadBrand(studioCompany(c));
     return c.json({ success: true, brandKit: brand });
   } catch (error) {
     return c.json({ success: false, error: String((error as any)?.message || error) }, 500);
@@ -330,9 +388,9 @@ contentStudioRouter.get("/content-studio/brand-kit", async (c) => {
 contentStudioRouter.put("/content-studio/brand-kit", async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
-    const current = await loadBrand();
+    const current = await loadBrand(studioCompany(c));
     const brandKit = { ...current, ...body, updatedAt: new Date().toISOString() };
-    await kv.set(BRAND_KEY, JSON.stringify(brandKit));
+    await kv.set(brandKeyFor(studioCompany(c)), JSON.stringify(brandKit));
     return c.json({ success: true, brandKit });
   } catch (error) {
     return c.json({ success: false, error: String((error as any)?.message || error) }, 500);
@@ -366,7 +424,7 @@ contentStudioRouter.post("/content-studio/repurpose", async (c) => {
       ? body.channels.filter((ch: string) => ALL_CHANNELS.includes(ch))
       : ALL_CHANNELS;
 
-    const brand = await loadBrand();
+    const brand = await loadBrand(studioCompany(c));
     const specs = channels.map((ch) => `- "${ch}": ${CHANNEL_SPEC[ch]}`).join("\n");
     const system =
       "You are an expert multi-channel content strategist. Repurpose one source into platform-native content. " +
@@ -385,7 +443,7 @@ contentStudioRouter.post("/content-studio/repurpose", async (c) => {
       content: result,
       createdAt: new Date().toISOString(),
     };
-    await kv.set(`${PACK_PREFIX}${pack.id}`, pack);
+    await kv.set(`${packPrefixFor(studioCompany(c))}${pack.id}`, pack);
     return c.json({ success: true, pack });
   } catch (error) {
     // Nothing was produced, so nothing is charged for.
@@ -397,7 +455,7 @@ contentStudioRouter.post("/content-studio/repurpose", async (c) => {
 
 contentStudioRouter.get("/content-studio/packs", async (c) => {
   try {
-    const rows = await kv.getByPrefix(PACK_PREFIX);
+    const rows = await kv.getByPrefix(packPrefixFor(studioCompany(c)));
     const packs = (rows || [])
       .map((r: any) => (typeof r === "string" ? JSON.parse(r) : r))
       .sort((a: any, b: any) => String(b.createdAt).localeCompare(String(a.createdAt)));
@@ -409,7 +467,7 @@ contentStudioRouter.get("/content-studio/packs", async (c) => {
 
 contentStudioRouter.delete("/content-studio/packs/:pid", async (c) => {
   try {
-    await kv.del(`${PACK_PREFIX}${c.req.param("pid")}`);
+    await kv.del(`${packPrefixFor(studioCompany(c))}${c.req.param("pid")}`);
     return c.json({ success: true });
   } catch (error) {
     return c.json({ success: false, error: String((error as any)?.message || error) }, 500);
@@ -430,7 +488,7 @@ contentStudioRouter.post("/content-studio/plan", async (c) => {
     if (!goal) return c.json({ success: false, error: "Describe your goal to build a plan." }, 400);
     const days = Math.min(60, Math.max(7, Number(body.days) || 30));
 
-    const brand = await loadBrand();
+    const brand = await loadBrand(studioCompany(c));
     const system =
       "You are a content marketing planner. Build a practical, varied posting calendar. " +
       `Brand context: ${brandContext(brand)} Return ONLY JSON.`;
@@ -457,7 +515,7 @@ contentStudioRouter.post("/content-studio/plan", async (c) => {
       };
     });
     const plan = { goal, days, items: dated, createdAt: new Date().toISOString() };
-    await kv.set(PLAN_KEY, JSON.stringify(plan));
+    await kv.set(planKeyFor(studioCompany(c)), JSON.stringify(plan));
     return c.json({ success: true, plan });
   } catch (error) {
     // Nothing was produced, so nothing is charged for.
@@ -469,7 +527,7 @@ contentStudioRouter.post("/content-studio/plan", async (c) => {
 
 contentStudioRouter.get("/content-studio/plan", async (c) => {
   try {
-    const raw = await kv.get(PLAN_KEY);
+    const raw = await kv.get(planKeyFor(studioCompany(c)));
     return c.json({ success: true, plan: raw ? (typeof raw === "string" ? JSON.parse(raw) : raw) : null });
   } catch (error) {
     return c.json({ success: false, error: String((error as any)?.message || error) }, 500);
@@ -522,7 +580,7 @@ contentStudioRouter.post("/content-studio/compose", async (c) => {
     const contentType = String(body.contentType || "post");
     const context = String(body.context || "").trim();
 
-    const brandVoice = await loadBrandContext();
+    const brandVoice = await loadBrandContext(studioCompany(c));
 
     const system = [
       "You are an expert social media copywriter and brand-compliance reviewer.",
@@ -595,7 +653,7 @@ contentStudioRouter.post("/content-studio/recreate-script", async (c) => {
     const brief = String(body.brief || "").trim();
     const reference = String(body.reference || "").trim();
 
-    const brandVoice = await loadBrandContext();
+    const brandVoice = await loadBrandContext(studioCompany(c));
 
     const system = [
       "You are an expert short-form video scriptwriter and DTC ad copywriter.",
@@ -702,7 +760,7 @@ contentStudioRouter.post("/content-studio/package", async (c) => {
     const context = String(body.context || "").trim();
     const wantImage = body.withImage === true;
 
-    const brandVoice = await loadBrandContext();
+    const brandVoice = await loadBrandContext(studioCompany(c));
 
     const system = [
       "You are a senior content strategist and copywriter producing a publishable content package.",
@@ -1223,7 +1281,7 @@ contentStudioRouter.post("/content-studio/reel", async (c) => {
     const context = String(body.context || body.description || "").trim();
     const offer = String(body.offer || "").trim();
 
-    const brandVoice = await loadBrandContext();
+    const brandVoice = await loadBrandContext(studioCompany(c));
 
     // Named hook archetypes, because "write different hooks" reliably returns
     // the same interrogative opener reworded. Forcing one archetype per hook is
