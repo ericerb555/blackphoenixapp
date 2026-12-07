@@ -2562,3 +2562,39 @@ is a decision about how that business sounds, not a mechanical step.
 unbriefed mid-change, and it is logged every time it happens. Once the screens
 send a company, `content_studio:brand_kit` has no readers and can be deleted —
 check the logs for "named no company" before deleting it.
+
+---
+
+## The company mark is one image stored in three places — 2026-12-07
+
+Eric: *"its the same logo as my other company"*, *"the one on the main landing
+page"*. He is right, and it is worth writing down because it is not obvious
+from any screen.
+
+All three are **byte-identical**: 187,860 bytes, md5 `f843f49d49ee`,
+1080x1080 PNG.
+
+| where | url ends | changed by |
+|---|---|---|
+| `public/bpb-phoenix-logo.png` | `bpb-phoenix-logo.png` | **a deploy** — it is a build asset, also `REEL_LOGO`, the mark in the corner of every reel |
+| storage, company-wide | `company-logo.png` | upload. What `public_branding_profile` and the public site serve |
+| storage, Builds' folder | `company_…5c5gi7cde/logo_primary.png` | upload |
+
+**Nothing is broken and nothing needs fixing today.** The hazard is only this:
+replacing the logo means replacing three files, and one of them ships with the
+code. Change the two storage copies and the reels keep the old mark until
+somebody deploys; change only the landing-page asset and every document and
+portal keeps the old one.
+
+**A correction, recorded because the record should not flatter me:** on
+2026-12-07 I pointed both company rows at the landing page's static asset,
+thinking it was the canonical one. That was backwards — it would have made the
+logo changeable only by deploying, when the app is built to let it be changed
+by upload ("Fix My Logo" writes the storage copy). Reverted the same minute.
+The one real gap found on the way is fixed: **Black Phoenix Builds had an empty
+`logo_url`**, so anything reading that field for Builds got nothing. It now
+holds Builds' own copy of the same mark.
+
+If the three copies are ever worth collapsing, the direction is storage, not
+the build asset — and `REEL_LOGO` in `src/app/lib/showreels.ts` is the one
+reference that would have to change with it.
