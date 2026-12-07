@@ -13477,3 +13477,72 @@ three existing panels mounted together, no invite or role code touched — and i
 the piece that answers "easy to find" on its own. R4 is the one that needs care,
 because an editable price is only true everywhere once #2 and #6 read the
 catalogue.
+
+## R4 CORRECTED — 2026-12-06, after reading what is actually there
+
+**R4 as written above is wrong in its central instruction, and the wrong
+version is the dangerous one.** It said to point `PORTAL_UPGRADE_PRICES` (#2)
+and `SUBSCRIPTION_TIERS` in `serviceProviders` (#6) at the catalogue before
+turning on an editor. Do not do that. Read on before touching either.
+
+### What is already true, verified in the code rather than assumed
+
+**The editable catalogue exists, and it is good.** `pricing-and-packages` →
+`PricingAndPackages`, with `PlanTierAdmin.tsx` (1571 lines) behind it: create
+and edit a tier, every audience through a selector, add-ons, and the one button
+that creates the Stripe Price and makes a tier sellable. It shows
+`purchasable` prominently, and its header explains why — "a price in this app
+and a Price in Stripe are different objects and only the second one can take
+money", which is exactly the hazard an editable catalogue has. It is in
+`OWNER_ONLY_ROUTES`. The owner dashboard's own Plans tab is a signpost to it
+reading "Pricing has moved".
+
+So Eric's "editable, and show me everything we have to sell" is mostly built.
+**Do not build a second one.**
+
+**The catalogue already decides what a subscriber is charged.**
+`/plan-checkout` reads `plan_tier:{audience}:{tierId}` and takes **no amount
+from the request body at all** — zero occurrences — then charges against the
+tier's Stripe price. So editing a tier changes the real charge, through Stripe,
+and no client-supplied number is trusted anywhere in that path.
+
+**`PORTAL_UPGRADE_PRICES` is a DIFFERENT PRODUCT, deliberately.** A previous
+session already found and closed the dangerous part of this, and wrote down
+why: `/subscriptions/checkout` now refuses any plan and price not in that map,
+AND refuses anything the catalogue holds as a purchasable tier, naming
+`/plan-checkout` instead — "one route billing once while another bills monthly
+for the same product is how a customer ends up with both". What is left there
+is the legacy maintenance rows, which are a real one-off sale that has always
+worked that way; removing the only path to buying one "would be a regression
+rather than a fix". Pointing that map at the catalogue would re-merge two
+products somebody deliberately separated, and would re-open the double-billing
+hole. **An arrangement you do not fully understand is not a defect.**
+
+**#6 is not a price list.** `SUBSCRIPTION_TIERS` in `serviceProviders.tsx`
+carries `priority` and `leadsPerMonth` and the provider list is sorted by it.
+It is lead-routing order. "Pointing it at the catalogue" would be a change to
+how work is distributed, dressed up as a pricing fix.
+
+### What actually remains, and it is smaller and different
+
+1. **Stale prices on display-only screens.** `config/subscriptionPlans.ts`,
+   `DealsOffersSection`, `PropertyAIStudio` and `InvestmentTab` carry their own
+   numbers and are read by marketing and portal screens. A customer can be
+   SHOWN one of those while the charge comes from the catalogue, so the failure
+   is a quoted price that is not the price — bad, and worth fixing — but it is
+   not the billing mismatch R4 claimed. Fix by having those read the catalogue;
+   nothing about it needs an editor to be built first.
+2. **One view across every audience for marketing.** `PlanTierAdmin` is an
+   administrator's editor, organised per audience behind a selector. Eric asked
+   to "see really all the features we have to sell and market", which is a
+   different reading of the same data — everything, side by side, as a seller
+   sees it. Check whether Pricing and Packages already satisfies him before
+   building anything: the honest next step is to open it with him.
+3. **Nothing else.** In particular no new catalogue, no new editor, and no
+   second place a price can live.
+
+### Status
+
+Corrected 2026-12-06. R1, R2, R3 are done; R4 as originally planned should not
+be built. Item 1 above is a real defect with a clear fix, item 2 is a
+conversation rather than a task.
