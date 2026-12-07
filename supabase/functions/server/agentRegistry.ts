@@ -38,7 +38,19 @@
 export type AgentDomain =
   | 'assistant' | 'marketing' | 'store' | 'exchange' | 'quoting'
   | 'intake' | 'blueprints' | 'permits' | 'plans' | 'content'
-  | 'sales' | 'bids';
+  | 'sales' | 'bids'
+  /*
+   * Added 2026-12-07 with the three agents that had been running undeclared.
+   *
+   * `money` rather than folding receipt-reader into `quoting`: a quote is what
+   * we charge and a receipt is what we paid, and this list is read back to
+   * Eric when he asks what the agents do. `design` rather than `blueprints`
+   * for the same reason — blueprints are read, a design is built.
+   *
+   * A domain that nearly fits is worse than a new one here, because the
+   * grouping IS the answer Phoenix gives.
+   */
+  | 'money' | 'design';
 
 export interface Delegation {
   /** Path under the edge function. Resolved from here, NEVER from the model. */
@@ -251,6 +263,46 @@ export const AGENTS: readonly DeclaredAgent[] = [
     note: 'CONFABULATES on an unreadable image rather than refusing — a 1x1 blank PNG came back '
       + 'described in confident detail as a snack packet. Treat a reading of a poor scan as a '
       + 'claim to check, never as a measurement.',
+  },
+
+  /* ── Running in production, and this file did not know about them. ─────── */
+  /*
+   * DECLARED 2026-12-07, after reconciling the ledger against this list.
+   *
+   * All three had been writing to `ai_call_log` while absent from here —
+   * `design-assistant` as recently as 5 December and `receipt-reader` on the
+   * 4th. The header above calls that drift and says why it matters, and the
+   * cost was concrete: asked "what agents do we have", Phoenix answered from
+   * this list and omitted three that exist and run. An agent nobody declared
+   * is one nobody can delegate to and nobody counts.
+   */
+  {
+    agent: 'receipt-reader', domain: 'money',
+    does: 'Reads a photographed receipt into a cost line on a job.',
+    route: '/job-financials/read-receipt', ui: ['JobDetail'], state: 'live',
+    note: 'NOT delegable: it writes a cost onto a job, and a model deciding what a receipt '
+      + 'says is a number that lands in a budget. A person presses the button.',
+  },
+  {
+    agent: 'design-assistant', domain: 'design',
+    does: 'Answers questions inside the design centre about the model being built.',
+    route: '/design-assistant/ask', ui: ['DesignAssistant', 'AIDiagnosticsCenter'], state: 'live',
+    note: 'Takes its model from DESIGN_ASSISTANT_MODEL, defaulting to claude-opus-5. '
+      + 'Not delegable yet: it answers about the CAD model the caller has open, so it needs '
+      + 'that context and Phoenix has no way to supply it.',
+  },
+  {
+    agent: 'phoenix-web', domain: 'assistant',
+    does: 'Reads the open web for Phoenix, through a cheaper model that holds no tools.',
+    /*
+     * No route of its own on purpose. It is Phoenix's `web_answer` tool, run
+     * inside `/phoenix/chat` by `webAnswer.ts` — the isolation is the point,
+     * so the pages never enter Phoenix's transcript. Declared with a null
+     * route because "reachable by itself" would be false.
+     */
+    route: null, ui: ['PhoenixConsole', 'PhoenixAssistant'], state: 'live',
+    note: 'Not separately delegable: Phoenix already reaches it as a tool, and exposing it '
+      + 'again would let him delegate to himself by another name.',
   },
 
   /* ── Built, and nothing calls it. ──────────────────────────────────────── */
