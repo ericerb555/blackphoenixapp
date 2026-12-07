@@ -46,6 +46,21 @@ export const PRIVATE_MEDIA_BUCKETS = [
   "project-photos",
   "project-videos",
   "project-blueprints",
+  /*
+   * Added 2026-12-07, for job receipts and job note photographs.
+   *
+   * Those were going to `make-57095a78-images`, which is PUBLIC and says so in
+   * its own header — it exists so company logos display for ever. A receipt
+   * went there because `JobDetail` called the same upload route with a
+   * different folder name, and the result was proved by request: a 1.8MB
+   * photograph of a receipt served on HTTP 200 with no credentials sent at
+   * all.
+   *
+   * A receipt is the evidence of what a job cost. It names a supplier, an
+   * amount and a date, and often more of the paper than anybody intended to
+   * photograph. It is not a logo.
+   */
+  "make-57095a78-private",
 ] as const;
 
 const PRIVATE_SET: ReadonlySet<string> = new Set(PRIVATE_MEDIA_BUCKETS);

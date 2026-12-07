@@ -15,6 +15,8 @@ import { Hono } from "npm:hono@4.13.19";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import { requireStaffOn } from "./requireStaff.ts";
 import { sniffImage } from "./imageSniff.ts";
+/* `storage://bucket/path` for anything private — the shape the signer reads. */
+import { storageRef } from "./mediaSigning.ts";
 
 const imageUploadRouter = new Hono();
 
@@ -39,6 +41,43 @@ const supabase = createClient(
 );
 
 const BUCKET_NAME = "make-57095a78-images";
+
+/**
+ * The private sibling, for folders that must never be world-readable.
+ *
+ * WHY THIS ROUTE NEEDED ONE. The header above is honest about what this is:
+ * a PUBLIC bucket with permanent URLs, so logos and brand assets display for
+ * ever. The trouble is that the destination was decided entirely by a string
+ * the caller passed, so `JobDetail` asking for folder `job-receipts` put
+ * photographs of receipts in it — proved by request on 2026-12-07, HTTP 200
+ * and 1.8MB of JPEG with no credentials sent at all.
+ *
+ * A receipt names a supplier, an amount and a date, and usually more of the
+ * paper than anybody meant to capture. It is not a logo, and the difference
+ * cannot be left to whoever types the folder name next.
+ */
+const PRIVATE_BUCKET = "make-57095a78-private";
+
+/**
+ * Folders that go to the private bucket, listed rather than inferred.
+ *
+ * AN ALLOWLIST OF PRIVATE, not a denylist of public, because the two fail in
+ * opposite directions. Forget to add a folder here and it goes to the public
+ * bucket — which is exactly how receipts ended up there — so the entries that
+ * matter are named, and anything genuinely new that holds customer or
+ * financial material belongs on this list before its first upload.
+ */
+const PRIVATE_FOLDERS: ReadonlySet<string> = new Set([
+  "job-receipts",
+  "job-notes",
+]);
+
+/** Which bucket a folder belongs in. The whole decision, in one place. */
+function bucketFor(folder: string): { bucket: string; isPrivate: boolean } {
+  const head = sanitizeFolder(folder).split("/")[0];
+  const isPrivate = PRIVATE_FOLDERS.has(head);
+  return { bucket: isPrivate ? PRIVATE_BUCKET : BUCKET_NAME, isPrivate };
+}
 const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15 MB per image is plenty for logos/photos
 
 const EXT_BY_MIME: Record<string, string> = {
@@ -55,16 +94,19 @@ const EXT_BY_MIME: Record<string, string> = {
 // Idempotently ensure the public bucket exists — LAZILY (on first upload), not
 // at module load. Running storage network calls at import time slows cold-start
 // and can fail the deploy health-check (surfacing as deploy 409s).
-let bucketReady: Promise<void> | null = null;
-function ensureBucket(): Promise<void> {
+const bucketReadiness = new Map<string, Promise<void>>();
+function ensureBucket(name: string = BUCKET_NAME, isPrivate = false): Promise<void> {
+  let bucketReady = bucketReadiness.get(name) ?? null;
   if (!bucketReady) {
     bucketReady = (async () => {
       try {
         const { data: buckets } = await supabase.storage.listBuckets();
-        const exists = buckets?.some((b) => b.name === BUCKET_NAME);
+        const exists = buckets?.some((b) => b.name === name);
         if (!exists) {
-          const { error } = await supabase.storage.createBucket(BUCKET_NAME, {
-            public: true,
+          const { error } = await supabase.storage.createBucket(name, {
+            /* The one setting that must not be got wrong: a private folder
+               creating a public bucket would reopen the hole this closes. */
+            public: !isPrivate,
             fileSizeLimit: MAX_FILE_SIZE,
           });
           // A concurrent request (or a prior run) may have created it first —
@@ -75,23 +117,24 @@ function ensureBucket(): Promise<void> {
               (error as any).status === 409 ||
               /already exists/i.test(error.message || ""));
           if (error && !alreadyExists) {
-            console.error(`❌ [ImageUpload] Failed to create bucket:`, error);
-            bucketReady = null; // allow retry on next upload
+            console.error(`❌ [ImageUpload] Failed to create bucket ${name}:`, error);
+            bucketReadiness.delete(name); // allow retry on next upload
             throw error;
           }
         }
-        console.log(`✅ [ImageUpload] Bucket ready: ${BUCKET_NAME}`);
+        console.log(`✅ [ImageUpload] Bucket ready: ${name}`);
       } catch (error) {
         // Treat "already exists" as success even if it bubbled up here.
         if (/already exists/i.test((error as any)?.message || "")) {
-          console.log(`✅ [ImageUpload] Bucket already exists: ${BUCKET_NAME}`);
+          console.log(`✅ [ImageUpload] Bucket already exists: ${name}`);
           return;
         }
-        console.error("❌ [ImageUpload] Error initializing bucket:", error);
-        bucketReady = null;
+        console.error(`❌ [ImageUpload] Error initializing bucket ${name}:`, error);
+        bucketReadiness.delete(name);
         throw error;
       }
     })();
+    bucketReadiness.set(name, bucketReady);
   }
   return bucketReady;
 }
@@ -171,14 +214,27 @@ async function uploadBytes(bytes: Uint8Array, mime: string, folder: string): Pro
   if (!kind) {
     throw new Error("That file is not an image this server will store.");
   }
-  await ensureBucket();
+  const { bucket, isPrivate } = bucketFor(folder);
+  await ensureBucket(bucket, isPrivate);
   const path = storagePath(folder, kind.ext);
   const { error } = await supabase.storage
-    .from(BUCKET_NAME)
+    .from(bucket)
     // The type the BYTES say, never the one the caller sent.
     .upload(path, bytes, { contentType: kind.mime, upsert: false });
   if (error) throw new Error(`Storage upload failed: ${error.message}`);
-  const { data } = supabase.storage.from(BUCKET_NAME).getPublicUrl(path);
+
+  /*
+   * A PRIVATE UPLOAD RETURNS AN IDENTIFIER, NOT A LINK.
+   *
+   * `storage://bucket/path` is what `mediaSigning.parseStoredMedia` already
+   * understands, and the read path mints a one-hour signed URL from it. The
+   * caller stores whatever comes back either way, so nothing downstream has
+   * to know which bucket it landed in — which is the same trick that let the
+   * project-photo buckets go private without migrating thousands of records.
+   */
+  if (isPrivate) return storageRef(bucket, path);
+
+  const { data } = supabase.storage.from(bucket).getPublicUrl(path);
   return data.publicUrl;
 }
 

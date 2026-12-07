@@ -184,10 +184,21 @@ test('no agent reaches a model without passing a guard', () => {
     const guarded = /recordedOpenAIFetch|recordedAnthropic|assertAiAllowed/.test(src);
     if (!guarded) offenders.push(file);
   }
-  assert.deepEqual(offenders, [
-    // Known and owned by another session; tracked rather than silently allowed.
-    'rental-portals.tsx',
-  ], `unguarded model callers: ${offenders.join(', ')}`);
+  /*
+   * EMPTY SINCE 2026-12-07, and it should stay that way.
+   *
+   * `rental-portals.tsx` sat here as a known exception. It was four bare calls
+   * to OpenAI sending property photographs, a full lease with the parties and
+   * the rent and the deposit on it, and an address — unstoppable and
+   * unrecorded. They now go through `recordedOpenAIFetch`.
+   *
+   * NOTE WHAT THIS TEST CANNOT SEE, which is why a companion exists. It reads
+   * a whole FILE and passes if `assertAiAllowed` appears anywhere in it, so a
+   * file with nine guarded calls and one bare one looks clean. That is exactly
+   * how `content-studio.tsx:1071` and `video-studio.tsx:1175` hid. The
+   * line-level check is in `noModelCallEscapesTheKillSwitch.test.ts`.
+   */
+  assert.deepEqual(offenders, [], `unguarded model callers: ${offenders.join(', ')}`);
 });
 
 /* ── engaging is easy, releasing is not ──────────────────────────────────── */

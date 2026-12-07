@@ -65,6 +65,9 @@ import { areasFromQuote, pricingRefusal } from "./reportPricing.ts";
 /* The shared scheduled-work ledger. `scheduledRegistry.ts` explains why
    pg_cron reports this sweep as succeeding whatever it actually did. */
 import { recordedCronRun } from "./scheduledLedger.ts";
+/* Every model call goes through the ledger wrapper: it enforces the AI kill
+   switch and records what was sent, so nothing reaches a provider unseen. */
+import { recordedOpenAIFetch } from "./aiLedger.ts";
 import {
   SCREENING_CONSENT_TEXT, screeningLinkExpiry, screeningLinkState, submissionRefusal,
 } from "./screeningLink.ts";
@@ -828,7 +831,9 @@ rentalRouter.post('/make-server-3eae23a6/landlord/properties/:id/analyze', async
         ...imageUrls.map(url => ({ type: 'image_url', image_url: { url } })),
       ],
     }];
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+    const res = await recordedOpenAIFetch(
+      { agent: 'rental-condition-reader', operation: 'assess a rental property from photos' },
+      'https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: 'gpt-4o-mini', messages, max_tokens: 900, response_format: { type: 'json_object' } }),
@@ -1129,7 +1134,9 @@ rentalRouter.post('/make-server-3eae23a6/landlord/leases/draft', async (c) => {
     const apiKey = Deno.env.get('OPENAI_API_KEY');
     if (!apiKey) return c.json({ success: false, error: 'AI drafting is not configured. Add an OpenAI API key.' }, 500);
     const prompt = `You are a residential lease drafting assistant. Draft a clear, well-structured residential lease agreement using the details below. Use plain, professional language with numbered sections (Parties, Premises, Term, Rent, Security Deposit, Utilities, Pets, Maintenance, Tenant Obligations, Landlord Obligations, Default, Governing Law, Signatures). Leave signature lines. Only output the lease text.\n\nDetails:\n${JSON.stringify(details, null, 2)}`;
-    const aiResp = await fetch('https://api.openai.com/v1/chat/completions', {
+    const aiResp = await recordedOpenAIFetch(
+      { agent: 'lease-drafter', operation: 'draft a residential lease' },
+      'https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({ model: 'gpt-4.1-mini', temperature: 0.3, max_tokens: 3000, messages: [{ role: 'user', content: prompt }] }),
@@ -1216,7 +1223,9 @@ Respond ONLY with valid JSON in exactly this shape:
   "tips": ["short actionable pricing tip", "another tip"]
 }
 Return realistic monthly rent numbers as integers. Do not include any text outside the JSON.`;
-    const aiResp = await fetch('https://api.openai.com/v1/chat/completions', {
+    const aiResp = await recordedOpenAIFetch(
+      { agent: 'rent-analyst', operation: 'report market rental rates for an area' },
+      'https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({ model: 'gpt-4.1-mini', temperature: 0.2, max_tokens: 900, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: prompt }] }),
@@ -3378,7 +3387,9 @@ rentalRouter.post('/make-server-3eae23a6/landlord/leases/regenerate-section', as
     const apiKey = Deno.env.get('OPENAI_API_KEY');
     if (!apiKey) return c.json({ success: false, error: 'AI editing is not configured.' }, 500);
     const prompt = `You are editing a residential lease. Below is the full lease. Rewrite ONLY the "${section}" section${instruction ? ` according to this instruction: "${instruction}"` : ' to be clearer and more complete'}. Keep every other section exactly as-is, preserve the numbering and overall structure, and return the COMPLETE lease text with the revision applied. Do not add commentary.\n\nLEASE:\n${leaseText}`;
-    const aiResp = await fetch('https://api.openai.com/v1/chat/completions', {
+    const aiResp = await recordedOpenAIFetch(
+      { agent: 'lease-drafter', operation: 'revise one section of a lease' },
+      'https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({ model: 'gpt-4.1-mini', temperature: 0.3, max_tokens: 3000, messages: [{ role: 'user', content: prompt }] }),
