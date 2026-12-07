@@ -363,7 +363,9 @@ export default function EnterpriseContentCenter() {
     tone: 'professional',
     audience: 'general',
     length: 'medium',
-    aiModel: 'gpt-4'
+    /* `aiModel` went with the picker that set it — see the note further down.
+       Removing the control and leaving the field would have left the next
+       reader looking for where it was used. */
   });
 
   // AI Video Editing State
@@ -2644,19 +2646,26 @@ export default function EnterpriseContentCenter() {
                       <option value="long">Long (800-1500 words)</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-400 mb-2">AI Model</label>
-                    <select
-                      value={generationSettings.aiModel}
-                      onChange={(e) => setGenerationSettings({...generationSettings, aiModel: e.target.value})}
-                      className="w-full px-4 py-3 bg-[#1A1A1A] border border-[#2A2A2A] rounded-lg text-white focus:outline-none focus:border-[#ea580c] transition"
-                    >
-                      <option value="gpt-4">GPT-4 (Recommended)</option>
-                      <option value="gpt-3.5">GPT-3.5 Turbo (Faster)</option>
-                      <option value="claude-3-opus">Claude 3 Opus</option>
-                      <option value="claude-3-sonnet">Claude 3 Sonnet</option>
-                    </select>
-                  </div>
+                  {/*
+                    THE MODEL PICKER WAS REMOVED, 2026-12-07, AND NOT REPLACED.
+
+                    It offered "GPT-4", "GPT-3.5 Turbo", "Claude 3 Opus" and
+                    "Claude 3 Sonnet", and `generationSettings.aiModel` was
+                    read in exactly two places: this control and the state
+                    that initialised it. Nothing ever sent it anywhere, so
+                    every choice did the same thing — nothing.
+
+                    Two reasons not to wire it up instead. Half the options
+                    name models that have been retired, so honouring the
+                    choice would fail on them; and which model generates
+                    content is a decision made server-side, where the price
+                    table and the kill switch live, not something a page hands
+                    over. `aiLedger` records what actually ran.
+
+                    Left as a comment rather than deleted silently, because a
+                    missing control is noticed and a dead one is trusted —
+                    which is the same reasoning that removed the demo alerts.
+                  */}
                 </div>
                 
                 {/* Company Branding Info */}
