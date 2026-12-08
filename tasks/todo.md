@@ -13655,3 +13655,50 @@ Planned 2026-12-08, not started. C1-C3 are the fix for what he reported; C4-C5
 are the "make the determinations" half and are worth doing straight after,
 because a reader that cannot tell a return from a purchase will keep filing
 them wrongly however good the form is.
+
+## C6 — the rate comes from the person, not from typing
+
+Eric, 2026-12-08: *"i shouldnt have to add the eymployees rates that should be
+brought in automatically"*. He is right, and the rates are already there.
+
+`JobTrackingHub.saveHours()` builds a time entry like this:
+
+```
+employeeId: '',                               // never linked to anybody
+employeeName: hoursForm.employeeName.trim(),  // free text, typed
+rate,                                         // typed
+total: hours * rate,
+```
+
+So logging hours means typing a name and a rate by hand, and the entry carries
+no employee id — which means it cannot pick the rate up later either, even
+once somebody notices.
+
+**Production already holds the rates.** All three `time_employee:` records have
+both: Eric Erb 40/75, Joshua Parson 40/65, Codey Parsons 30/65, all `hourly`.
+
+### The fix
+
+Pick the person from the roster that already exists instead of typing a name.
+That sets `employeeId`, and the rate arrives with them. Typing stays possible —
+somebody not on the roster still needs their hours recorded — but it stops
+being the only way.
+
+**Which rate is the decision.** The server already distinguishes them and knows
+how to resolve a salary: `hourlyCostRate` returns the WAGE (`payRate`, or
+salary ÷ 2080) and `hourlyBillRate` what the hour is billed at. A job's
+`labourCost` is what the job COST us, so it takes the cost rate — and the bill
+rate belongs wherever the customer's figure is worked out. They must not be
+confused, which is why this reads them through `employeeRates` rather than
+taking whichever field is present.
+
+### Two things found next to it, neither urgent
+
+- **`needsPayRate` is written once and read nowhere.** Set when somebody
+  self-provisions a timesheet on first punch, never cleared when a rate is
+  later filled in, and checked by nothing. Joshua and Codey both still carry
+  `true` while having rates. Harmless today, and exactly the kind of flag that
+  gets believed later — either wire it to the HR hub or delete it.
+- **The entry's rate is still editable afterwards**, which is right: Eric's
+  rule is that records stay correctable. Defaulting it from the person does not
+  change that.
