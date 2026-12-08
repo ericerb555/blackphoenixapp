@@ -41,6 +41,7 @@ import {
   type PurchaseEntry,
   type JobNote,
 } from '../lib/services/jobFinancialService';
+import { splitByKind, isCredit, type MoneyKind } from '../lib/creditKind';
 
 const API = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -211,6 +212,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
    * typed over freely — the photograph suggests and the person decides.
    */
   const EMPTY_RECEIPT = {
+    kind: 'purchase' as MoneyKind,
     vendor: '', storeNumber: '', description: '', totalCost: '', subtotal: '', tax: '',
     date: today(), time: '', paidBy: '', photos: [] as string[], paymentType: '',
     invoiceNumber: '',
@@ -317,14 +319,29 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
   };
 
   const saveReceipt = () => {
-    const cost = Number(receipt.totalCost) || 0;
+    /*
+     * The amount is a MAGNITUDE and `kind` carries the direction.
+     *
+     * Eric, 2026-12-08: "the one that was a credit it wasnt added as a
+     * credit". It could not be. This used to refuse anything that was not
+     * positive, so a supplier refund bounced at the door — and typed in
+     * positive it increased what the job had spent, which is the worse of the
+     * two outcomes because it looks like it worked.
+     *
+     * A credit is stored positive with `kind: 'credit'`, never as a negative
+     * number: see `lib/creditKind` for why the sign must not carry the
+     * meaning. `Math.abs` so that typing -90 on a credit means the same as
+     * typing 90, rather than cancelling itself out.
+     */
+    const cost = Math.abs(Number(receipt.totalCost) || 0);
     if (!receipt.vendor.trim()) { toast.error('Say who it was bought from.'); return; }
     if (cost <= 0) { toast.error('A receipt needs an amount.'); return; }
     jobFinancialService.addPurchase({
       jobId,
       date: receipt.date,
       vendor: receipt.vendor.trim(),
-      category: 'Materials',
+      kind: receipt.kind,
+      category: receipt.kind === 'credit' ? 'Credit' : 'Materials',
       description: receipt.description.trim(),
       quantity: 1,
       unitCost: cost,
@@ -395,7 +412,14 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
      10.84 clocked hours reported 6. */
   const loggedHours = Math.round((typedHours + clockedHours) * 100) / 100;
   const labourCost = entries.reduce((n, e) => n + (Number(e.total) || 0), 0);
-  const spentOnParts = purchases.reduce((n, p) => n + (Number(p.totalCost) || 0), 0);
+  /*
+   * Credits come OFF what the job spent. `splitByKind` keeps both figures
+   * positive and does the subtraction once, so the screen can show "spent" and
+   * "credits" as two readable numbers without either carrying a minus sign of
+   * its own.
+   */
+  const parts = splitByKind(purchases as any);
+  const spentOnParts = parts.net;
 
   return (
     <div className="space-y-4">
@@ -545,7 +569,39 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
 
         {showReceipt && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-            <input className={INPUT} placeholder="Bought from"
+            {/*
+              Purchase or credit, before anything else on the form.
+
+              It sits first because it changes what every figure below it
+              means, and because a return typed as a purchase is the mistake
+              this control exists to stop — it reads as correct on the screen
+              and overstates what the job cost until somebody reconciles the
+              month.
+            */}
+            <div className="sm:col-span-2 flex gap-2">
+              {(['purchase', 'credit'] as const).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setReceipt({ ...receipt, kind: k })}
+                  className={`flex-1 rounded-lg border px-3 py-2 text-sm font-semibold transition ${
+                    receipt.kind === k
+                      ? k === 'credit'
+                        ? 'border-emerald-500 bg-emerald-600/15 text-emerald-300'
+                        : 'border-orange-500 bg-orange-600/15 text-orange-300'
+                      : 'border-zinc-800 bg-[#0A0A0A] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {k === 'credit' ? 'Credit / return' : 'Purchase'}
+                </button>
+              ))}
+            </div>
+            {receipt.kind === 'credit' && (
+              <p className="sm:col-span-2 -mt-1 text-xs text-emerald-400/90">
+                Enter the amount as it appears on the receipt. It comes off what this job has spent.
+              </p>
+            )}
+            <input className={INPUT} placeholder={receipt.kind === 'credit' ? 'Credited by' : 'Bought from'}
               value={receipt.vendor} onChange={(e) => setReceipt({ ...receipt, vendor: e.target.value })} />
             <input className={INPUT} type="date"
               value={receipt.date} onChange={(e) => setReceipt({ ...receipt, date: e.target.value })} />
@@ -648,7 +704,17 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
           {purchases.map((p) => (
             <div key={p.id} className="bg-[#0A0A0A] border border-zinc-800 rounded-lg p-3 flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-sm text-white font-medium truncate">{p.vendor}</p>
+                <p className="text-sm text-white font-medium truncate">
+                  {p.vendor}
+                  {/* Marked on the row itself, not only in the total. A credit
+                      that reads like every other line is how one gets counted
+                      twice at the end of the month. */}
+                  {isCredit(p as any) && (
+                    <span className="ml-2 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                      credit
+                    </span>
+                  )}
+                </p>
                 <p className="text-xs text-zinc-500">{p.date}{p.description ? ` · ${p.description}` : ''}{p.paidBy ? ` · paid by ${p.paidBy}` : ''}</p>
                 {/* `receiptUrls` when it is there, falling back to the single
                     `receiptUrl` every row written before today has. */}
