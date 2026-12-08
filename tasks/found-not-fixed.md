@@ -2601,28 +2601,49 @@ reference that would have to change with it.
 
 ---
 
-## 25 PAGES CRASH AT PHONE WIDTH — 2026-12-07
+## 25 pages throw on unexpected data — 2026-12-07
+
+> **CORRECTED THE SAME DAY. The original heading read "25 PAGES CRASH AT PHONE
+> WIDTH" and that was wrong.** It is left described here rather than quietly
+> swapped, because it was pushed, and because the mistake is the instructive
+> part: two sweeps were compared that differed in more than the thing being
+> blamed.
+>
+> `--mobile` does three things at once — sets the window to 390px, forces one
+> page per document, AND installs a fetch fixture that answers every API GET
+> with one generic blob. The plain sweep installs no fixture. So "desktop 0
+> threw, phone 25 threw" was never a width comparison.
+>
+> Proved by installing the fixture at desktop width: **the same pages throw
+> there too**. And the two that looked width-specific threw 2-then-1 at desktop
+> and 1-then-2 at phone across repeated runs — they are flaky, not narrow.
+>
+> **Nothing here is evidence that a page breaks on Eric's phone.** What it is
+> evidence of is below, and it is still worth having.
 
 Eric: *"we really need to scan every page to make sure that mobile view is
 working"*. It is not. This is the finding of that sweep, and it is worse than
 layout.
 
-### The measurement, both ways round
+### What was actually measured
 
-| sweep | result |
-|---|---|
-| `npm run smoke -- --all` (desktop) | **393 rendered, 0 threw** |
-| `npm run smoke -- --mobile --all` (390x844) | **368 rendered, 25 threw** |
+| sweep | fixture? | result |
+|---|---|---|
+| `smoke --all` (desktop) | no | 393 rendered, **0 threw** |
+| `smoke --mobile --all` (390px) | **yes** | 368 rendered, **25 threw** |
+| same 9 pages, desktop, fixture forced on | yes | **6-7 of 9 threw** |
 
-Same pages, same seeded data, same flags. **The only variable is the window
-width**, so the width is what breaks them. They are all data-shape errors —
-`undefined.toFixed`, `companies.map is not a function` — which means a
-narrow-width code path renders a component the desktop one never mounts, and
-that component reads a field nothing gave it.
+The fixture is the variable. It answers every `/functions/v1/` GET with one
+generic body — the same `items` / `invoices` / `customers` rows for every
+screen — so a page reading a shape that body does not carry gets `undefined`
+and dies on `.reduce`, `.map` or `.color`.
 
-That is why nobody has seen it: every desktop browser and every screenshot at
-desktop width is clean, and these only fail on the device Eric actually tests
-on.
+**So the real finding is robustness, not mobile: 25 pages throw rather than
+degrade when the API hands them a shape they did not expect.** That matters —
+a real API does return the unexpected: an error object, an empty body, a
+renamed field, a half-written record. These pages take the whole screen down
+instead of showing an empty state. But it is a different bug, with a different
+urgency, from "it breaks on a phone".
 
 ### All 25, grouped by cause — one fix should close each group
 
@@ -2641,10 +2662,22 @@ on.
 | `reading 'toLocaleString'` | supplier-management-hub |
 | `reading 'replace'` | waste-disposal-tracking |
 
-**Start with `estimates`, `invoice` and `pricing-and-packages`.** The first two
-are money documents and the third is where plan and add-on prices are created —
-and on 2026-12-07 Eric was told to go and press buttons on that page, without
-anybody knowing it crashes on a phone.
+**Start with `estimates`, `invoice` and `pricing-and-packages`** — the first
+two are money documents and the third is where prices are created. Not because
+they are broken on a phone (they are not known to be), but because a page that
+throws on an unexpected payload is one bad deploy away from being blank for
+real.
+
+Eric was told on 2026-12-07 to go and press buttons on `pricing-and-packages`
+and then told it crashes on a phone. **That retraction matters more than the
+finding:** there is no evidence it does.
+
+### And the layout half is unaffected by all of this
+
+The 390px measurements below stand. They are geometry of what actually
+rendered, not inferences from a comparison — though the fixture decides what is
+on the screen being measured, so a finding about a specific row or control is
+worth confirming by eye before anybody rebuilds a component around it.
 
 ### How to reproduce one
 
