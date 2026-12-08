@@ -535,8 +535,6 @@ import {
   type StaffRecipient, type StaffNotificationEvent,
 } from "./staff-notifications.tsx";
 import { verifyResendSignature, applyResendEvent, emailIdOf, recordMatches } from "./resendDelivery.ts";
-/* TEMPORARY — see relocateJobMedia.ts; delete with it. */
-import { relocateJobMediaOnce } from "./relocateJobMedia.ts";
 
 const app = new Hono();
 
@@ -551,19 +549,15 @@ console.log("🚀 Black Phoenix Server v2.0.0");
 console.log("========================================");
 
 /*
- * ONE-SHOT, AND TEMPORARY — remove this and `relocateJobMedia.ts` together.
+ * The one-shot that moved nine job photographs out of the public images
+ * bucket ran on 2026-12-08 and was removed with `relocateJobMedia.ts`. All
+ * nine are in `make-57095a78-private`; the flag
+ * `media:relocate:job-private:v1` in the store names every path it moved, and
+ * the URL that used to serve a receipt without credentials now answers 400.
  *
- * Nine job receipts and note photographs were uploaded to the PUBLIC images
- * bucket before `image-upload.tsx` learned to tell private folders apart.
- * This moves them into the private bucket, verifying each copy reads back
- * before deleting the original.
- *
- * NOT AWAITED, deliberately. It must not add anything to the latency of the
- * request that happens to cause a cold start, and it must not be able to fail
- * a boot — `relocateJobMediaOnce` never throws and guards itself with a flag
- * in the store, so every later start is a cheap no-op.
+ * `mediaSigning.MOVED_FROM_PUBLIC` is the part that STAYS: job records still
+ * hold the old public URLs, and that remap is what makes them resolve.
  */
-void relocateJobMediaOnce();
 
 /*
  * CORS
