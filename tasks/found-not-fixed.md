@@ -2730,10 +2730,26 @@ nine others never got it. Now all of them read `UNDER_APP_HEADER` from
 
 **What is left after the correction, re-measured:**
 
-- **A search input collapsed to 54px wide, underneath its own magnifier
-  icon** — `blog-manager`, `exchange-services`, `first-refusal`,
-  `product-catalog`. The overlap is the symptom; the input losing its width is
-  the bug, and it is the same component four times.
+- ~~A search input collapsed to 54px wide~~ — **ALSO THE HARNESS. Checked
+  2026-12-07, markup not changed.** Five pages report the input at *exactly*
+  `54x49`: `blog-manager`, `catalog-pricing`, `exchange-services`,
+  `first-refusal`, `product-catalog`. Different components, different pages,
+  identical numbers — and `smoke-entry.tsx` names that signature itself:
+  "the signature of contamination rather than a defect, because a real layout
+  bug does not land on the same number everywhere."
+
+  The markup is right in each case: `relative flex-1 min-w-[200px]` wrapper,
+  `w-full` input, icon absolutely positioned at `left-3`. At 390px with 24px
+  page padding the row has 342px to work with and the input cannot be 54.
+  Measured geometry says the whole filter row spans about 183px — roughly half
+  the viewport — so the page, not the input, is being measured narrow.
+
+  **The likely cause is timing: `measure()` reading geometry before layout has
+  settled.** That would produce the same small numbers everywhere, which is
+  what is seen. Worth confirming before anybody trusts the covered-control
+  list again, and worth fixing in the harness rather than in nine pages.
+  `invoices` reports `62x52` for a slightly different component — same shape of
+  wrongness, different constant.
 - **"Advertise Here" under a heading** on `landing`, `directory` and
   `demo-landing-page`. Note the standing instruction not to restyle the
   landing page: this is a repair to an untappable control, not a redesign.
@@ -2742,6 +2758,22 @@ nine others never got it. Now all of them read `UNDER_APP_HEADER` from
   INSIDE the button rather than something covering it — worth confirming
   before touching, because a child overlapping its parent is a whole class of
   false positive this check can raise.
+
+### What the covered-control check is worth, as of today
+
+Three of its findings were chased on 2026-12-07 and **three were the
+instrument**: the sticky-bar offset (fixed in the harness), the 54x49 search
+inputs (unexplained, likely a measurement-timing bug), and probably the 12x5
+`path` sitting "over" a button it is a child of.
+
+That is not an argument for deleting the check — it found the real notched-
+iPhone offset bug that nine files carried, which nothing else would have. It
+is an argument for **not treating its output as a worklist until the timing
+question above is answered**, and for confirming anything it reports on a real
+phone before rebuilding a component around it.
+
+The honest way to get a trustworthy mobile list today is Eric's iPhone, or a
+real browser at 390px against the live site — not this harness.
 
 The original list, for the record:
 
