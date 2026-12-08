@@ -32,7 +32,7 @@
  * virtual clock, and a page that polls forever is no longer a problem — its
  * neighbours have already reported.
  */
-import { Component, Suspense, useEffect, type ReactNode } from 'react';
+import { Component, Suspense, useEffect, type ReactNode, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import { pageMap } from '../src/app/routes';
 import { modalMap } from './smokeModals';
@@ -811,7 +811,32 @@ function Slot({ name, Cmp }: { name: string; Cmp: any }) {
      */
     <div
       data-page={name}
-      style={MOBILE ? { width: 390, overflow: 'visible' } : undefined}
+      /*
+       * `--app-header-h: 0px` because THERE IS NO APP HEADER HERE.
+       *
+       * The harness mounts the page component alone — no nav, no header, no
+       * spacer. Nine sticky bars offset themselves by the app header's height
+       * so they do not end up underneath it, and with nothing above them that
+       * offset pushes the bar DOWN over the first rows of the page. Sticky
+       * does not reflow its siblings, so the overlap is real geometry and the
+       * covered-control check reported it faithfully: "Punch in … is under
+       * Timesheet" on `employee-portal`, which cannot happen in the app.
+       *
+       * Chased on 2026-12-07 as a phone bug, and it was the harness. The
+       * variable is set to the height the header actually has in this
+       * document, which is none, so a bar meant to clear it sits where it
+       * would on the real screen.
+       *
+       * It does NOT paper over the real defect that search found: those bars
+       * were pinned at a hardcoded `top-16`, which is 4rem, while the header
+       * is `calc(4rem + env(safe-area-inset-top))` — so on a notched iPhone
+       * they sat about fifty pixels too high, underneath it. That is fixed in
+       * `lib/underAppHeader.ts`, and is invisible here either way because a
+       * headless browser has no inset.
+       */
+      style={MOBILE
+        ? ({ width: 390, overflow: 'visible', '--app-header-h': '0px' } as CSSProperties)
+        : undefined}
     >
       <Catcher name={name}>
         <Suspense fallback={null}>

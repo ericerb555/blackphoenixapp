@@ -38,6 +38,7 @@ import PortalSettings from './PortalSettings';
 import { API_BASE_URL } from '../../lib/apiConfig';
 import { downloadCsv, datedFilename } from '../../lib/downloadCsv';
 import { useAuth } from '../../contexts/AuthContext';
+import { UNDER_APP_HEADER } from '../../lib/underAppHeader';
 
 const AD_API = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -338,7 +339,7 @@ export default function AdvertiserPortalView() {
       <SponsoredMarquee />
       <AdvertisingMarquee placement="portal-header" dismissible />
         {/* Header */}
-      <div className="bg-[#1A1A1A] border-b border-[#2A2A2A] sticky top-16 z-30">
+      <div className="bg-[#1A1A1A] border-b border-[#2A2A2A] sticky z-30" style={UNDER_APP_HEADER}>
         <div className="max-w-7xl mx-auto px-6 py-4">
           <div className="flex items-center justify-between mb-4">
             <div>

@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { ArrowLeft, Plus, Sparkles } from 'lucide-react';
 import PortalCreationWizard from '../components/PortalCreationWizard';
 import { toast } from 'sonner';
+import { UNDER_APP_HEADER } from '../lib/underAppHeader';
 
 interface PortalCreationProps {
   onNavigate?: (page: string) => void;
@@ -34,7 +35,7 @@ export default function PortalCreation({ onNavigate }: PortalCreationProps) {
   return (
     <div className="min-h-screen bg-[#0A0A0A]">
       {/* Header */}
-      <div className="bg-[#1A1A1A] border-b border-[#2A2A2A] sticky top-16 z-10">
+      <div className="bg-[#1A1A1A] border-b border-[#2A2A2A] sticky z-10" style={UNDER_APP_HEADER}>
         <div className="max-w-[1800px] mx-auto px-6 py-4">
           <div className="flex items-center gap-4">
             {onNavigate && (

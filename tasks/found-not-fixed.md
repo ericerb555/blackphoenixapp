@@ -2703,8 +2703,47 @@ wide. Then `enterprise-email` 517, `portal-global-settings` 454 (an input),
 `module-access-control` and `module-manager` 405, `subcontractor-enterprise`
 398, `change-order-camera` 394.
 
-**24 pages hide a control underneath something else, so it cannot be tapped.**
-Mostly six shared components rather than 24 separate bugs:
+**24 pages hid a control underneath something else — SIX OF THEM WERE THE
+HARNESS, fixed 2026-12-07.** The remaining list is below the correction.
+
+The harness mounts a page component alone: no nav, no header, no spacer. Nine
+sticky bars offset themselves by the app header's height so they do not end up
+underneath it, and with nothing above them that offset pushed the bar DOWN over
+the first rows of the page. Sticky does not reflow its siblings, so the overlap
+was real geometry and the check reported it faithfully — it just cannot happen
+in the app. `smoke-entry.tsx` now sets `--app-header-h: 0px` on the mobile
+container, which is the height the header actually has in that document.
+
+That removed the "Punch in under Timesheet" finding on `admin-dashboard` and
+`employee-portal`, and the "+ Connect Store" finding on the four materials
+pages.
+
+**It did not remove a real defect that chasing it found.** Those nine bars were
+pinned at a hardcoded `top-16` — 4rem — while the header is
+`calc(4rem + env(safe-area-inset-top))`. They agree on a laptop and on a phone
+with no notch; on a notched iPhone the header grows and the bar does not, so it
+sits about fifty pixels too high: underneath. `OwnersDashboard` already carried
+that fix and the reason ("that is the overlap reported from an iPhone"); the
+nine others never got it. Now all of them read `UNDER_APP_HEADER` from
+`lib/underAppHeader.ts`, with four assertions in
+`tests/stickyBarsClearTheHeader.test.ts`.
+
+**What is left after the correction, re-measured:**
+
+- **A search input collapsed to 54px wide, underneath its own magnifier
+  icon** — `blog-manager`, `exchange-services`, `first-refusal`,
+  `product-catalog`. The overlap is the symptom; the input losing its width is
+  the bug, and it is the same component four times.
+- **"Advertise Here" under a heading** on `landing`, `directory` and
+  `demo-landing-page`. Note the standing instruction not to restyle the
+  landing page: this is a repair to an untappable control, not a redesign.
+- **"Quote to Contract Workflow" under a 12x5 `path`** on `dashboard`,
+  `unified-dashboard` and `stakeholder-hub`. Probably a decorative arrow
+  INSIDE the button rather than something covering it — worth confirming
+  before touching, because a child overlapping its parent is a whole class of
+  false positive this check can raise.
+
+The original list, for the record:
 
 - **"Punch in" under "Timesheet"** on `admin-dashboard` and `employee-portal` —
   the worst of these operationally, because punching in is done on a phone, in
