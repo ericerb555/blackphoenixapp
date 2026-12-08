@@ -18424,6 +18424,96 @@ async function approveQuoteOnActivation(
 }
 
 /**
+ * THE BOARD'S OWN CARD, CAUGHT UP WITH THE JOB.
+ *
+ * Eric, 2026-12-08: *"i accept it as a job and it doesnt move from the quote
+ * editor why?"*
+ *
+ * WHAT WAS WRONG, MEASURED ON HIS JOB
+ *
+ * `wr_1796390154070_75b6aa` — the junk job he accepted. `wr:` said `approved`,
+ * so the acceptance worked and the dashboard's Active jobs counted it. But
+ * `pipeline_wr_1796390154070_75b6aa` still read `stage: "quote-draft"` with
+ * `quote.approvalStatus: "pending"`, and had not been written since 4 December.
+ * The board and the quote editor read THAT record, so nothing moved on either
+ * screen — the standing note is `quote-editor-reads-the-pipeline-record`.
+ *
+ * WHY THIS IS AN EXTRACTION AND NOT A NEW RULE
+ *
+ * The deposit trigger already did all of this, with the reasoning written out
+ * where it sat: two records, two opinions. The office-accept route's own
+ * comment claims it is *"the same transition with a different trigger,
+ * deliberately NOT a second definition of it"* — but it shared only
+ * `ACTIVE_OR_LATER`, not the part that moves the card. So one trigger moved the
+ * board and the other did not. Now there is one function and both call it.
+ *
+ * AND IT STAMPS THE CARD'S COPY OF THE QUOTE, which is new for the deposit
+ * trigger and deliberate: `approvalStatus` is the field the editor reads, a
+ * job that is active is a job that was agreed, and an active job whose card
+ * still says "pending approval" cannot be turned into a contract.
+ *
+ * FORWARD ONLY, in both respects. A card at contract, invoice or payment is
+ * further along and must never be dragged back; an approval already recorded
+ * keeps its original timestamp, and a `rejected` one is left alone entirely. An
+ * absent card is skipped rather than invented — the pipeline builds its own
+ * rows, and a card with nothing behind it is worse than no card.
+ */
+async function advancePipelineToApproved(
+  workRequestId: string,
+  now: string,
+  movedBy: 'deposit' | 'office',
+  by: string,
+): Promise<boolean> {
+  try {
+    const stageOrder = ['quote-draft', 'quote-sent', 'quote-approved', 'contract', 'invoice', 'payment'];
+    const pipelineKey = `pipeline_${String(workRequestId || '').trim()}`;
+    const item = await kv.get(pipelineKey).catch(() => null) as any;
+    if (!item?.id) return false;
+
+    const at = stageOrder.indexOf(String(item.stage || ''));
+    const target = stageOrder.indexOf('quote-approved');
+    const moveStage = at < target;
+
+    const approval = String(item?.quote?.approvalStatus || '').trim().toLowerCase();
+    const stampQuote = Boolean(item?.quote) && approval !== 'approved' && approval !== 'rejected';
+
+    if (!moveStage && !stampQuote) return false;
+
+    await kv.set(pipelineKey, {
+      ...item,
+      ...(moveStage ? { stage: 'quote-approved', stageMovedBy: movedBy } : {}),
+      ...(stampQuote
+        ? {
+          quote: {
+            ...item.quote,
+            approvalStatus: 'approved',
+            approvedAt: item.quote.approvedAt || now,
+            approvedBy: item.quote.approvedBy || by,
+          },
+        }
+        : {}),
+      ...(movedBy === 'deposit' ? { depositPaidAt: item.depositPaidAt || now } : {}),
+      updatedAt: now,
+      lastModified: now,
+    });
+
+    console.log(
+      `[jobs] pipeline ${workRequestId}: `
+      + (moveStage ? `${item.stage || 'no stage'} —> quote-approved` : `stage left at ${item.stage}`)
+      + (stampQuote ? ', card quote approved' : '')
+      + ` (${movedBy})`,
+    );
+    return true;
+  } catch (err) {
+    /* The work request is the job, and it is already saved. A card that did
+       not move is a display problem, not a reason to fail a settled payment or
+       an acceptance. */
+    console.log(`[jobs] could not advance the pipeline card for ${workRequestId}: ${err}`);
+    return false;
+  }
+}
+
+/**
  * A PAID DEPOSIT MAKES THE JOB ACTIVE.
  *
  * Eric, 2026-12-01: *"micheals needs to got active si when we get a
@@ -18547,42 +18637,11 @@ async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean;
    * the dashboard and sitting in the Quotes Sent column on the pipeline, which
    * is the screen somebody opens to put a crew on it.
    *
-   * Two records, two opinions, the same shape as D2 of the subscriptions audit
-   * and the reason this codebase already warns that "the quote editor reads the
-   * pipeline record".
-   *
-   * FORWARD ONLY, and never past where it already is. A deposit means the
-   * customer said yes, which is `quote-approved`; a job already at contract,
-   * invoice or payment is further along and must not be dragged back by a
-   * later draw. An unreadable or absent pipeline record is skipped rather than
-   * created — the pipeline builds its own rows, and inventing one here would
-   * put a card on the board with nothing behind it.
+   * The rule itself now lives in `advancePipelineToApproved`, because the
+   * office-accept route needed the same thing and had grown without it — one
+   * trigger moved the card and the other left it in the draft column.
    */
-  try {
-    const stageOrder = ['quote-draft', 'quote-sent', 'quote-approved', 'contract', 'invoice', 'payment'];
-    const pipelineKey = `pipeline_${workRequestId}`;
-    const item = await kv.get(pipelineKey).catch(() => null) as any;
-    if (item?.id) {
-      const at = stageOrder.indexOf(String(item.stage || ''));
-      const target = stageOrder.indexOf('quote-approved');
-      if (at < target) {
-        await kv.set(pipelineKey, {
-          ...item,
-          stage: 'quote-approved',
-          depositPaidAt: item.depositPaidAt || now,
-          stageMovedBy: 'deposit',
-          updatedAt: now,
-          lastModified: now,
-        });
-        console.log(`[jobs] pipeline ${workRequestId}: ${item.stage || 'no stage'} —> quote-approved (deposit)`);
-      }
-    }
-  } catch (err) {
-    /* The work request is the job, and it is already saved. A pipeline card
-       that did not move is a display problem, not a reason to fail a
-       settled payment. */
-    console.log(`[jobs] could not advance the pipeline card for ${workRequestId}: ${err}`);
-  }
+  await advancePipelineToApproved(workRequestId, now, 'deposit', 'deposit');
 
   console.log(`[jobs] ${workRequestId} is active: deposit paid on quote ${quoteId}`);
   return { moved: true, to: 'approved', workRequestId };
@@ -18725,11 +18784,24 @@ app.post('/make-server-3eae23a6/work-requests/:id/activate', async (c) => {
     const reason = String((body as any)?.reason || '').slice(0, 500);
 
     const status = String(wr.status || '').trim().toLowerCase();
+    const now = new Date().toISOString();
+
     if (ACTIVE_OR_LATER.includes(status)) {
-      return c.json({ success: true, moved: false, status, workRequestId: wr.id });
+      /*
+       * ALREADY ACTIVE — BUT STILL CATCH THE BOARD UP.
+       *
+       * This used to return here and do nothing else, which is how Eric's junk
+       * job got stuck: the first press made the job active, nothing moved the
+       * card, and every press afterwards took this early exit. The job could
+       * never be put right from the screen it was wrong on.
+       *
+       * The call is idempotent and forward-only, so a job genuinely in order
+       * answers `caughtUp: false` and nothing is written.
+       */
+      const caughtUp = await advancePipelineToApproved(wr.id, now, 'office', user.email);
+      return c.json({ success: true, moved: false, caughtUp, status, workRequestId: wr.id });
     }
 
-    const now = new Date().toISOString();
     await persistWorkRequest({
       ...wr,
       status: 'approved',
@@ -18773,8 +18845,19 @@ app.post('/make-server-3eae23a6/work-requests/:id/activate', async (c) => {
       }
     }
 
+    /*
+     * AND THE CARD, which is the screen the acceptance was pressed on.
+     *
+     * The `quote:` stamp above is the numbered-quote projection, and a job that
+     * came in through the junk pricer has no such record at all — checked on
+     * `wr_1796390154070_75b6aa`, where `quote:qt-…` does not exist. For that
+     * job the pipeline card is the ONLY place an approval can land, which is
+     * exactly the job Eric pressed Accept on.
+     */
+    const caughtUp = await advancePipelineToApproved(wr.id, now, 'office', user.email);
+
     console.log(`[jobs] ${wr.id} is active: accepted by ${user.email}`);
-    return c.json({ success: true, moved: true, status: 'approved', workRequestId: wr.id });
+    return c.json({ success: true, moved: true, caughtUp, status: 'approved', workRequestId: wr.id });
   } catch (error: any) {
     return c.json({ success: false, error: error?.message || 'Could not activate that job.' }, 500);
   }
