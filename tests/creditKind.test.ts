@@ -93,3 +93,67 @@ test('nothing in means zero out', () => {
   assert.deepEqual(splitByKind([]), { spent: 0, credited: 0, net: 0 });
   assert.deepEqual(splitByKind(null), { spent: 0, credited: 0, net: 0 });
 });
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE READER, AND THE WORD THAT MEANS TWO THINGS
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * `paymentType: 'credit'` means a credit CARD — the prompt maps VISA and
+ * MASTERCARD onto it. `kind: 'credit'` means the money came back. A card
+ * refund is BOTH; a card purchase is paymentType credit and kind purchase.
+ *
+ * Deriving one from the other is the bug this change removes, and it is an
+ * easy one to reintroduce while tidying, because the two fields sit next to
+ * each other and share a value. So the source is asserted, not just the
+ * behaviour.
+ */
+import { readFileSync as readSrc } from 'node:fs';
+
+const reader = readSrc('supabase/functions/server/job-financials.tsx', 'utf8');
+
+test('THE READER NEVER DERIVES DIRECTION FROM THE TENDER LINE', () => {
+  assert.match(
+    reader, /kind: String\(parsed\.kind \|\| ""\)\.toLowerCase\(\) === "credit"/,
+    'the receipt direction must come from `kind`',
+  );
+  assert.ok(
+    !/kind:\s*[^\n]*paymentType/.test(reader),
+    'kind must not be computed from paymentType — a card purchase is not a refund',
+  );
+  /* And the prompt has to say so, because the model is the one being asked. */
+  assert.match(reader, /kind is WHICH WAY THE MONEY WENT, and it is NOT paymentType/);
+});
+
+test('direction defaults to purchase, on the receipt and on every line', () => {
+  /*
+   * The one field the reader does not leave null. A missing direction would
+   * leave the form with nothing chosen; a purchase offered as a purchase is
+   * the status quo, and the control is right there to correct a return.
+   */
+  const defaults = reader.match(/=== "credit" \? "credit" : "purchase"/g) || [];
+  assert.ok(defaults.length >= 2, `expected a default for the receipt and for items, found ${defaults.length}`);
+});
+
+test('an exchange ticket is reported rather than flattened', () => {
+  /*
+   * One receipt can hold both. The form saves one record, so the screen has to
+   * say what it saw instead of quietly filing the whole ticket as whichever
+   * side the total landed on.
+   */
+  assert.match(reader, /A RECEIPT CAN BE BOTH/);
+  const screen = readSrc('src/app/components/JobDetail.tsx', 'utf8');
+  assert.match(screen, /bought and \$\{credits\.length\} returned/);
+});
+
+test('a reading never overwrites a direction somebody chose', () => {
+  /*
+   * `kind` always has a value, so "has the person chosen" cannot be read off a
+   * blank the way the other fields are. Attaching a second photo must not undo
+   * a correction just made.
+   */
+  const screen = readSrc('src/app/components/JobDetail.tsx', 'utf8');
+  assert.match(screen, /kind: touchedKind \? cur\.kind :/);
+  assert.match(screen, /setTouchedKind\(true\)/, 'choosing marks it chosen');
+  assert.match(screen, /setTouchedKind\(false\)/, 'a fresh form forgets the choice');
+});

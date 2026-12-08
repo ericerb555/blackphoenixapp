@@ -230,8 +230,10 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
       '{"vendor":<string|null>,"storeNumber":<string|null>,"date":<"YYYY-MM-DD"|null>,',
       '"time":<"HH:MM"|null>,"subtotal":<number|null>,"tax":<number|null>,"total":<number|null>,',
       '"paymentType":<"credit"|"debit"|"cash"|"cheque"|"account"|"other"|null>,',
+      '"kind":<"purchase"|"credit">,',
       '"invoiceNumber":<string|null>,"description":<string|null>,',
-      '"items":[{"name":<string>,"quantity":<number|null>,"price":<number|null>}]}',
+      '"items":[{"name":<string>,"quantity":<number|null>,"price":<number|null>,',
+      '          "kind":<"purchase"|"credit">}]}',
       "",
       "vendor is the trading name. storeNumber is the branch if one is printed,",
       "like 'Store #417' or a town name beside the logo — otherwise null.",
@@ -252,8 +254,26 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
       "  'ON ACCOUNT', 'CHARGE', a trade account -> account",
       "Never report a card number, not even the last four digits.",
       "",
+      "kind is WHICH WAY THE MONEY WENT, and it is NOT paymentType.",
+      "paymentType is how it was paid — a VISA refund is still paymentType",
+      "credit AND kind credit, and a VISA purchase is paymentType credit with",
+      "kind purchase. Do not let the word on the tender line decide kind.",
+      "",
+      "kind is 'credit' when the receipt is money coming BACK: RETURN,",
+      "REFUND, CREDIT MEMO, CREDIT NOTE, 'RETURNED MERCHANDISE', RMA, a",
+      "negative total, or a total printed in brackets. Otherwise 'purchase'.",
+      "Report every amount as a POSITIVE number even on a return — the sign",
+      "is carried by kind, not by the figure.",
+      "",
+      "A RECEIPT CAN BE BOTH. Some tickets show an exchange: lines bought and",
+      "lines returned on the same piece of paper, often with the returned ones",
+      "negative or marked RTN. Give each item its own kind. Set the receipt's",
+      "kind to whichever side the FINAL total falls on, and still report that",
+      "total as a positive number.",
+      "",
       "If you cannot read a field, use null. Never guess a vendor, a total,",
-      "a date or a payment type.",
+      "a date or a payment type. kind is the one field with a default: when",
+      "nothing on the receipt suggests a return, it is 'purchase'.",
     ].join("\n");
 
     const response = await recordedOpenAIFetch(
@@ -328,6 +348,22 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
         tax: money(parsed.tax),
         total: money(parsed.total),
         paymentType: PAYMENTS.includes(payment) ? payment : null,
+        /*
+         * DIRECTION, AND IT DEFAULTS TO PURCHASE.
+         *
+         * The one field here that is not nullable. Everything else leaves a
+         * gap for a person to fill; a missing direction would leave the form
+         * with nothing selected, and the safe answer is the overwhelmingly
+         * common one. A purchase wrongly offered as a purchase is the status
+         * quo; a return wrongly offered as a purchase is what Eric hit, and
+         * the control on the form is right there to correct it.
+         *
+         * Note this is read from `kind` and NEVER from `paymentType`. A card
+         * refund is paymentType 'credit' and kind 'credit'; a card purchase
+         * is paymentType 'credit' and kind 'purchase'. Deriving one from the
+         * other is the bug this whole change exists to remove.
+         */
+        kind: String(parsed.kind || "").toLowerCase() === "credit" ? "credit" : "purchase",
         invoiceNumber: noCardDigits(text(parsed.invoiceNumber, 60)),
         description: noCardDigits(text(parsed.description, 200)),
         items: items
@@ -338,6 +374,9 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
               quantity: Number.isFinite(Number(i?.quantity)) && Number(i?.quantity) > 0
                 ? Number(i.quantity) : null,
               price: money(i?.price),
+              /* Per line, so an exchange ticket — bought and returned on one
+                 piece of paper — can become two records against one photo. */
+              kind: String(i?.kind || "").toLowerCase() === "credit" ? "credit" : "purchase",
             }))
           .filter((i: any) => i.name),
       },

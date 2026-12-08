@@ -114,6 +114,9 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
   const [notes, setNotes] = useState<JobNote[]>([]);
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
+  /* Whether somebody has actually picked a direction, as opposed to the form
+     simply having a default. See where the reading applies `kind`. */
+  const [touchedKind, setTouchedKind] = useState(false);
 
   /**
    * THE OTHER HOURS LEDGER — the one this screen could not see.
@@ -270,15 +273,49 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
             ? r.items.map((i: any) => i.name).filter(Boolean).join(', ')
             : ''),
         lineItems: cur.lineItems.length ? cur.lineItems : (Array.isArray(r.items) ? r.items : []),
+        /*
+         * Direction, like every other field: only onto an untouched form.
+         *
+         * `cur.kind` has a value from the moment the form opens, so "has the
+         * person already chosen" cannot be read off it the way a blank string
+         * is read for the rest. `touchedKind` records an actual choice, and
+         * the reading is allowed to set it only when there has not been one —
+         * otherwise attaching a second photo would quietly undo the correction
+         * somebody just made.
+         */
+        kind: touchedKind ? cur.kind : (r.kind === 'credit' ? 'credit' : 'purchase'),
       }));
+
+      /*
+       * AN EXCHANGE TICKET IS SAID OUT LOUD, not silently flattened.
+       *
+       * One receipt can hold both: lines bought and lines returned. The form
+       * saves one record, so the honest thing is to say what was seen and let
+       * a person split it, rather than quietly filing the whole ticket as
+       * whichever side the total fell on.
+       */
+      const items = Array.isArray(r.items) ? r.items : [];
+      const credits = items.filter((i: any) => i?.kind === 'credit');
+      const buys = items.filter((i: any) => i?.kind !== 'credit');
+
       const got = [
         r.vendor && 'store',
         r.date && 'date',
         r.total != null && 'total',
         r.paymentType && 'payment',
-        Array.isArray(r.items) && r.items.length ? `${r.items.length} items` : null,
+        items.length ? `${items.length} items` : null,
       ].filter(Boolean).join(', ');
       toast.success(got ? `Read the ${got}. Check it before saving.` : 'Photo attached.');
+
+      if (credits.length && buys.length) {
+        toast.info(
+          `This receipt has ${buys.length} bought and ${credits.length} returned. `
+          + 'Save it twice — once as a purchase, once as a credit — so both land on the job.',
+          { duration: 9000 },
+        );
+      } else if (r.kind === 'credit') {
+        toast.info('Read as a credit — it will come off what this job has spent.');
+      }
     } catch {
       toast.info('Could not read that one — type it in.');
     } finally {
@@ -363,6 +400,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
       ...(receipt.lineItems.length ? { lineItems: receipt.lineItems } : {}),
     } as Omit<PurchaseEntry, 'id'>);
     setReceipt({ ...EMPTY_RECEIPT });
+    setTouchedKind(false);
     setShowReceipt(false);
     reload();
     toast.success('Receipt recorded.');
@@ -583,7 +621,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
                 <button
                   key={k}
                   type="button"
-                  onClick={() => setReceipt({ ...receipt, kind: k })}
+                  onClick={() => { setTouchedKind(true); setReceipt({ ...receipt, kind: k }); }}
                   className={`flex-1 rounded-lg border px-3 py-2 text-sm font-semibold transition ${
                     receipt.kind === k
                       ? k === 'credit'
