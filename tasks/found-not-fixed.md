@@ -3062,3 +3062,85 @@ The harness mounts a page alone and measures it; it invented three findings
 today and missed this one. A real browser against the live site, at a stated
 width, with a picture at the end, found a customer-facing defect in one
 command. **For anything about layout, screenshot the live site first.**
+
+---
+
+## The Exchange: two dead ends measured, and the one road that is open — 2026-12-08
+
+The per-tick compile and the retry both work exactly as designed and the
+Exchange still has not compiled a town. Eight hours of ticks, every one
+`Overpass refused 521/522 ... (asked 4 times)`, durations 16s to 171s. The
+retry is retrying, the budget is budgeting, and nothing gets through.
+
+Two candidate fixes were measured rather than assumed, and both are dead.
+
+### DEAD END 1: tiling the query smaller does not help
+
+The theory was that a smaller area would answer fast enough to survive the
+Cloudflare hop. Measured on Hudson's `shop` class, same minute:
+
+| query | result |
+|---|---|
+| full bbox | 504 after 65s, then 502, then 502 |
+| one quadrant — a QUARTER of the area, 39 elements | **200 after 52.5s** |
+
+A quarter of the work took the same time. The latency is Overpass's QUEUE
+WAIT, not query cost, so splitting the area buys nothing. Do not build tiling.
+
+### DEAD END 2: nothing about our side can hold a 50-second request
+
+Established 2026-12-07 and unchanged: Overpass is not behind Cloudflare, the
+Worker answers its own 502 on a subrequest failure, so the 521/522 are
+Cloudflare's for OUR hostname when the Worker does not finish. A query that
+takes 34-70 seconds cannot be held open through that hop, and per the above it
+cannot be made faster.
+
+### THE ROAD THAT IS OPEN: pg_net CAN set the User-Agent
+
+This was open in this file since 14 November — *"if pg_net can set a
+User-Agent it is a simpler fallback than the Worker hop"* — with a probe that
+never returned. Answered 2026-12-08:
+
+```sql
+select net.http_get(
+  url := 'https://overpass-api.de/api/interpreter',
+  params  := jsonb_build_object('data', '<the query>'),
+  headers := jsonb_build_object('User-Agent', 'PhoenixExchange/1.0 (...)'),
+  timeout_milliseconds := 180000);
+```
+
+Response row: **status 502, "This Overpass API server is currently at
+capacity"**. Not 406. Overpass ACCEPTED the identification and refused only for
+load — which is the whole question, because the edge runtime gets 406 for being
+unidentified.
+
+Two notes for whoever builds this. `net.http_post` refuses any content type but
+`application/json`, so it cannot send Overpass a form body; `net.http_get` with
+`params` works and lets pg_net do the URL encoding, which hand-encoding gets
+wrong. And it is ASYNCHRONOUS: the call returns a request id and the answer
+lands in `net._http_response` later, so there is no connection for Cloudflare
+to drop and no 39-second ceiling.
+
+### What that makes possible, and why it fits what is already built
+
+The partial store added on 2026-12-07 already lets one tick do part of a town.
+pg_net extends it naturally:
+
+- a tick FIRES the classes it still needs and records the request ids
+- the next tick READS `net._http_response` for those ids, stores the elements,
+  and fires whatever is still missing
+- nothing waits, so Overpass being busy costs a tick rather than a town
+
+That removes the hop from the path entirely and makes the hourly clock the
+patient backoff Overpass's own 502 asks for.
+
+**NOT STARTED — it needs Eric's go-ahead.** It moves the fetch out of the edge
+function and into Postgres, which is a change of shape rather than a patch, and
+[[plan-the-architecture-before-building]] is his own rule about exactly this.
+The Worker hop stays regardless for anything the browser needs; this is about
+the ingest only.
+
+**Until then the Exchange keeps failing hourly and saying so**, which is the
+part that is already fixed: it is visible, named, and in the needs-you feed
+rather than silent.
+
