@@ -81,11 +81,19 @@ test('still in flight is NOT a failure', () => {
   const collect = src.slice(src.indexOf('async function collectOverpass'));
   assert.match(collect.slice(0, 1400), /row\.answered !== true.*state: "waiting"/s);
 
-  /* And a waiting class keeps its request id, while a failed one drops it so
-     the next tick asks again. */
+  /*
+   * And a waiting class KEEPS its request id while a failed one drops it, so
+   * the next tick asks again. Asserted as the property rather than the
+   * syntax: the first version of this test matched an `if (… "waiting")
+   * continue;` and broke when the branch became an else-if, which says
+   * nothing about whether the behaviour changed.
+   */
   const loop = src.slice(src.indexOf('async function fetchTown'));
-  assert.match(loop.slice(0, 3000), /if \(got\.state === "waiting"\) continue;/);
-  assert.match(loop.slice(0, 3000), /delete pending\[className\];/);
+  const collectLoop = loop.slice(0, loop.indexOf('const nextToAsk'));
+  const failedAt = collectLoop.indexOf('got.state === "failed"');
+  const deleteAt = collectLoop.indexOf('delete pending[className];', failedAt);
+  assert.ok(failedAt > 0, 'a failed collect must be handled explicitly');
+  assert.ok(deleteAt > failedAt, 'the id is dropped only on failure, never while waiting');
 });
 
 test('the endpoint is a constant in SQL, so no URL travels from here', () => {
@@ -205,4 +213,29 @@ test('a partial tick does not read as an empty town', () => {
   assert.ok(progressBranch > -1, 'describeRun must know about progress');
   assert.ok(progressBranch < counts, 'progress must be reported BEFORE the zeroed counts');
   assert.match(describe, /feature classes fetched/);
+});
+
+test('a tick asks Overpass for ONE class, not four', () => {
+  /*
+   * THE COURTESY THE SYNCHRONOUS CODE HAD AND THE FIRST ASYNC VERSION LOST.
+   *
+   * The old path asked in series, with a note saying why: "this is a shared
+   * free endpoint and four simultaneous queries from one caller is not the
+   * courtesy its terms ask for." The first async version fired all four at
+   * once and the 21:07 tick on 2026-12-08 got four 502s back from an endpoint
+   * already at capacity — rude, and likelier to be refused for it.
+   *
+   * Four hourly ticks fill a town. A town missing since October is not in a
+   * hurry.
+   */
+  const fn = src.slice(src.indexOf('async function fetchTown'));
+  const body = fn.slice(0, fn.indexOf('const fetched ='));
+
+  /* Exactly one fire, and it is outside the collect loop. */
+  assert.equal((body.match(/await fireOverpass\(/g) || []).length, 1);
+  assert.match(body, /const nextToAsk = queries\.find\(/);
+
+  /* The collect loop must not fire — that is what made it four at a time. */
+  const loop = body.slice(body.indexOf('for (const { className } of queries)'), body.indexOf('const nextToAsk'));
+  assert.equal(loop.includes('fireOverpass'), false, 'the collect loop must not ask for anything');
 });

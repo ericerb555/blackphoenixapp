@@ -406,36 +406,51 @@ async function fetchTown(
   const problems: string[] = [];
 
   /*
-   * COLLECT FIRST, THEN FIRE WHAT IS STILL MISSING.
+   * COLLECT EVERYTHING, THEN FIRE AT MOST ONE.
    *
    * Nothing here waits. A class with a request in flight is read; if it has
-   * landed the elements are kept and if it has not the id stays for the next
-   * tick. A class with no request gets one fired, and that returns at once.
+   * landed the elements are kept, and if it has not the id stays for the next
+   * tick. So a tick costs milliseconds whatever Overpass is doing.
    *
-   * So a tick costs milliseconds whatever Overpass is doing, and a town
-   * completes on the tick after its last class arrives — usually the second.
+   * ONE REQUEST PER TICK, AND THAT IS THE COURTESY THE OLD CODE HAD.
+   *
+   * The synchronous version asked for the four classes in series with a note
+   * saying why: "this is a shared free endpoint and four simultaneous queries
+   * from one caller is not the courtesy its terms ask for." The first async
+   * version lost that — it fired all four at once, and the 21:07 tick on
+   * 2026-12-08 duly got four 502s back from an endpoint that was already at
+   * capacity. Asking a busy service four things at once is both rude and
+   * likelier to be refused.
+   *
+   * So: collect all, then fire ONE. Four hourly ticks fill a town, and a town
+   * that has been missing since October is not in a hurry. The fetched count
+   * goes up by one class an hour instead of risking the lot.
    */
-  for (const { className, query } of queries) {
+  for (const { className } of queries) {
     if (classes[className]) continue;
-
     const inFlight = pending[className];
-    if (typeof inFlight === "number") {
-      const got = await collectOverpass(sb, inFlight, `${slug}/${className}`);
-      if (got.state === "ok") {
-        classes[className] = got.elements;
-        delete pending[className];
-        continue;
-      }
-      if (got.state === "waiting") continue;
-      /* Failed: drop the id so the next tick asks again. Overpass refusing for
-         capacity is the common case and the hourly clock is the backoff. */
+    if (typeof inFlight !== "number") continue;
+
+    const got = await collectOverpass(sb, inFlight, `${slug}/${className}`);
+    if (got.state === "ok") {
+      classes[className] = got.elements;
+      delete pending[className];
+    } else if (got.state === "failed") {
+      /* Drop the id so a later tick asks again. Overpass refusing for capacity
+         is the common case, and the hourly clock is the backoff its own 502
+         asks for. */
       problems.push(`${className}: ${got.why}`);
       delete pending[className];
-      continue;
     }
+    /* `waiting` keeps the id untouched. */
+  }
 
-    const id = await fireOverpass(sb, query, `${slug}/${className}`);
-    if (id !== null) pending[className] = id;
+  const nextToAsk = queries.find(
+    (q) => !classes[q.className] && typeof pending[q.className] !== "number",
+  );
+  if (nextToAsk) {
+    const id = await fireOverpass(sb, nextToAsk.query, `${slug}/${nextToAsk.className}`);
+    if (id !== null) pending[nextToAsk.className] = id;
   }
 
   const fetched = queries.map((q) => q.className).filter((c) => classes[c]);
