@@ -2921,7 +2921,31 @@ without touching anything that already exists.
 
 ---
 
-## THE LANDING PAGE IS CLIPPED ON EVERY IPHONE WIDTH — 2026-12-07
+## ~~The landing page is clipped on every iPhone width~~ — WRONG, 2026-12-07
+
+> **RETRACTED WITHIN THE HOUR, AND THIS ONE WAS MINE.** The landing page is
+> fine at 390px. Measured at a real phone viewport it reports
+> `scrollWidth: 390` against `innerWidth: 390` and an EMPTY list of elements
+> overflowing the right edge. Nothing is clipped.
+>
+> **Edge clamps its headless window to about 492px.** `--window-size=390,844`
+> does not produce a 390px render; it produces a 492px render that the
+> screenshot crops to 390. So the "clipping" was the crop, on both sides,
+> which is exactly what a centred 492px layout looks like through a 390px
+> window.
+>
+> The giveaway was in front of me and I read past it: the 390 and the 500
+> captures had the title at *identical size and position*. A page that reflows
+> looks different at a different width. One that is merely cropped does not.
+>
+> `scripts/phone-shot.mjs` now does it properly — CDP device metrics, and it
+> prints `innerWidth`, `scrollWidth` and the overflowing elements beside the
+> picture, so the next person reads a number before they read an image.
+>
+> What remains true from the entry below: nothing. It is kept because a wrong
+> finding that was pushed should be visible as wrong rather than deleted.
+
+## The original entry, which was wrong — 2026-12-07
 
 Found by pointing a real browser at the LIVE site instead of the harness, which
 is what Eric asked for after three of the harness's findings turned out to be
