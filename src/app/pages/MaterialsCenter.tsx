@@ -41,6 +41,7 @@ import {
 import { productDataSourceManager } from '../lib/services/productDataSourceManager';
 import ProductMergeReview from '../components/materials/ProductMergeReview';
 import { API_BASE_URL } from '../lib/apiConfig';
+import { UNDER_APP_HEADER } from '../lib/underAppHeader';
 
 type TabType = 'catalog' | 'vendor-portal' | 'quote-builder' | 'duplicates' | 'database' | 'procurement' | 'analytics';
 type ViewMode = 'grid' | 'list';
@@ -446,7 +447,7 @@ export default function MaterialsCenter() {
   return (
     <div className="min-h-screen bg-[#0A0A0A] pb-8">
       {/* Fixed Header */}
-      <div className="sticky top-16 z-40 bg-[#0A0A0A] border-b border-[#2A2A2A]">
+      <div className="sticky z-40 bg-[#0A0A0A] border-b border-[#2A2A2A]" style={UNDER_APP_HEADER}>
         {/* Back Button & Title */}
         <div className="px-6 pt-6 pb-4">
           <button

@@ -29,6 +29,7 @@ import { publicAnonKey } from '../../utils/supabase/info';
 import PortalSettings from './PortalSettings';
 import { API_BASE_URL } from '../../lib/apiConfig';
 import { downloadCsv, datedFilename } from '../../lib/downloadCsv';
+import { UNDER_APP_HEADER } from '../../lib/underAppHeader';
 
 const INVEST_API = `${API_BASE_URL}/make-server-3eae23a6/investments`;
 
@@ -760,7 +761,7 @@ export default function InvestorPortalView() {
         )}
 
         {/* Header */}
-        <div className="bg-[#1A1A1A] border-b border-[#2A2A2A] sticky top-16 z-30" style={{ display: 'flex', justifyContent: 'center', width: '100%' }}>
+        <div className="bg-[#1A1A1A] border-b border-[#2A2A2A] sticky z-30" style={{ ...UNDER_APP_HEADER, display: 'flex', justifyContent: 'center', width: '100%' }}>
         <div className="px-6 py-4" style={{ maxWidth: '80rem', width: '100%', display: 'block' }}>
           <div className="flex items-center justify-between mb-4">
             <div>

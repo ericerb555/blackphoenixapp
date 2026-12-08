@@ -27,6 +27,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import AddJobPhotosButton from '../AddJobPhotosButton';
 import { API_BASE_URL } from '../../lib/apiConfig';
 import { ADMIN_HOME } from '../../lib/adminAccess';
+import { UNDER_APP_HEADER } from '../../lib/underAppHeader';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -483,7 +484,7 @@ export default function AdminPortalView({ onNavigate }: AdminPortalViewProps) {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="bg-[#1A1A1A] border-b border-[#2A2A2A] sticky top-16 z-30">
+      <div className="bg-[#1A1A1A] border-b border-[#2A2A2A] sticky z-30" style={UNDER_APP_HEADER}>
         <div className="max-w-7xl mx-auto px-6">
           <div className="flex gap-6 overflow-x-auto">
             {[

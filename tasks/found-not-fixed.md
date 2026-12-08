@@ -2599,6 +2599,215 @@ If the three copies are ever worth collapsing, the direction is storage, not
 the build asset — and `REEL_LOGO` in `src/app/lib/showreels.ts` is the one
 reference that would have to change with it.
 
+---
+
+## 25 pages throw on unexpected data — 2026-12-07
+
+> **CORRECTED THE SAME DAY. The original heading read "25 PAGES CRASH AT PHONE
+> WIDTH" and that was wrong.** It is left described here rather than quietly
+> swapped, because it was pushed, and because the mistake is the instructive
+> part: two sweeps were compared that differed in more than the thing being
+> blamed.
+>
+> `--mobile` does three things at once — sets the window to 390px, forces one
+> page per document, AND installs a fetch fixture that answers every API GET
+> with one generic blob. The plain sweep installs no fixture. So "desktop 0
+> threw, phone 25 threw" was never a width comparison.
+>
+> Proved by installing the fixture at desktop width: **the same pages throw
+> there too**. And the two that looked width-specific threw 2-then-1 at desktop
+> and 1-then-2 at phone across repeated runs — they are flaky, not narrow.
+>
+> **Nothing here is evidence that a page breaks on Eric's phone.** What it is
+> evidence of is below, and it is still worth having.
+
+Eric: *"we really need to scan every page to make sure that mobile view is
+working"*. It is not. This is the finding of that sweep, and it is worse than
+layout.
+
+### What was actually measured
+
+| sweep | fixture? | result |
+|---|---|---|
+| `smoke --all` (desktop) | no | 393 rendered, **0 threw** |
+| `smoke --mobile --all` (390px) | **yes** | 368 rendered, **25 threw** |
+| same 9 pages, desktop, fixture forced on | yes | **6-7 of 9 threw** |
+
+The fixture is the variable. It answers every `/functions/v1/` GET with one
+generic body — the same `items` / `invoices` / `customers` rows for every
+screen — so a page reading a shape that body does not carry gets `undefined`
+and dies on `.reduce`, `.map` or `.color`.
+
+**So the real finding is robustness, not mobile: 25 pages throw rather than
+degrade when the API hands them a shape they did not expect.** That matters —
+a real API does return the unexpected: an error object, an empty body, a
+renamed field, a half-written record. These pages take the whole screen down
+instead of showing an empty state. But it is a different bug, with a different
+urgency, from "it breaks on a phone".
+
+### All 25, grouped by cause — one fix should close each group
+
+| error | pages |
+|---|---|
+| `reading 'color'` | crm, customer-management, customer-management-hub, unified-crm |
+| `reading 'toFixed'` | affiliate, financial-reconciliation, refer, referral |
+| `.map is not a function` | check-my-companies, enterprise-coding-tracking, subcontractor-portal |
+| `reading 'reduce'` | **estimates, invoice** |
+| `reading 'active'` | scheduling-board, work-board |
+| `reading 'icon'` | digital-products-admin, marketplace-admin |
+| `reading 'length'` | exchange-towns, video-studio |
+| `reading 'filter'` | lead-crm, leads |
+| `reading 'slice'` | autopilot-campaigns |
+| `reading 'fulfils'` | **pricing-and-packages** |
+| `reading 'toLocaleString'` | supplier-management-hub |
+| `reading 'replace'` | waste-disposal-tracking |
+
+**Start with `estimates`, `invoice` and `pricing-and-packages`** — the first
+two are money documents and the third is where prices are created. Not because
+they are broken on a phone (they are not known to be), but because a page that
+throws on an unexpected payload is one bad deploy away from being blank for
+real.
+
+Eric was told on 2026-12-07 to go and press buttons on `pricing-and-packages`
+and then told it crashes on a phone. **That retraction matters more than the
+finding:** there is no evidence it does.
+
+### And the layout half is unaffected by all of this
+
+The 390px measurements below stand. They are geometry of what actually
+rendered, not inferences from a comparison — though the fixture decides what is
+on the screen being measured, so a finding about a specific row or control is
+worth confirming by eye before anybody rebuilds a component around it.
+
+### How to reproduce one
+
+```
+npm run smoke -- --mobile --all        # the whole sweep, ~25 minutes, 1 page at a time
+```
+
+`--mobile` forces one page at a time because the measurement needs its own
+window, and `--all` is required — without it the sweep only runs pages affected
+by the current diff, so a clean tree measures almost nothing. That is how this
+stayed hidden even though the flag has existed for a while: the obvious command
+reports on fifteen modals and says everything is fine.
+
+Per-page detail, including every measurement, is in
+`node_modules/.smoke/last-run.json`.
+
+### The layout findings, which are the smaller half
+
+**12 pages reach past 390px and scroll sideways.** `pai`, `property-ai` and
+`property-ai-enterprise` are the extreme at **1045px** — nearly three screens
+wide. Then `enterprise-email` 517, `portal-global-settings` 454 (an input),
+`code-tracker` 420 (an input), `live-chat` and `live-chat-manager` 412,
+`module-access-control` and `module-manager` 405, `subcontractor-enterprise`
+398, `change-order-camera` 394.
+
+**24 pages hid a control underneath something else — SIX OF THEM WERE THE
+HARNESS, fixed 2026-12-07.** The remaining list is below the correction.
+
+The harness mounts a page component alone: no nav, no header, no spacer. Nine
+sticky bars offset themselves by the app header's height so they do not end up
+underneath it, and with nothing above them that offset pushed the bar DOWN over
+the first rows of the page. Sticky does not reflow its siblings, so the overlap
+was real geometry and the check reported it faithfully — it just cannot happen
+in the app. `smoke-entry.tsx` now sets `--app-header-h: 0px` on the mobile
+container, which is the height the header actually has in that document.
+
+That removed the "Punch in under Timesheet" finding on `admin-dashboard` and
+`employee-portal`, and the "+ Connect Store" finding on the four materials
+pages.
+
+**It did not remove a real defect that chasing it found.** Those nine bars were
+pinned at a hardcoded `top-16` — 4rem — while the header is
+`calc(4rem + env(safe-area-inset-top))`. They agree on a laptop and on a phone
+with no notch; on a notched iPhone the header grows and the bar does not, so it
+sits about fifty pixels too high: underneath. `OwnersDashboard` already carried
+that fix and the reason ("that is the overlap reported from an iPhone"); the
+nine others never got it. Now all of them read `UNDER_APP_HEADER` from
+`lib/underAppHeader.ts`, with four assertions in
+`tests/stickyBarsClearTheHeader.test.ts`.
+
+**What is left after the correction, re-measured:**
+
+- ~~A search input collapsed to 54px wide~~ — **ALSO THE HARNESS. Checked
+  2026-12-07, markup not changed.** Five pages report the input at *exactly*
+  `54x49`: `blog-manager`, `catalog-pricing`, `exchange-services`,
+  `first-refusal`, `product-catalog`. Different components, different pages,
+  identical numbers — and `smoke-entry.tsx` names that signature itself:
+  "the signature of contamination rather than a defect, because a real layout
+  bug does not land on the same number everywhere."
+
+  The markup is right in each case: `relative flex-1 min-w-[200px]` wrapper,
+  `w-full` input, icon absolutely positioned at `left-3`. At 390px with 24px
+  page padding the row has 342px to work with and the input cannot be 54.
+  Measured geometry says the whole filter row spans about 183px — roughly half
+  the viewport — so the page, not the input, is being measured narrow.
+
+  **The likely cause is timing: `measure()` reading geometry before layout has
+  settled.** That would produce the same small numbers everywhere, which is
+  what is seen. Worth confirming before anybody trusts the covered-control
+  list again, and worth fixing in the harness rather than in nine pages.
+  `invoices` reports `62x52` for a slightly different component — same shape of
+  wrongness, different constant.
+- **"Advertise Here" under a heading** on `landing`, `directory` and
+  `demo-landing-page`. Note the standing instruction not to restyle the
+  landing page: this is a repair to an untappable control, not a redesign.
+- **"Quote to Contract Workflow" under a 12x5 `path`** on `dashboard`,
+  `unified-dashboard` and `stakeholder-hub`. Probably a decorative arrow
+  INSIDE the button rather than something covering it — worth confirming
+  before touching, because a child overlapping its parent is a whole class of
+  false positive this check can raise.
+
+### What the covered-control check is worth, as of today
+
+Three of its findings were chased on 2026-12-07 and **three were the
+instrument**: the sticky-bar offset (fixed in the harness), the 54x49 search
+inputs (unexplained, likely a measurement-timing bug), and probably the 12x5
+`path` sitting "over" a button it is a child of.
+
+That is not an argument for deleting the check — it found the real notched-
+iPhone offset bug that nine files carried, which nothing else would have. It
+is an argument for **not treating its output as a worklist until the timing
+question above is answered**, and for confirming anything it reports on a real
+phone before rebuilding a component around it.
+
+The honest way to get a trustworthy mobile list today is Eric's iPhone, or a
+real browser at 390px against the live site — not this harness.
+
+The original list, for the record:
+
+- **"Punch in" under "Timesheet"** on `admin-dashboard` and `employee-portal` —
+  the worst of these operationally, because punching in is done on a phone, in
+  a van, by somebody who is not going to debug it.
+- **"+ Connect Store" under the tab strip** on all six materials pages.
+- **"Advertise Here" under a heading** on the six landing pages. Note the
+  standing instruction not to restyle the landing page — this is a repair to an
+  untappable control, not a redesign, and should stay minimal.
+- **A search input collapsed to 54px wide, under its own magnifier icon**, on
+  `blog-manager`, `catalog-pricing`, `product-catalog`, `exchange-services`,
+  `first-refusal` and `invoices`. The overlap is a symptom; the input losing its
+  width is the bug.
+- **"Quote to Contract Workflow" under "People"** on `dashboard`,
+  `unified-dashboard` and `stakeholder-hub`.
+- **The quote editor's "What the job is." textarea under the quote header** —
+  Eric's own desk.
+
+**One field will zoom iOS and never zoom back:** a 14px `select` on
+`exchange-business-deals`. Three lines of CSS; see
+`tests/mobileFieldZoom.test.ts` for why the rule it needs must live outside any
+`@layer`.
+
+### Two things the sweep says about itself, worth believing
+
+**113 pages rendered almost no controls**, and the report says plainly that a
+clean score there means the harness never saw the screen rather than that the
+screen is fine. So 25 crashes and 12 bleeds are a floor, not a total.
+
+**2,616 controls measure under 40px, and that is NOT a finding** — the 44px
+floor sits behind `@media (pointer: coarse)`, which a desktop browser never
+matches. Confirming tap sizes needs a real device, which is Eric's phone and
+not this harness.
 ## Twelve agents are stoppable but invisible — 2026-12-07
 
 Found while closing the kill-switch gaps Eric asked for: *"lets put a kill

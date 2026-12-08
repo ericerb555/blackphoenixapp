@@ -32,6 +32,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { NavigationContext } from '../../App';
 import AdminAlertsPanel from '../AdminAlertsPanel';
 import { ADMIN_SECTIONS, ADMIN_SECTION_GROUPS } from '../../lib/adminAccess';
+import { UNDER_APP_HEADER } from '../../lib/underAppHeader';
 
 /**
  * An icon per admin section, keyed by route.
@@ -512,7 +513,7 @@ export default function EmployeePortalView() {
       <AdvertisingVideoReel placement="employee-portal" maxVideos={5} autoPlay={false} />
 
       {/* Header */}
-      <header className="bg-[#1a1a1a] border-b border-gray-800 sticky top-16 z-30">
+      <header className="bg-[#1a1a1a] border-b border-gray-800 sticky z-30" style={UNDER_APP_HEADER}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 min-h-16 py-2">
             {/* Logo and Employee Name */}
