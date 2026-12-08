@@ -161,19 +161,58 @@ test('among those, a job the customer asked for a date on comes first', () => {
 
 /* ── the wiring ──────────────────────────────────────────────────────────── */
 
-test('the deposit advances the pipeline card, not only the work request', () => {
+/*
+ * Both triggers move the card, and they share one rule.
+ *
+ * This used to assert the stage logic inside `markJobActiveFromDeposit`, which
+ * pinned the behaviour to a location rather than to the guarantee — and the
+ * guarantee was already broken next door. Eric, 2026-12-08: *"i accept it as a
+ * job and it doesnt move from the quote editor why?"*. Measured on
+ * `wr_1796390154070_75b6aa`: `wr:` said approved, the card still said
+ * `quote-draft` with `quote.approvalStatus: pending`, because only the deposit
+ * path had this code. So the rule moved into one function and this test now
+ * checks that both callers reach it.
+ */
+test('both triggers advance the pipeline card, through one shared rule', () => {
   const server = strip(read('supabase/functions/server/index.tsx'));
-  const activate = server.slice(
+
+  const advance = server.slice(
+    server.indexOf('async function advancePipelineToApproved('),
+    server.indexOf('async function markJobActiveFromDeposit('),
+  );
+  assert.ok(advance.length > 400, 'the shared rule is not there');
+  assert.match(advance, /pipelineKey = `pipeline_/, 'the pipeline card is never touched');
+  assert.match(advance, /kv\.set\(pipelineKey/);
+  assert.match(advance, /stage: 'quote-approved'/);
+  /* Forward only: a later draw must not drag a job back from contract. */
+  assert.match(advance, /stageOrder\.indexOf/);
+  assert.match(advance, /at < target/);
+  /* And a card that does not exist is not invented. */
+  assert.match(advance, /if \(!item\?\.id\) return false/);
+  /* The field the quote editor reads — and never over a rejection. */
+  assert.match(advance, /approvalStatus: 'approved'/);
+  assert.match(advance, /approval !== 'rejected'/);
+
+  /* The deposit reaches it. */
+  const deposit = server.slice(
     server.indexOf('async function markJobActiveFromDeposit('),
     server.indexOf('async function invitePayerToPortal('),
   );
-  assert.match(activate, /pipeline_\$\{workRequestId\}/, 'the pipeline card is never touched');
-  assert.match(activate, /stage: 'quote-approved'/);
-  /* Forward only: a later draw must not drag a job back from contract. */
-  assert.match(activate, /stageOrder\.indexOf/);
-  assert.match(activate, /if \(at < target\)/);
-  /* And a card that does not exist is not invented. */
-  assert.match(activate, /if \(item\?\.id\)/);
+  assert.match(
+    deposit,
+    /advancePipelineToApproved\(workRequestId, now, 'deposit'/,
+    'the deposit no longer moves the card',
+  );
+
+  /* And so does the office accepting it — on BOTH paths, so a job whose card
+     is behind can be put right by pressing the button a second time. Without
+     that, the early return is the trap the bug was found in. */
+  const activate = server.slice(
+    server.indexOf("app.post('/make-server-3eae23a6/work-requests/:id/activate'"),
+    server.indexOf("app.post('/make-server-3eae23a6/payments/confirm'"),
+  );
+  const calls = activate.match(/advancePipelineToApproved\(wr\.id, now, 'office'/g) || [];
+  assert.equal(calls.length, 2, 'the already-active path must catch the card up too');
 });
 
 test('the board is one request, and staff only', () => {
