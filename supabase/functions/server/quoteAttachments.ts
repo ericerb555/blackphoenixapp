@@ -88,6 +88,28 @@ const SIGNED_URL_TTL_SECONDS = 86400; // 24h, as media-library does
  * nothing real. Nothing below can return one, so it cannot arrive by accident
  * either.
  */
+/**
+ * A PDF, by its own first bytes.
+ *
+ * CHECKED HERE RATHER THAN IN A SHARED SNIFFER, DELIBERATELY. `sniffPhoto` is
+ * photos-only on purpose and `mediaSniff` is shared with the media library —
+ * widening either would quietly change what a different uploader accepts,
+ * which is the opposite of what a narrow module is for. The quote is the only
+ * caller that wants documents, so the check lives with it.
+ *
+ * `%PDF-` is the signature, and the version digits that follow are not
+ * checked: every PDF since 1.0 starts this way and refusing an unfamiliar
+ * version would reject a valid plan for no safety gain.
+ *
+ * NOT THE DECLARED TYPE, for the same reason the photos are sniffed: a caller
+ * can label anything `application/pdf`. The stored content type comes from
+ * these bytes, so a signed URL cannot be made to serve something else.
+ */
+function looksLikePdf(b: Uint8Array): boolean {
+  const sig = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
+  return b.length >= sig.length && sig.every((v, i) => b[i] === v);
+}
+
 const VIDEO_TYPES = new Set([
   "video/mp4",
   "video/quicktime", // MOV — what an iPhone produces
@@ -209,7 +231,15 @@ function bucketReady(): Promise<void> {
 interface QuoteAttachment {
   id: string;
   quoteId: string;
-  kind: "image" | "video";
+  /**
+   * `document` added 2026-12-08, for plans and PDFs.
+   *
+   * Eric: "how do i add pdfs and plans to the create a quote?" — the answer
+   * was that you could not, and this route refused them by name. Plans could
+   * only arrive on a customer's work request or in the design centre, neither
+   * of which is where a quote gets priced.
+   */
+  kind: "image" | "video" | "document";
   name: string;
   caption: string;
   mimeType: string;
@@ -299,11 +329,16 @@ quoteAttachmentsRouter.post(
        * `<video>` element, which does not execute what it cannot decode.
        */
       const isVideo = VIDEO_TYPES.has(declared);
+      const isPdf = looksLikePdf(bytes);
 
       let mimeType: string;
       let ext: string;
 
-      if (isVideo) {
+      if (isPdf) {
+        /* The bytes said so, whatever the label claimed. */
+        mimeType = "application/pdf";
+        ext = "pdf";
+      } else if (isVideo) {
         mimeType = declared;
         ext = safeExt(file.name, "mp4");
       } else {
@@ -318,12 +353,19 @@ quoteAttachmentsRouter.post(
            * "you sent us a document" from "that photo is damaged" without
            * reading the server log.
            */
+          /*
+           * A PDF no longer lands here — `looksLikePdf` takes it above — so
+           * this message no longer claims documents are unwelcome. What it
+           * still catches is a file that is none of the three, and naming the
+           * declared type tells "you sent us a spreadsheet" apart from "that
+           * photo is damaged" without reading the server log.
+           */
           const looksLikeAFile = declared && !declared.startsWith("image/");
           return c.json({
             success: false,
             error: looksLikeAFile
-              ? `"${file.name}" is a ${declared} — only photos and video can be attached to a quote.`
-              : `"${file.name}" could not be read as a photo or a video. Photos: JPG, PNG, HEIC, WebP, GIF. Video: MP4, MOV, WebM, AVI, MKV.`,
+              ? `"${file.name}" is a ${declared} — a quote takes photos, video and PDF plans.`
+              : `"${file.name}" could not be read as a photo, a video or a PDF. Photos: JPG, PNG, HEIC, WebP, GIF. Video: MP4, MOV, WebM, AVI, MKV. Plans: PDF.`,
           }, 400);
         }
         mimeType = sniffed.mime;
@@ -347,7 +389,7 @@ quoteAttachmentsRouter.post(
       const record: QuoteAttachment = {
         id,
         quoteId,
-        kind: isVideo ? "video" : "image",
+        kind: isPdf ? "document" : isVideo ? "video" : "image",
         name: String(file.name || "attachment").slice(0, 200),
         caption: String(formData.get("caption") || "").slice(0, 500),
         mimeType,

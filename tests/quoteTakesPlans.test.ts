@@ -1,0 +1,115 @@
+/**
+ * Plans and PDFs on a quote.
+ *
+ * Eric, 2026-12-08: "how do i add pdfs and plans to the create a quote?" The
+ * answer was that you could not. The attachment panel offered `image/*,video/*`
+ * and the server refused anything else BY NAME — "only photos and video can be
+ * attached to a quote" — so a plan could arrive on a customer's work request or
+ * in the design centre, neither of which is where a quote gets priced.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const server = readFileSync('supabase/functions/server/quoteAttachments.ts', 'utf8');
+const panel = readFileSync('src/app/components/quotes/QuoteAttachmentsPanel.tsx', 'utf8');
+
+test('a PDF is recognised by its BYTES, not its label', () => {
+  /*
+   * Same reasoning the photos already had: a caller can label anything
+   * `application/pdf`, and the stored content type is what a signed URL serves
+   * back with. `%PDF-` is the signature.
+   */
+  assert.match(server, /function looksLikePdf/);
+  assert.match(server, /0x25, 0x50, 0x44, 0x46, 0x2d/);
+
+  /* The version digits after `%PDF-` are deliberately not checked. */
+  const fn = server.slice(server.indexOf('function looksLikePdf'));
+  assert.equal(/1\.[0-9]/.test(fn.slice(0, 200)), false, 'do not pin a PDF version');
+});
+
+test('the byte check runs BEFORE the photo sniffer', () => {
+  /* Otherwise a PDF falls into the "could not be read as a photo" branch and
+     is refused — which is exactly what used to happen. */
+  const upload = server.slice(server.indexOf('const isVideo = VIDEO_TYPES.has(declared)'));
+  const pdfAt = upload.indexOf('looksLikePdf(bytes)');
+  const sniffAt = upload.indexOf('sniffPhoto(bytes)');
+  assert.ok(pdfAt > -1 && sniffAt > -1);
+  assert.ok(pdfAt < sniffAt, 'the PDF check must come first');
+});
+
+test('a stored PDF carries application/pdf, whatever was declared', () => {
+  const branch = server.slice(server.indexOf('if (isPdf)'), server.indexOf('} else if (isVideo)'));
+  assert.match(branch, /mimeType = "application\/pdf"/);
+  assert.match(branch, /ext = "pdf"/);
+  assert.equal(branch.includes('declared'), false, 'the label must not decide the stored type');
+});
+
+test('it is recorded as a document, not as an image', () => {
+  assert.match(server, /kind: "image" \| "video" \| "document"/);
+  assert.match(server, /kind: isPdf \? "document"/);
+});
+
+test('the refusal message no longer says documents are unwelcome', () => {
+  /* It used to read "only photos and video can be attached to a quote", which
+     would now be false and would send somebody looking for a feature that is
+     there. */
+  assert.equal(
+    server.includes('only photos and video can be attached'), false,
+    'the old refusal wording should be gone',
+  );
+  assert.match(server, /a quote takes photos, video and PDF plans/);
+  assert.match(server, /Plans: PDF/);
+});
+
+test('the picker offers PDFs, by MIME and by extension', () => {
+  /* Some Android pickers match on extension and offer nothing for a bare
+     `application/pdf`, which greys out the plan the user came to attach. */
+  assert.match(panel, /const ACCEPT = 'image\/\*,video\/\*,application\/pdf,\.pdf'/);
+});
+
+test('the device re-encode leaves a PDF alone', () => {
+  /*
+   * THE ONE THAT WOULD HAVE BEEN SILENT. The panel re-encodes uploads to JPEG
+   * on the device, because every iPhone writes HEIC and only Safari can show
+   * it. Run over a PDF, that uploads a picture of nothing.
+   *
+   * `toUploadableImage` returns any non-image untouched, so this already
+   * holds — asserted so it keeps holding.
+   */
+  const fn = panel.slice(panel.indexOf('async function toUploadableImage'));
+  assert.match(
+    fn.slice(0, 300),
+    /if \(!file\.type\.startsWith\('image\/'\) && !\/\\.\(heic\|heif\)\$\/i\.test\(file\.name\)\) return file;/,
+  );
+});
+
+test('a plan renders as a link, never an embedded viewer', () => {
+  /*
+   * A plan is read full size or pinched on a phone; a PDF in a 160px tile is
+   * unreadable either way and costs the whole file on every quote anybody
+   * opens.
+   *
+   * And `rel="noreferrer"`, because the href is a SIGNED STORAGE URL — without
+   * it the token travels in the Referer header to whatever the viewer loads.
+   */
+  /* The RENDER, not the count — `a.kind === 'document'` also appears in the
+     counts above, and slicing from there reads the wrong code. */
+  const block = panel.slice(panel.indexOf("a.url && a.kind === 'document'"), panel.indexOf("a.url && a.kind === 'document'") + 900);
+
+  /* The CODE, not the prose. The comment above the element explains why an
+     <iframe> is wrong, and a test that forbade the word would get the
+     explanation deleted instead of the iframe. */
+  const code = block.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(code, /rel="noreferrer"/);
+  assert.match(code, /target="_blank"/);
+  assert.match(code, /<a[\s>]/, 'a plan opens through a link');
+  assert.equal(/<iframe[\s>]/.test(code), false, 'no embedded viewer');
+});
+
+test('documents are counted separately and additively', () => {
+  /* A caller reading only photos and videos keeps working; one that wants to
+     say "1 plan attached" now can. */
+  assert.match(panel, /documents: items\.filter\(\(a\) => a\.kind === 'document'\)\.length/);
+  assert.match(panel, /documents: number/);
+});
