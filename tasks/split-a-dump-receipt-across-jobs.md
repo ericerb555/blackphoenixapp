@@ -66,3 +66,12 @@ recommendation is to wait for it to land — the rollup is the load-bearing part
 and both changes are editing it.
 
 **Nothing in this file is approved and no code has been changed.**
+
+---
+
+**Eric's decision, 2026-12-08:** *"yes wait for that to land then build the
+split."* So this is queued behind the receipt-credit work, deliberately. If you
+are the session doing that work: nothing here is being built on top of your
+files yet, and the open question across the two is whether a CREDIT splits
+across jobs as well. By the allocation rule it should, signed, capped by
+absolute value.
