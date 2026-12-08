@@ -14,6 +14,7 @@ import { pickMainAppCompany, setActiveCompanyInfo } from '../lib/config/companyI
 import { DEFAULT_TECH_TIERS } from '../components/TierPicker';
 import RecordPaymentDialog from '../components/invoices/RecordPaymentDialog';
 import { API_BASE_URL } from '../lib/apiConfig';
+import { signedAmount } from '../lib/creditKind';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -56,9 +57,14 @@ interface LineItem {
 /** Absent means taxable — see the field. */
 const isTaxable = (i: LineItem) => i.taxable !== false;
 
-/** One line’s effect on the subtotal, signed by its kind. */
-const signedAmount = (i: LineItem) =>
-  (i.kind === 'credit' ? -1 : 1) * Math.abs(Number(i.qty) || 0) * Math.abs(Number(i.rate) || 0);
+/*
+ * One line's effect on the subtotal, signed by its kind — now from
+ * `lib/creditKind`, because job costs need the same rule and two copies of it
+ * would disagree the first time one learned about tax or rounding. The local
+ * definition that used to sit here is gone rather than left beside the import:
+ * an extraction that leaves the original behind adds a copy instead of
+ * removing one.
+ */
 
 interface SubQuote {
   id: string;
