@@ -58,112 +58,6 @@ import {
 } from "./exchangeIngest.ts";
 
 /**
- * Not Overpass itself — the one locked path on our own Worker that forwards to
- * it and adds the `User-Agent` this runtime will not send. The full reasoning
- * is on `askOverpass` below and in `cloudflare/origin-proxy.js`.
- *
- * Overpass's real address lives in the Worker and nowhere else, so no change
- * here can redirect this traffic anywhere.
- */
-const OVERPASS_VIA = "https://api.theblackphoenixcompany.com/__osm/interpreter";
-
-/**
- * THE PROXY IS NOT OPTIONAL, AND THAT IS NOW MEASURED RATHER THAN BELIEVED.
- *
- * `found-not-fixed.md` carried this open since 2026-11-14: the hop exists to
- * add a `User-Agent` "the edge runtime will not send", and if that were no
- * longer true the hop could go and with it the Cloudflare limit that breaks
- * long requests. A direct fallback was added on 2026-12-06 purely to find out,
- * and the 01:07 tick answered:
- *
- *     Overpass refused 406: it refused the request as unidentified
- *     (asked directly, the proxy having failed first)
- *
- * Confirmed from outside, four requests, same query:
- *
- *     User-Agent + Accept: application/json    502  (transient capacity)
- *     User-Agent only                          200
- *     Accept only, NO User-Agent               406 Not Acceptable
- *     neither                                  406 Not Acceptable
- *
- * So the 406 is the missing agent, not content negotiation — `Accept` is
- * harmless. **This runtime does not send our User-Agent**, Overpass sees an
- * unidentified caller, and the Worker is the only reason any of this works.
- * The fallback was removed with its answer recorded: it could never succeed,
- * and keeping it spent an extra doomed request on a free endpoint and buried
- * the real status under a 406 that reads as "the Worker is not deployed" when
- * the Worker is deployed and fine.
- *
- * WHAT IS LEFT, AND WHY RETRYING IS THE ANSWER
- *
- * Measured the same night: overpass-api.de answers in 34 to 70 seconds when it
- * answers, and refuses with 502 in about a THIRD OF A SECOND when it does not
- * — three times in a row, minutes after serving a 35-second query. Its own 502
- * says "Retry your request using exponential backoff", and the cheapness is
- * the point: a refusal costs 350ms, so several attempts cost less than one
- * success and may land in a window where it is serving. Before this, one
- * instant 502 ended the tick for an hour.
- */
-const OVERPASS_RETRY_BACKOFF_MS = [1_500, 4_000, 9_000];
-
-/**
- * Statuses worth asking again about, and the ones that are not.
- *
- * 502/503/504 are Overpass at capacity and 520-524 are Cloudflare failing to
- * hold our own hop open — both are "come back later" and both are what this
- * retry exists for.
- *
- * 429 IS DELIBERATELY ABSENT. That one is about us asking too often, and the
- * answer to being rate-limited is not to ask again sooner. 406 is absent too:
- * an unidentified caller stays unidentified however many times it asks.
- */
-const WORTH_RETRYING = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
-
-/**
- * Proof to the Worker that the caller is us.
- *
- * Throws rather than sending an empty header. Without it the Worker answers
- * 401 and the run records "Overpass refused 401", which reads as Overpass
- * having an opinion about our credentials — and that sentence would send
- * somebody to the wrong service entirely. The same secret the inbound proxy
- * uses; Supabase already holds it.
- */
-function edgeOriginSecret(): string {
-  const secret = String(Deno.env.get("EDGE_ORIGIN_SECRET") || "").trim();
-  if (!secret) {
-    throw new Error(
-      "EDGE_ORIGIN_SECRET is not set on the server, so the Overpass proxy cannot be reached. "
-      + "It is the same secret the Cloudflare origin lock uses.",
-    );
-  }
-  return secret;
-}
-
-/** Overpass is slow by nature; this is the ceiling before we give the town up. */
-const OVERPASS_TIMEOUT_MS = 90_000;
-
-/**
- * How long one TICK may spend asking Overpass, before it saves what it has and
- * leaves the rest to the next tick.
- *
- * WHY A TOWN IS NO LONGER COMPILED IN ONE GO. Measured 2026-12-06: the same
- * Hudson queries answered in 34, 46, 52, 63 and 70 seconds. Four of those in
- * series is three to five minutes, which is longer than an edge function
- * lives — so compiling a town atomically required four consecutive fast
- * answers from a free endpoint that rarely gives one. Hudson and Windham never
- * compiled once in eleven weeks.
- *
- * 90 seconds fits comfortably inside the runtime and leaves room for the
- * listing writes on the tick that finishes. On a fast day it swallows two
- * classes; on a slow one it gets one and that is still progress, which is the
- * difference between this and what came before.
- *
- * A tick that runs out of budget is a SUCCESS, not a failure: it did its work
- * and said how far it got. Only an error is an error.
- */
-const OVERPASS_PHASE_BUDGET_MS = 90_000;
-
-/**
  * Where a half-fetched town waits for the next tick.
  *
  * Raw OSM elements, by class, because the dedupe and the listing write have to
@@ -193,6 +87,77 @@ interface PartialTown {
   startedAt: string;
   /** Class name to the raw elements it returned. */
   classes: Record<string, OverpassElement[]>;
+  /**
+   * Class name to a pg_net request id that is still in flight.
+   *
+   * THE WHOLE POINT OF THE ASYNC PATH. A tick fires what it needs and returns
+   * immediately; a later tick collects. Nothing is held open, so there is no
+   * connection for Cloudflare to drop and the 34-to-70 seconds Overpass takes
+   * stops mattering.
+   */
+  pending?: Record<string, number>;
+}
+
+/**
+ * Ask Overpass for one class, through Postgres.
+ *
+ * WHY NOT A fetch() FROM HERE. Measured 2026-12-07/08: this runtime cannot
+ * send a User-Agent, so asked directly Overpass answers 406 Not Acceptable;
+ * the Cloudflare Worker exists to add that header, and it cannot hold a
+ * request open for the 34-70 seconds Overpass takes, which is where the 521
+ * and 522 every tick recorded came from. Tiling the query smaller does not
+ * help either — a quarter-size query still took 52.5s, because the wait is
+ * Overpass's queue rather than the work.
+ *
+ * pg_net can set the agent and is asynchronous, which removes both problems at
+ * once. `overpass_fetch` keeps the endpoint as a constant so no URL ever
+ * travels from here — see the migration for why that matters.
+ */
+async function fireOverpass(sb: any, query: string, label: string): Promise<number | null> {
+  const { data, error } = await sb.rpc("overpass_fetch", { p_query: query, p_label: label });
+  if (error) {
+    console.log(`[exchange] could not ask Overpass for ${label}: ${error.message}`);
+    return null;
+  }
+  const id = Number(data);
+  return Number.isFinite(id) ? id : null;
+}
+
+type Collected =
+  | { state: "waiting" }
+  | { state: "ok"; elements: OverpassElement[] }
+  | { state: "failed"; why: string };
+
+/** Read one reply, or say it has not arrived. Never throws. */
+async function collectOverpass(sb: any, id: number, label: string): Promise<Collected> {
+  try {
+    const { data, error } = await sb.rpc("overpass_response", { p_id: id });
+    if (error) return { state: "failed", why: error.message };
+
+    const row = Array.isArray(data) ? data[0] : data;
+    /* `answered: false` is pg_net saying "still in flight", which is NOT a
+       failure — treating it as one would refire every tick and hammer a busy
+       endpoint, which is the opposite of the backoff its 502 asks for. */
+    if (!row || row.answered !== true) return { state: "waiting" };
+
+    const status = Number(row.status_code);
+    if (row.error_msg) return { state: "failed", why: String(row.error_msg) };
+    if (status !== 200) {
+      const said = String(row.content || "").replace(/\s+/g, " ").trim().slice(0, 160);
+      return { state: "failed", why: `Overpass answered ${status}. ${said}` };
+    }
+
+    const body = String(row.content || "");
+    if (!body.trimStart().startsWith("{")) {
+      return { state: "failed", why: "Overpass answered with an error page rather than JSON" };
+    }
+    const payload = JSON.parse(body);
+    const elements = Array.isArray(payload?.elements) ? payload.elements : [];
+    console.log(`[exchange] ${label}: ${elements.length} element(s) collected from request ${id}`);
+    return { state: "ok", elements };
+  } catch (e: any) {
+    return { state: "failed", why: String(e?.message ?? e) };
+  }
 }
 
 /** Null when there is nothing usable to resume — a fresh start is the answer. */
@@ -215,10 +180,6 @@ async function readPartial(slug: string, radiusMetres: number): Promise<PartialT
     return null;
   }
 }
-
-
-/** The same size ceiling `safeFetch` applied, kept now that it is gone. */
-const OVERPASS_MAX_BYTES = 8_000_000;
 
 export interface IngestOutcome {
   territory: string;
@@ -388,157 +349,25 @@ async function aliasIndex(sb: any): Promise<Map<string, string>> {
  * Being anonymous to a free service is also the thing its terms ask us not to
  * do — the hop keeps us identified, which is the point.
  */
-/** One attempt through the proxy. Non-2xx comes back as a response, not a throw. */
-async function overpassAttempt(query: string): Promise<Response> {
-  const form = new URLSearchParams({ data: query }).toString();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), OVERPASS_TIMEOUT_MS);
-  try {
-    return await fetch(OVERPASS_VIA, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        // The ONE header that matters on this hop, and the whole reason the
-        // hop exists — proven 2026-12-06, see the note above.
-        "X-Edge-Auth": edgeOriginSecret(),
-        Accept: "application/json",
-      },
-      body: form,
-      redirect: "error",
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** How long the endpoint asked us to wait, when it says so. Seconds only. */
-function retryAfterMs(res: Response): number | null {
-  const raw = res.headers.get("retry-after");
-  if (!raw) return null;
-  const seconds = Number(raw.trim());
-  if (!Number.isFinite(seconds) || seconds < 0) return null;
-  /* Capped: a cooperative hint, not permission to hold a tick open. */
-  return Math.min(seconds, 30) * 1000;
-}
-
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function askOverpass(query: string): Promise<OverpassElement[]> {
-  let res: Response;
-  let attempt = 0;
-
-  for (;;) {
-    try {
-      res = await overpassAttempt(query);
-    } catch (e: any) {
-      throw new Error(`Overpass refused: ${e?.message || "the request never completed"}`);
-    }
-
-    /* Done, or not worth asking again about. */
-    if (res.ok || !WORTH_RETRYING.has(res.status) || attempt >= OVERPASS_RETRY_BACKOFF_MS.length) break;
-
-    /*
-     * The endpoint's own hint wins over our schedule when it gives one. A
-     * refusal arrives in about 350ms, so the whole retry budget here is a few
-     * seconds against a query that takes 34 to 70 when it works.
-     */
-    const pause = retryAfterMs(res) ?? OVERPASS_RETRY_BACKOFF_MS[attempt];
-    console.log(
-      `[exchange] Overpass answered ${res.status}; asking again in ${pause}ms `
-      + `(attempt ${attempt + 2} of ${OVERPASS_RETRY_BACKOFF_MS.length + 1})`,
-    );
-    await wait(pause);
-    attempt += 1;
-  }
-
-  const text = (await res.text().catch(() => "")).slice(0, OVERPASS_MAX_BYTES);
-  const result = { ok: res.ok, status: res.status, body: text, error: undefined as string | undefined };
-
-  if (!result.ok || !result.body) {
-    /**
-     * SAY WHAT OVERPASS ACTUALLY SAID.
-     *
-     * This threw `result.error || "Overpass did not answer"`, and `safeFetch`
-     * sets `error` only when the request never completed — a blocked address, a
-     * DNS failure, a timeout. A real HTTP response that is simply not 2xx comes
-     * back as `{ ok: false, status }` with no `error` at all, so every refusal
-     * BY Overpass was reported as Overpass not answering, with the status
-     * thrown away.
-     *
-     * Found by firing the first real tick on 2026-10-16: the run recorded
-     * "Overpass did not answer" after 906ms, which is far too fast to be a
-     * timeout and was the clue. Asked directly, the endpoint was returning
-     *
-     *   502 — "This Overpass API server is currently at capacity. All query
-     *   workers are busy and the request queue is full."
-     *
-     * which is a different situation with a different answer: nothing is wrong
-     * with us, nothing is misconfigured, and the response is to come back
-     * later. "Did not answer" reads as a network or credential problem and
-     * sends somebody looking in the wrong place.
-     *
-     * 429 is the one that WOULD be about us — too many requests — and telling
-     * the two apart matters, because one means wait and the other means we are
-     * asking too often.
-     */
-    const status = result.status ? ` ${result.status}` : "";
-    const detail = result.error
-      ? result.error
-      : result.status === 429
-        ? "it is rate-limiting us, so we are asking too often"
-        /*
-         * 522 and 524 join 502 and 504 because they mean the same thing to us
-         * and have the same answer: come back later.
-         *
-         * 502 is Overpass saying so in words — "all query workers are busy and
-         * the request queue is full", which is what it returned on 2026-11-14
-         * while this path was being proved. 522 and 524 are Cloudflare saying
-         * it on Overpass's behalf when its origin stops answering at all; we
-         * saw one after 39.7s on the first tick that got through the Worker.
-         *
-         * Lumping them in matters because 522 was landing in the "no usable
-         * body" bucket, which reads like a bug in us. It is a busy endpoint,
-         * and the clock already does the only correct thing: try again later.
-         */
-        : result.status === 502 || result.status === 504
-          || result.status === 522 || result.status === 524
-          ? "it is at capacity; all its query workers are busy"
-          : result.status === 406
-            // The refusal this whole hop exists to prevent. Seeing it again
-            // means the Worker is not adding the agent — so the thing to look
-            // at is cloudflare/origin-proxy.js, not Overpass and not this file.
-            ? "it refused the request as unidentified, so the Worker is not adding our "
-              + "User-Agent — check that cloudflare/origin-proxy.js is deployed"
-            : result.status === 401 || result.status === 405 || result.status === 503
-              // Our own Worker answering, not Overpass. Saying so stops the
-              // next person debugging a free service that never saw us.
-              ? "our Overpass proxy refused the request before it reached Overpass; "
-                + "this is the Worker, not the endpoint"
-              : "it answered with no usable body";
-
-    /*
-     * QUOTE THE ENDPOINT. A week of "it answered with no usable body" hid a
-     * four-line nginx page that named the problem outright. Whatever it says
-     * next, the run record should carry it.
-     */
-    const said = result.body
-      ? ` It said: ${result.body.replace(/\s+/g, " ").trim().slice(0, 200)}`
-      : "";
-    /* How many times we asked, so a one-off refusal reads differently from an
-       endpoint that refused every attempt. */
-    const tried = attempt > 0 ? ` (asked ${attempt + 1} times)` : "";
-    throw new Error(`Overpass refused${status}: ${detail}.${said}${tried}`);
-  }
-  // A 504 comes back as an HTML page, not JSON. Saying so plainly beats a
-  // JSON parse error that reads like our bug.
-  if (!result.body.trimStart().startsWith("{")) {
-    throw new Error("Overpass is busy right now (it answered with an error page). Try again shortly.");
-  }
-
-  const payload = JSON.parse(result.body);
-  return Array.isArray(payload?.elements) ? payload.elements : [];
-}
+/*
+ * THE SYNCHRONOUS PATH WAS REMOVED HERE, 2026-12-08.
+ *
+ * `askOverpass` and its proxy attempt, retry schedule and phase budget are
+ * gone because nothing calls them: `fetchTown` now fires through pg_net and
+ * collects on a later tick. Keeping them would have left two ways to ask
+ * Overpass, one of which could not work.
+ *
+ * The measurements that retired it are in the header of
+ * 20261208210000_overpass_via_pg_net.sql and in tasks/found-not-fixed.md:
+ * this runtime cannot send a User-Agent (406 asked directly), the Worker
+ * that adds it cannot hold a 34-70 second request (hence the 521/522 every
+ * tick recorded), and a quarter-size query still took 52.5s because the wait
+ * is Overpass's queue rather than the work.
+ *
+ * `exchangeTerritoryRoutes.tsx` still has its own synchronous call through
+ * the Worker, for the staff lookup and dry run. It has the same ceiling and
+ * is noted in found-not-fixed rather than changed here.
+ */
 
 /**
  * Ask Overpass for one town, one feature class at a time.
@@ -555,6 +384,7 @@ async function askOverpass(query: string): Promise<OverpassElement[]> {
  * truncation gives, and a run that hides it is the bug all over again.
  */
 async function fetchTown(
+  sb: any,
   slug: string,
   lat: number,
   lng: number,
@@ -567,57 +397,76 @@ async function fetchTown(
   fetched: string[];
   remaining: string[];
 }> {
-  const startedAt = Date.now();
   const queries = overpassClassQueries(lat, lng, radiusMetres);
 
-  /* What an earlier tick already got, if anything still usable. */
+  /* What earlier ticks already got, if anything still usable. */
   const held = await readPartial(slug, radiusMetres);
   const classes: Record<string, OverpassElement[]> = { ...(held?.classes ?? {}) };
-  const fetchedBefore = Object.keys(classes);
+  const pending: Record<string, number> = { ...(held?.pending ?? {}) };
+  const problems: string[] = [];
 
-  // Sequentially, not in parallel: this is a shared free endpoint and four
-  // simultaneous queries from one caller is not the courtesy its terms ask
-  // for.
-  for (const { className, query } of queries) {
+  /*
+   * COLLECT EVERYTHING, THEN FIRE AT MOST ONE.
+   *
+   * Nothing here waits. A class with a request in flight is read; if it has
+   * landed the elements are kept, and if it has not the id stays for the next
+   * tick. So a tick costs milliseconds whatever Overpass is doing.
+   *
+   * ONE REQUEST PER TICK, AND THAT IS THE COURTESY THE OLD CODE HAD.
+   *
+   * The synchronous version asked for the four classes in series with a note
+   * saying why: "this is a shared free endpoint and four simultaneous queries
+   * from one caller is not the courtesy its terms ask for." The first async
+   * version lost that — it fired all four at once, and the 21:07 tick on
+   * 2026-12-08 duly got four 502s back from an endpoint that was already at
+   * capacity. Asking a busy service four things at once is both rude and
+   * likelier to be refused.
+   *
+   * So: collect all, then fire ONE. Four hourly ticks fill a town, and a town
+   * that has been missing since October is not in a hurry. The fetched count
+   * goes up by one class an hour instead of risking the lot.
+   */
+  for (const { className } of queries) {
     if (classes[className]) continue;
+    const inFlight = pending[className];
+    if (typeof inFlight !== "number") continue;
 
-    /*
-     * Checked BEFORE starting a class, not after. Beginning a 90-second query
-     * with ten seconds of budget left is how a run gets killed by the runtime
-     * instead of reporting, and a killed run leaves a `running` row and no
-     * explanation at all.
-     *
-     * Stopping here is not a failure. What has been fetched is saved below and
-     * the next tick carries on from it.
-     */
-    if (Date.now() - startedAt > OVERPASS_PHASE_BUDGET_MS) break;
+    const got = await collectOverpass(sb, inFlight, `${slug}/${className}`);
+    if (got.state === "ok") {
+      classes[className] = got.elements;
+      delete pending[className];
+    } else if (got.state === "failed") {
+      /* Drop the id so a later tick asks again. Overpass refusing for capacity
+         is the common case, and the hourly clock is the backoff its own 502
+         asks for. */
+      problems.push(`${className}: ${got.why}`);
+      delete pending[className];
+    }
+    /* `waiting` keeps the id untouched. */
+  }
 
-    classes[className] = await askOverpass(query);
+  const nextToAsk = queries.find(
+    (q) => !classes[q.className] && typeof pending[q.className] !== "number",
+  );
+  if (nextToAsk) {
+    const id = await fireOverpass(sb, nextToAsk.query, `${slug}/${nextToAsk.className}`);
+    if (id !== null) pending[nextToAsk.className] = id;
   }
 
   const fetched = queries.map((q) => q.className).filter((c) => classes[c]);
   const remaining = queries.map((q) => q.className).filter((c) => !classes[c]);
 
   if (remaining.length) {
-    /*
-     * Saved, so the next tick starts where this one stopped. `startedAt` is
-     * the moment the FIRST class of this town was fetched, not now — otherwise
-     * a town that gains one class per tick would never look stale and could
-     * stitch together data from days apart.
-     */
     await kv.set(partialKey(slug), {
       radiusMetres,
       startedAt: held?.startedAt ?? new Date().toISOString(),
       classes,
+      pending,
     } satisfies PartialTown);
 
-    return {
-      elements: [],
-      truncated: [],
-      complete: false,
-      fetched,
-      remaining,
-    };
+    if (problems.length) console.log(`[exchange] ${slug}: ${problems.join("; ")}`);
+
+    return { elements: [], truncated: [], complete: false, fetched, remaining };
   }
 
   /* Whole. Clear the scratch space before anything can fail downstream and
@@ -772,6 +621,7 @@ export async function ingestTerritory(
   outcome.status = String(territory.status || '');
 
   const { elements, truncated, complete, fetched, remaining } = await fetchTown(
+    sb,
     territorySlug,
     Number(territory.center_lat),
     Number(territory.center_lng),
