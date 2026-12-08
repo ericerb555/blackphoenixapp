@@ -1913,6 +1913,187 @@ trashEstimatorRouter.post("/estimates/:id/schedule", async (c: any) => {
 
 
 /**
+ * What this job is worth to bill, resolved HERE and not on the screen.
+ *
+ * The staff list is deliberately undiscounted — see `discountForCustomer`:
+ * the office is looking at what a job is worth, and a customer's plan discount
+ * shown on that list would read as the job having got cheaper. An invoice is
+ * the other question entirely, and a figure taken off the staff screen would
+ * bill a subscriber the price they were never quoted.
+ *
+ * So the discount is applied where its rules live, on the way out.
+ */
+async function payableFor(record: any): Promise<{
+  total: number; totalBeforeDiscount: number; amountOff: number; percent: number;
+}> {
+  /* Same carve-out as `withDiscount`: nothing off a price that is not settled. */
+  const resolved = record?.needsSiteVisit
+    ? null
+    : await discountForCustomer(String(record?.customerEmail || "").toLowerCase().trim()).catch(() => null);
+  const applied = applyEstimateDiscount(record?.lines, resolved);
+
+  /*
+   * THE NUMBER THE CUSTOMER WAS SHOWN WINS, which is the rule
+   * `draftFromEstimate` already states in this same chain: *"the lines are the
+   * explanation rather than the authority. Billing somebody a figure they were
+   * never shown is the fault this whole area keeps producing."*
+   *
+   * Measured on the live store, 2026-12-08: `est_1796389937984_0b369q` has
+   * seven lines summing to 392.93 against a `cost.likely` of 392.87. Six cents,
+   * and in the wrong direction — the lines are higher than the figure on the
+   * customer's screen.
+   *
+   * So which figure is authoritative depends on which one they were actually
+   * shown, and each path has its own source of truth:
+   *
+   *   discounted   `applied.total` — a discounted customer is shown exactly
+   *                what `applyEstimateDiscount` produces, from this function.
+   *   undiscounted `cost.likely`, the estimator's own headline.
+   *
+   * And an estimate from before the line-by-line takeoff has no `lines` at
+   * all, where the headline is the only number in existence.
+   */
+  const headline = Math.round((Number(record?.cost?.likely) || 0) * 100) / 100;
+  const before = headline > 0 ? headline : applied.totalBeforeDiscount;
+  const total = applied.percent > 0 ? applied.total : before;
+
+  return {
+    total,
+    totalBeforeDiscount: before,
+    amountOff: applied.percent > 0 ? applied.amountOff : 0,
+    percent: applied.percent,
+  };
+}
+
+/**
+ * POST /trash-estimator/estimates/:id/open-job — the office turns a price into
+ * a job without waiting to be asked.
+ *
+ * Eric, 2026-12-08: *"can we add a button to allow me to covert a estimate to
+ * an invoice or into the quote editor?"*
+ *
+ * WHY A ROUTE RATHER THAN A BUTTON THAT REBUILDS THE CHAIN
+ *
+ * `openJobForEstimate` above already writes all four records — the work
+ * request through `persistWorkRequest`, which stamps the job id; the
+ * `quote_draft:<wr>` the editor prices from; the `pipeline_<wr>` record the
+ * board and the editor actually read; and the back-link on the estimate so
+ * neither side is an orphan. Each of those has a rule in it, and a second copy
+ * assembled in the browser is the copy that drifts.
+ *
+ * It was only ever reachable from `ask-us-to-confirm`, which is the CUSTOMER's
+ * action. A job agreed on the phone, or one already done and paid for in cash,
+ * had no way into the editor at all.
+ *
+ * IDEMPOTENT ON PURPOSE. The helper returns null when a job is already open —
+ * that is how it refuses to drag a moved job backwards — so this answers with
+ * the id that exists rather than reporting a failure. Anybody who waits a
+ * second presses the button twice.
+ */
+trashEstimatorRouter.post("/estimates/:id/open-job", async (c: any) => {
+  if (!isStaffActor(c)) return c.json({ success: false, error: "Administrator access is required." }, 403);
+
+  const id = c.req.param("id");
+  const record = (await kv.get(`estimate:${id}`).catch(() => null)) as any;
+  if (!record) return c.json({ success: false, error: "No such estimate." }, 404);
+
+  const already = String(record.workRequestId || "").trim();
+  const wrId = already || (await openJobForEstimate(record));
+
+  if (!wrId) {
+    /* The helper's one refusal, said as the thing that is missing rather than
+       as a failure: it will not open a job for somebody nobody can ring. */
+    return c.json({
+      success: false,
+      error: reachable(contactFromEstimate(record))
+        ? "That estimate could not be opened as a job, and nothing was changed."
+        : "There is no address or phone number on this estimate, so there is nobody to send a crew to. Add the contact details first.",
+    }, 409);
+  }
+
+  return c.json({
+    success: true,
+    workRequestId: wrId,
+    alreadyOpen: Boolean(already),
+    payable: await payableFor(record),
+  });
+});
+
+/**
+ * POST /trash-estimator/estimates/:id/settled — this one has been invoiced,
+ * and possibly paid.
+ *
+ * WHY THE SERVER DECIDES WHETHER IT IS SETTLED
+ *
+ * The browser knows what it just typed into the payment dialog; the invoice
+ * knows what has actually arrived against it, including anything recorded
+ * before. So this takes an invoice id and reads the balance itself. A caller
+ * cannot declare a job paid — the same reasoning `record-payment` already
+ * applies, where the status is derived from the arithmetic rather than
+ * asserted.
+ *
+ * AND IT CHECKS THE INVOICE IS THIS JOB'S. Stamping an estimate settled
+ * against somebody else's invoice would close a job nobody has paid for.
+ */
+trashEstimatorRouter.post("/estimates/:id/settled", async (c: any) => {
+  if (!isStaffActor(c)) return c.json({ success: false, error: "Administrator access is required." }, 403);
+
+  const id = c.req.param("id");
+  const record = (await kv.get(`estimate:${id}`).catch(() => null)) as any;
+  if (!record) return c.json({ success: false, error: "No such estimate." }, 404);
+
+  const body = await c.req.json().catch(() => ({}));
+  const invoiceId = String(body?.invoiceId || "").trim();
+  if (!invoiceId) return c.json({ success: false, error: "An invoice id is required." }, 400);
+
+  const invoice = (await kv.get(`invoice:${invoiceId}`).catch(() => null)) as any;
+  if (!invoice) return c.json({ success: false, error: "No such invoice." }, 404);
+
+  const ties = new Set(
+    [
+      String(invoice.id || ""),
+      String(invoice.raisedFromQuote || ""),
+      String(invoice.workRequestId || invoice.work_request_id || ""),
+    ].filter(Boolean),
+  );
+  const wrId = String(record.workRequestId || "").trim();
+  if (!ties.has(id) && !(wrId && ties.has(wrId))) {
+    return c.json({ success: false, error: "That invoice is not for this estimate." }, 409);
+  }
+
+  const balance = Number(invoice.balance_due ?? 0);
+  const paid = Number(invoice.paid_amount ?? 0);
+  /* Half a cent of float drift must not leave a settled job looking open —
+     the same boundary `settleInvoicePayment` uses on the invoice itself. */
+  const settled = balance <= 0.005;
+  const now = new Date().toISOString();
+
+  const next = {
+    ...record,
+    invoiceId,
+    invoiceNumber: String(invoice.invoice_number || ""),
+    invoicedAt: record.invoicedAt || now,
+    ...(settled
+      ? {
+        status: "completed",
+        settledAt: now,
+        settledTotal: paid,
+        settledBy: String(c.get("actorEmail") || "").toLowerCase(),
+      }
+      : {}),
+    updatedAt: now,
+  };
+  await kv.set(`estimate:${id}`, next);
+
+  console.log(
+    `[junk] estimate ${id} invoiced as ${next.invoiceNumber || invoiceId}`
+    + (settled ? ` and settled at ${paid}` : `, ${balance} still outstanding`),
+  );
+  return c.json({ success: true, settled, estimate: next });
+});
+
+
+/**
  * POST /trash-estimator/estimates/:id/portal-link — another copy of their link.
  *
  * THE DEADLOCK THIS BREAKS

@@ -1061,7 +1061,7 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
               Rates and links are configuration; an estimate asking to be
               confirmed is a customer who has not been answered.
             */}
-            <JunkEstimatesPanel />
+            <JunkEstimatesPanel onNavigate={onNavigate} />
             <TrashRatesPanel />
             <JunkLinksPanel />
             {/*

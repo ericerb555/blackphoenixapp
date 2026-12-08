@@ -53,6 +53,16 @@ export interface PayableDoc {
   lineItems?: Array<{ description: string; quantity: number; unit_price: number }>;
   taxRate?: number;
   dueDate?: string;
+  /**
+   * The job this document belongs to, when the caller knows it.
+   *
+   * `POST /invoices` resolves the job through `ensureJobId` with `wr:<id>` as
+   * the parent, so passing it attaches the invoice to the job that already
+   * exists. Leaving it out is not neutral: an invoice with no quote and no
+   * work request opens a thin job of its own, and the junk estimate that
+   * raised it would then have two.
+   */
+  workRequestId?: string;
 }
 
 async function authHeaders() {
@@ -119,6 +129,7 @@ export default function RecordPaymentDialog({ doc, onClose, onRecorded }: {
         due_date: doc.dueDate,
         status: 'pending',
         raisedFromQuote: doc.id,
+        ...(doc.workRequestId ? { workRequestId: doc.workRequestId } : {}),
       }),
     });
     const data = await res.json().catch(() => null);
