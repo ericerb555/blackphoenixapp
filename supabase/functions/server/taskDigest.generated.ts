@@ -12,14 +12,14 @@
  * PlanSnapshot type and casts on load.
  */
 
-export const GENERATED_AT = "2026-12-07T20:43:31.413Z";
+export const GENERATED_AT = "2026-12-08T23:29:35.955Z";
 export const PLANS = [
   {
     "file": "todo.md",
     "title": "PLAN — connecting work requests to the schedule",
     "open": 116,
     "done": 314,
-    "lastTouched": "2026-12-06T19:23:05-05:00"
+    "lastTouched": "2026-12-08T17:15:34-05:00"
   },
   {
     "file": "phoenix-exchange-build.md",

@@ -978,10 +978,27 @@ export function QuoteToContractEditor({
       setWrStatus(String(data.status || 'approved'));
       if (data.moved) {
         toast.success('Accepted. It is an active job now — book the crew from the pipeline.');
+      } else if (data.caughtUp) {
+        /* It was already active and its card was behind — which is the state
+           Eric found on 2026-12-08, where the job was approved and the board
+           still had it in Quote draft. Worth a different sentence from "nothing
+           to do", because something was in fact put right. */
+        toast.success(`Already active at "${data.status}" — the pipeline card has been moved to Approved.`);
       } else {
         toast.info(`Already active — this job is at "${data.status}".`);
       }
-      syncQuote({ ...workRequest, status: data.status || 'approved' } as any);
+      /*
+       * The card's approval is what this screen reads, so it is reflected here
+       * too rather than waiting for a reload — see `advancePipelineToApproved`,
+       * which has just written the same thing server-side.
+       */
+      syncQuote({
+        ...workRequest,
+        status: data.status || 'approved',
+        ...(workRequest.quote
+          ? { quote: { ...workRequest.quote, approvalStatus: 'approved' } }
+          : {}),
+      } as any);
     } catch (err: any) { toast.error(err?.message || 'That job could not be activated.'); }
     finally { setActivating(false); }
   };

@@ -93,6 +93,19 @@ export interface PurchaseEntry {
   date: string;
   vendor: string;
   vendorId?: string;
+  /**
+   * Money out, or money back from the supplier.
+   *
+   * ABSENT MEANS 'purchase', and that is deliberate: every row already written
+   * has no such field, and reading a missing one as anything else would
+   * reinterpret costs that are already in a job's figures. `lib/creditKind`
+   * holds the rule and the argument.
+   *
+   * `totalCost` stays a MAGNITUDE either way. A credit is 90 with
+   * `kind: 'credit'`, never −90 — the sign must not be the thing that carries
+   * the meaning, or nothing can tell a refund from a typed minus.
+   */
+  kind?: 'purchase' | 'credit';
   category: string;
   description: string;
   quantity: number;

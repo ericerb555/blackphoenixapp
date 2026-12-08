@@ -945,6 +945,29 @@ export default function UnifiedProjectPipeline() {
     const target = items.find(i => i.id === openItemId);
     if (target) {
       localStorage.removeItem('pipeline_open_item');
+
+      /**
+       * STRAIGHT INTO THE EDITOR, when that is what was asked for.
+       *
+       * Eric, 2026-12-08, of a junk estimate: *"a button to allow me to
+       * covert a estimate ... into the quote editor"*. The details modal is
+       * right for an alert about a submission — you want to see what they
+       * sent. It is the wrong landing for a job that is already priced and
+       * only needs editing.
+       *
+       * The quote is checked rather than assumed: an item with nothing to
+       * edit would open an empty editor, which reads as the price having been
+       * lost. The details modal is the honest fallback there.
+       */
+      const wantsEditor = localStorage.getItem('pipeline_open_editor') === openItemId;
+      localStorage.removeItem('pipeline_open_editor');
+
+      if (wantsEditor && target.quote) {
+        setSelectedItem(target);
+        setShowQuoteEditor(true);
+        return;
+      }
+
       setSelectedItem(target);
       setProjectDetailsInitialTab('submission'); // Open straight to Customer Files tab
       setShowProjectDetails(true);

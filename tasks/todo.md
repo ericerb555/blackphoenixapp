@@ -13546,3 +13546,159 @@ how work is distributed, dressed up as a pricing fix.
 Corrected 2026-12-06. R1, R2, R3 are done; R4 as originally planned should not
 be built. Item 1 above is a real defect with a clear fix, item 2 is a
 conversation rather than a task.
+
+---
+
+# PLAN — a receipt can be a credit, and one receipt can be both
+
+Eric, 2026-12-08: *"i just added reciepts but the one that was a credit it
+wasnt added as a credit also why can i re open the reciepts can this system
+read the reicpets and make the determinations because some recipts may a credit
+and a purchace and it should be able to keep track of this"*
+
+## Why the credit did not land as a credit
+
+**A job cost cannot be a credit at all.** `JobDetail.tsx:322` refuses anything
+that is not positive:
+
+```
+const cost = Number(receipt.totalCost) || 0;
+if (cost <= 0) { toast.error('A receipt needs an amount.'); return; }
+```
+
+and every total only ever adds:
+
+```
+spentOnParts = purchases.reduce((n, p) => n + (Number(p.totalCost) || 0), 0)
+```
+
+So a return receipt is either rejected at the door or, if typed in positive,
+*increases* what the job has spent.
+
+### The word "credit" already means something else here, which is why it looked like it should work
+
+The receipt reader returns
+`paymentType: "credit" | "debit" | "cash" | "cheque" | "account" | "other"`,
+and its prompt maps `VISA, MASTERCARD, AMEX, 'CREDIT' -> credit`. **That is
+"paid by credit card", not "this is a credit."** A screen showing
+`payment: credit` on a refund reads as though the system understood, and it
+did not.
+
+Two different ideas are sharing one word, and that has to be settled before
+anything is built: **payment method** (how the money moved) and **direction**
+(did money leave us or come back).
+
+## The model to copy, because it already exists
+
+`InvoiceBuilder` has carried credits all along:
+
+```
+kind === 'credit' ? -1 : 1   // signedAmount, InvoiceBuilder.tsx:61
+charges  = items where kind !== 'credit'
+credits  = items where kind === 'credit'
+```
+
+So the shape is settled and tested in one place. **Job costs should use the
+same one rather than inventing a second** — a credit stored as a positive
+amount plus a `kind`, never as a negative number, so nothing has to guess
+whether a minus sign was a return or a typo.
+
+## Steps
+
+1. **C1 — the rule, shared.** Lift `signedAmount` out of `InvoiceBuilder` into
+   a small tested lib and have the invoice use it from there. Extracting is
+   repair; copying it into job costs would be the duplication this repo keeps
+   paying for.
+2. **C2 — a job cost gains `kind`.** `'purchase' | 'credit'`, defaulting to
+   purchase so every existing record keeps its present meaning. `cost <= 0`
+   becomes "an amount is required", and the direction comes from `kind`.
+   `spentOnParts` and the job's totals subtract credits.
+3. **C3 — the screen.** A Purchase/Credit choice on the receipt form, and the
+   purchases list shows a credit as a credit — with its own colour and a minus
+   in the total, the way the invoice already does. No new screen.
+4. **C4 — the reader learns direction.** The prompt gains, per line and for the
+   receipt as a whole, whether it is a purchase or a return: refunds usually
+   carry RETURN, CREDIT, REFUND, a negative line, or a negative total. It keeps
+   suggesting and never saving — the existing rule, and the right one.
+5. **C5 — one receipt, both.** The reader already returns `items[]`; it gains a
+   direction per item, and the form offers to create one cost line per group so
+   a receipt that is a $400 purchase and a $90 return becomes two records that
+   both point at the same photograph.
+
+## What this deliberately does not do
+
+- **No negative amounts in storage.** A credit is a positive number with a
+  direction, exactly as the invoice does it.
+- **No second credit model.** If C1 cannot be shared cleanly, that is a reason
+  to stop and talk, not to copy it.
+- **The reader still never saves.** A model misreading a total is caught by a
+  person with the receipt in their hand, and that does not change because the
+  model got a new field.
+- **Nothing is applied to a customer's invoice automatically.** A supplier
+  credit on a job cost is our money back from a vendor; whether it reaches a
+  customer's bill is a separate decision and Eric's.
+
+## The question that is actually open
+
+**Re-opening.** Receipts can be edited and deleted today, and that is Eric's own
+standing rule — a quote locks at deposit, while receipts and costs stay
+correctable. So this may be working as intended and the question is really
+"should a receipt lock once the job is closed?"
+
+If the ask is instead that re-opening is happening by accident — a saved
+receipt coming back as a draft, or the form reopening by itself — that is a
+different bug and needs a sentence from Eric about what he saw.
+
+## Status
+
+Planned 2026-12-08, not started. C1-C3 are the fix for what he reported; C4-C5
+are the "make the determinations" half and are worth doing straight after,
+because a reader that cannot tell a return from a purchase will keep filing
+them wrongly however good the form is.
+
+## C6 — the rate comes from the person, not from typing
+
+Eric, 2026-12-08: *"i shouldnt have to add the eymployees rates that should be
+brought in automatically"*. He is right, and the rates are already there.
+
+`JobTrackingHub.saveHours()` builds a time entry like this:
+
+```
+employeeId: '',                               // never linked to anybody
+employeeName: hoursForm.employeeName.trim(),  // free text, typed
+rate,                                         // typed
+total: hours * rate,
+```
+
+So logging hours means typing a name and a rate by hand, and the entry carries
+no employee id — which means it cannot pick the rate up later either, even
+once somebody notices.
+
+**Production already holds the rates.** All three `time_employee:` records have
+both: Eric Erb 40/75, Joshua Parson 40/65, Codey Parsons 30/65, all `hourly`.
+
+### The fix
+
+Pick the person from the roster that already exists instead of typing a name.
+That sets `employeeId`, and the rate arrives with them. Typing stays possible —
+somebody not on the roster still needs their hours recorded — but it stops
+being the only way.
+
+**Which rate is the decision.** The server already distinguishes them and knows
+how to resolve a salary: `hourlyCostRate` returns the WAGE (`payRate`, or
+salary ÷ 2080) and `hourlyBillRate` what the hour is billed at. A job's
+`labourCost` is what the job COST us, so it takes the cost rate — and the bill
+rate belongs wherever the customer's figure is worked out. They must not be
+confused, which is why this reads them through `employeeRates` rather than
+taking whichever field is present.
+
+### Two things found next to it, neither urgent
+
+- **`needsPayRate` is written once and read nowhere.** Set when somebody
+  self-provisions a timesheet on first punch, never cleared when a rate is
+  later filled in, and checked by nothing. Joshua and Codey both still carry
+  `true` while having rates. Harmless today, and exactly the kind of flag that
+  gets believed later — either wire it to the HR hub or delete it.
+- **The entry's rate is still editable afterwards**, which is right: Eric's
+  rule is that records stay correctable. Defaulting it from the person does not
+  change that.
