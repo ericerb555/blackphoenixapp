@@ -29,106 +29,91 @@ import { readFileSync } from 'node:fs';
 
 const src = readFileSync('supabase/functions/server/exchangeIngestRun.ts', 'utf8');
 
-test('the proxy is the ONLY door, and the reason is recorded', () => {
+test('the ingest does not call Overpass itself at all', () => {
   /*
-   * SETTLED BY MEASUREMENT, 2026-12-06. A direct fallback was added purely to
-   * find out whether the hop was still needed, and the 01:07 tick answered
-   * "Overpass refused 406: it refused the request as unidentified". Confirmed
-   * from outside with four requests: User-Agent alone gets 200, no User-Agent
-   * gets 406, and `Accept: application/json` is harmless either way.
+   * SETTLED BY MEASUREMENT, 2026-12-07 and 08, and this is the conclusion.
    *
-   * So this runtime does not send our agent and the Worker is the only reason
-   * any of this works. The fallback was REMOVED rather than left in place:
-   * it could never succeed, it spent a doomed request on a free endpoint, and
-   * its 406 read as "the Worker is not deployed" when the Worker is fine.
-   */
-  assert.match(src, /This runtime does not send our User-Agent/);
-  assert.match(src, /406 Not Acceptable/);
-
-  /* And it is gone, not merely unused. */
-  assert.equal(src.includes('OVERPASS_DIRECT'), false, 'the dead endpoint constant should be gone');
-  assert.equal(src.includes('"direct"'), false, 'the dead route should be gone');
-  assert.equal((src.match(/fetch\(/g) || []).length, 1, 'exactly one outbound fetch in this file');
-});
-
-test('a transient refusal is asked again, a meaningful one is not', () => {
-  /*
-   * Overpass refuses with 502 in about 350 MILLISECONDS and answers in 34 to
-   * 70 seconds when it works — three instant 502s were measured minutes after
-   * a successful 35-second query. Its own 502 text asks for exponential
-   * backoff, and retrying is cheap precisely because the failure is instant.
-   * Before this, one 502 ended the tick for an hour.
-   */
-  const from = src.indexOf('const WORTH_RETRYING');
-  const set = src.slice(from, src.indexOf(']);', from) + 3);
-  for (const status of [502, 503, 504, 520, 521, 522, 523, 524]) {
-    assert.ok(set.includes(String(status)), `${status} is "come back later" and must be retried`);
-  }
-  /* The two that must NOT be: asking again sooner is the wrong answer to
-     being rate-limited, and an unidentified caller stays unidentified. */
-  assert.equal(set.includes('429'), false, '429 means we are asking too often');
-  assert.equal(set.includes('406'), false, '406 means unidentified, which a retry cannot change');
-});
-
-test('the retry is bounded and the endpoint can overrule the schedule', () => {
-  const backoff = src.match(/OVERPASS_RETRY_BACKOFF_MS = \[([^\]]+)\]/);
-  assert.ok(backoff, 'the backoff schedule must be declared, not inlined');
-  const steps = backoff[1].split(',').map((n) => Number(n.replace(/[_\s]/g, '')));
-  assert.ok(steps.length >= 2 && steps.length <= 5, 'a few attempts, not a hammer');
-  for (let i = 1; i < steps.length; i += 1) {
-    assert.ok(steps[i] > steps[i - 1], 'the waits must grow, which is what backoff means');
-  }
-  /* Total retry cost must stay small against a 34-70s success. */
-  assert.ok(steps.reduce((a, b) => a + b, 0) < 20_000, 'the whole retry budget stays under 20s');
-
-  /* Retry-After wins when given, capped so a hint cannot hold a tick open. */
-  assert.match(src, /retryAfterMs/);
-  assert.match(src, /Math\.min\(seconds, 30\)/);
-});
-
-test('a failure says how many times it asked', () => {
-  /* A one-off refusal and an endpoint that refused every attempt are
-     different problems. */
-  assert.match(src, /asked \$\{attempt \+ 1\} times/);
-});
-
-test('the Overpass phase has a budget smaller than four query timeouts', () => {
-  /*
-   * Four classes at 90 seconds each permits a six-minute run, which is longer
-   * than an edge function lives. A run killed by the runtime reports NOTHING —
-   * it leaves the scheduled-run row saying `running` for ever and no entry in
-   * the private log, the least diagnosable failure this path has.
-   */
-  const perQuery = Number(src.match(/OVERPASS_TIMEOUT_MS = ([\d_]+)/)?.[1].replace(/_/g, ''));
-  const phase = Number(src.match(/OVERPASS_PHASE_BUDGET_MS = ([\d_]+)/)?.[1].replace(/_/g, ''));
-  assert.ok(perQuery > 0 && phase > 0, 'both ceilings must exist');
-  assert.ok(phase < perQuery * 4, 'the phase budget must bite before four full query timeouts');
-
-  /* And it is checked BEFORE starting a class: beginning a 90-second query
-     with ten seconds left is how a run gets killed instead of reporting. */
-  const loop = src.slice(src.indexOf('for (const { className, query } of queries)'));
-  const beforeAsk = loop.slice(0, loop.indexOf('await askOverpass'));
-  assert.match(beforeAsk, /OVERPASS_PHASE_BUDGET_MS/);
-});
-
-test('running out of budget STOPS the tick rather than failing it', () => {
-  /*
-   * This threw when it first landed, which was wrong: a tick that fetched two
-   * of four classes did its work and should say so. Throwing made the run a
-   * failure, put the Exchange on the needs-you list for working correctly, and
-   * threw away the two classes it had paid 90 seconds for.
+   *   asked directly, this runtime earns 406 Not Acceptable — it cannot send
+   *     a User-Agent, which is the entire reason the Worker hop exists
+   *   the Worker can send it but cannot hold a request open for the 34-70
+   *     seconds Overpass takes, which is where every 521/522 came from
+   *   a QUARTER-SIZE query still took 52.5s, so tiling buys nothing: the wait
+   *     is Overpass's queue, not the work
    *
-   * Now it breaks, saves, and reports progress. Only an actual error is an
-   * error.
+   * Both synchronous doors are therefore shut, and the fetch moved to pg_net
+   * through `overpass_fetch`, which can set the agent and does not wait.
    */
-  const loop = src.slice(src.indexOf('for (const { className, query } of queries)'));
-  const budgetCheck = loop.slice(loop.indexOf('OVERPASS_PHASE_BUDGET_MS'));
-  assert.match(budgetCheck.slice(0, 80), /break;/, 'the budget must stop the loop, not throw');
+  assert.equal(src.includes('api.openai.com'), false);
   assert.equal(
-    src.includes('Overpass is answering too slowly'), false,
-    'the old throw-on-budget message should be gone, not left beside the new path',
+    /fetch\(\s*OVERPASS_VIA/.test(src), false,
+    'the synchronous proxy call should be gone, not merely unused',
+  );
+  /* The CODE, not the mention: the comment recording why it went names it,
+     and a test that forbade the explanation would get the explanation deleted. */
+  assert.equal(src.includes('function askOverpass'), false, 'the old function should be gone');
+  assert.equal(src.includes('await askOverpass('), false, 'and nothing should call it');
+  assert.match(src, /overpass_fetch/);
+  assert.match(src, /overpass_response/);
+});
+
+test('a tick fires and returns; a later tick collects', () => {
+  /* The property that makes this work at all: nothing is held open, so the
+     34-70 seconds Overpass takes stops mattering and there is no connection
+     for Cloudflare to drop. */
+  const fn = src.slice(src.indexOf('async function fetchTown'));
+  const body = fn.slice(0, fn.indexOf('const fetched ='));
+  assert.match(body, /collectOverpass/, 'it must collect what is in flight');
+  assert.match(body, /fireOverpass/, 'and fire what is missing');
+  assert.ok(
+    body.indexOf('collectOverpass') < body.indexOf('fireOverpass'),
+    'collect BEFORE firing, or a class in flight would be asked twice',
   );
 });
+
+test('still in flight is NOT a failure', () => {
+  /*
+   * The distinction that keeps this polite. pg_net writes its response row
+   * when the request completes, so an absent row means "not yet". Treated as
+   * a failure it would refire every tick and hammer an endpoint that is
+   * already refusing for load — the opposite of the backoff its 502 asks for.
+   */
+  assert.match(src, /state: "waiting"/);
+  const collect = src.slice(src.indexOf('async function collectOverpass'));
+  assert.match(collect.slice(0, 1400), /row\.answered !== true.*state: "waiting"/s);
+
+  /* And a waiting class keeps its request id, while a failed one drops it so
+     the next tick asks again. */
+  const loop = src.slice(src.indexOf('async function fetchTown'));
+  assert.match(loop.slice(0, 3000), /if \(got\.state === "waiting"\) continue;/);
+  assert.match(loop.slice(0, 3000), /delete pending\[className\];/);
+});
+
+test('the endpoint is a constant in SQL, so no URL travels from here', () => {
+  /*
+   * `overpass_fetch` is SECURITY DEFINER and reaches the network. Taking a URL
+   * would let its caller make the database fetch anything inside Supabase's
+   * network, metadata endpoints included. Only the query travels.
+   */
+  const mig = readFileSync(
+    'supabase/migrations/20261208210000_overpass_via_pg_net.sql', 'utf8');
+  assert.match(mig, /url := 'https:\/\/overpass-api\.de\/api\/interpreter'/);
+  assert.match(mig, /SERVER-SIDE REQUEST FORGERY/);
+
+  /* And the reader cannot stray into other integrations' replies. */
+  assert.match(mig, /was not asked by overpass_fetch/);
+
+  /* Server only. The hole found on 2026-12-07 was exactly this, forgotten. */
+  for (const role of ['anon', 'authenticated']) {
+    assert.ok(
+      new RegExp(`revoke all on function public\.overpass_fetch[\s\S]{0,120}${role}`).test(mig)
+      || mig.includes(`from public, anon, authenticated`),
+      `${role} must not be able to call it`,
+    );
+  }
+  assert.match(mig, /grant execute on function public\.overpass_fetch\(text, text\) to service_role/);
+});
+
+
 
 /* ── a town now compiles across ticks, and that has sharp edges ───────────── */
 
