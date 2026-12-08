@@ -21,11 +21,21 @@ Then it stops:
   be attached at all. "Photo or document" is today only a photo.
 - Nothing reads an attachment. There is no classifier, no section guess, no
   line extraction. It is filed as evidence a human looks at.
-- Receipts are the near miss: `jobReceipt.ts` / `jobReceipts.tsx` take a
-  photograph from somebody standing in a supply yard — but the **person types
-  the amount and the category**. The photo is proof, not input. And a receipt is
-  a job COST (`PurchaseEntry`), which is a different question from what a
-  customer is quoted.
+- **CORRECTED 2026-12-08.** This file first said receipts were the near miss
+  because the person types the amount. That was true of the tree this plan was
+  written against and is no longer true: another session shipped
+  `POST /job-financials/read-receipt` on 2026-12-02, which reads a photograph
+  of a receipt with a vision model and fills the form in — vendor, store, date,
+  total, payment type. It *suggests and never saves*, every field is nullable,
+  its prompt says to leave a field out rather than infer it, and it goes through
+  `recordedOpenAIFetch` so the kill switch and the spend ledger both apply.
+
+  **So the reader exists, and this job is mostly aiming it at a different
+  question.** `read-receipt` answers *what did we pay* — a job COST
+  (`PurchaseEntry`). The quote editor needs *what will we charge* — a priced
+  line in a named section. Same read, different destination, one extra field.
+  **So the existing route gains a mode; it does not get a sibling.** Build a
+  second reader and we own two prompts that disagree about what a vendor is.
 
 ## What already exists to build on
 
