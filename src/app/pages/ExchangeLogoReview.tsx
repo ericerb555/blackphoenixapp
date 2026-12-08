@@ -227,10 +227,14 @@ export default function ExchangeLogoReview() {
                         maxLength={300}
                         placeholder="They will read this, so make it actionable"
                         onChange={(e) => setReasons((r) => ({ ...r, [row.orgId]: e.target.value }))}
+                        /* 16, not 13.5 — see the note on the same fix in
+                           ExchangeBusinessDeals. An inline size is the one
+                           thing globals.css cannot override, and under 16px
+                           iOS zooms in on focus and never zooms back. */
                         style={{
                           width: '100%', minHeight: 40, padding: '0 12px', borderRadius: 11,
                           background: 'var(--bpx-raised)', color: 'var(--bpx-text)',
-                          border: '1px solid var(--bpx-line)', fontSize: 13.5, fontFamily: 'inherit',
+                          border: '1px solid var(--bpx-line)', fontSize: 16, fontFamily: 'inherit',
                         }}
                       />
                     </label>

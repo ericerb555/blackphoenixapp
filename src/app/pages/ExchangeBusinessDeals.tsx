@@ -335,8 +335,22 @@ export default function ExchangeBusinessDeals() {
                     <select
                       value={orgId}
                       onChange={(e) => setOrgId(e.target.value)}
+                      /*
+                       * 16, not 14. iOS Safari zooms the page in when a field
+                       * smaller than 16px takes focus and does NOT zoom back
+                       * out when it is left, so one undersized field turns the
+                       * whole app into a pinch-to-recover.
+                       *
+                       * globals.css already forces 16px on every raw input,
+                       * select and textarea under 640px — and it cannot reach
+                       * this one, because an inline style beats a stylesheet
+                       * rule whatever its specificity. That is the only way
+                       * left to reintroduce this bug, and it is why the guard
+                       * in mobileFieldZoom.test.ts reads inline sizes rather
+                       * than classes.
+                       */
                       style={{
-                        padding: '10px 13px', borderRadius: 11, fontSize: 14,
+                        padding: '10px 13px', borderRadius: 11, fontSize: 16,
                         background: 'var(--bpx-raised)', color: 'var(--bpx-text)',
                         border: '1px solid var(--bpx-line)',
                       }}
