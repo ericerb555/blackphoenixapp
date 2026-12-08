@@ -2918,3 +2918,63 @@ folder that is not on a short allowlist of genuinely public ones (logos, brand,
 website). That stops the next private thing being added to a public bucket
 without touching anything that already exists.
 
+
+---
+
+## THE LANDING PAGE IS CLIPPED ON EVERY IPHONE WIDTH — 2026-12-07
+
+Found by pointing a real browser at the LIVE site instead of the harness, which
+is what Eric asked for after three of the harness's findings turned out to be
+the instrument. This one is the opposite: **the harness missed it entirely**
+(`landing` is not in its twelve bleeders) and it is plainly visible in a
+screenshot.
+
+`https://theblackphoenixcompany.com/` at phone width, headless Edge,
+`--window-size=<w>,844`:
+
+| width | result |
+|---|---|
+| **390px** (iPhone 14/15/16) | clipped both sides — "Phoenix Compan**y**" cut, "Transforming Sp…", the Junk Removal button's left edge cut, "Advertise Here" off-screen, the sponsored row and gallery run off |
+| **430px** (iPhone Pro Max) | still clipped — "Sign In" cut, "Transforming Space" missing its ending, "Advertise…" cut |
+| **500px** | clean. Everything fits: both header buttons, the full title and tagline, "Advertise Here ↗" |
+
+So the home page — the first thing every visitor sees, on the device most of
+them are holding — does not fit any iPhone. The effective minimum width is
+somewhere between 430 and 500.
+
+### Why it is clipped on BOTH sides, which is the clue
+
+Normal overflow runs off the right only. Content cut at both edges means it is
+centred inside a box wider than the viewport, so something in the centred
+column refuses to shrink below roughly 500px and the surrounding `justify-center`
+pushes the excess out of both sides.
+
+**It is not the global flex fix, and it is not a missing phone rule.**
+`globals.css` already sets `min-width: 0` on every `.flex > *` and
+`.inline-flex > *`, and that block sits in `@media (max-width: 640px)` — a
+pure width query, so a desktop browser at 390px applies it exactly as a phone
+would. Whatever is holding the width open is something that rule does not
+reach: an explicit `min-w-[…]`, a grid track, or a `whitespace-nowrap` run.
+
+### Before fixing it, read this
+
+The landing page carries a standing instruction not to restyle it. **This is a
+repair — content is cut off — not a redesign**, but the fix should be the
+smallest thing that lets the centred column shrink, and it should be checked at
+390 and 430 against the screenshots above rather than by eye on a laptop.
+
+Captures are in the session scratchpad as `live-390.png`, `live-430.png` and
+`live-500.png`; they are easy to regenerate:
+
+```
+msedge --headless=new --disable-gpu --hide-scrollbars \
+  --window-size=390,844 --screenshot=out.png \
+  --virtual-time-budget=9000 https://theblackphoenixcompany.com/
+```
+
+### And the lesson about the two tools
+
+The harness mounts a page alone and measures it; it invented three findings
+today and missed this one. A real browser against the live site, at a stated
+width, with a picture at the end, found a customer-facing defect in one
+command. **For anything about layout, screenshot the live site first.**
