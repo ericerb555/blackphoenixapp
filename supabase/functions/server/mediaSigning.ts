@@ -127,11 +127,46 @@ export function parseStoredMedia(value: unknown): MediaRef | null {
   return splitBucketPath(rest);
 }
 
+/**
+ * Folders that MOVED out of the public images bucket, and where they went.
+ *
+ * WHY A REMAP RATHER THAN REWRITING THE RECORDS.
+ *
+ * Job receipts and note photographs were uploaded to `make-57095a78-images`,
+ * which is public, and every job record holds a full public URL naming that
+ * bucket. The objects now live in the private bucket at the same path — so a
+ * stored URL names the right path and the wrong bucket.
+ *
+ * Rewriting those records would mean writing to live job financials to fix a
+ * storage decision, and the stored value was never meant to be authoritative
+ * anyway: this file's whole premise is that it is an IDENTIFIER, not a link.
+ * So the identifier is interpreted, here, in one place.
+ *
+ * The folder prefix is checked, not just the bucket, because logos and website
+ * images are still legitimately in the public bucket and must keep resolving
+ * to nothing — returning null is what leaves a working public URL alone.
+ */
+const MOVED_FROM_PUBLIC: ReadonlyArray<{ bucket: string; prefix: string; to: string }> = [
+  { bucket: "make-57095a78-images", prefix: "job-receipts/", to: "make-57095a78-private" },
+  { bucket: "make-57095a78-images", prefix: "job-notes/", to: "make-57095a78-private" },
+];
+
 function splitBucketPath(input: string): MediaRef | null {
   const slash = input.indexOf("/");
   if (slash <= 0) return null;
 
-  const bucket = input.slice(0, slash);
+  let bucket = input.slice(0, slash);
+  const rawPath = input.slice(slash + 1);
+
+  /* Checked BEFORE the private-set test, because the bucket named in an old
+     URL is public and would otherwise be dismissed as "leave it alone". */
+  for (const moved of MOVED_FROM_PUBLIC) {
+    if (bucket === moved.bucket && rawPath.startsWith(moved.prefix)) {
+      bucket = moved.to;
+      break;
+    }
+  }
+
   if (!PRIVATE_SET.has(bucket)) return null;
 
   // Percent-escapes survive a round trip through a URL; the storage API wants

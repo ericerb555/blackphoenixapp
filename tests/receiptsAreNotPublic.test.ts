@@ -83,3 +83,45 @@ test('the job snapshot signs what it hands back', () => {
   assert.match(fn.slice(0, 1600), /receiptUrl", "receiptUrls/);
   assert.match(fn.slice(0, 1600), /photoUrl/);
 });
+
+/* ── moving the twenty-one that were already public ───────────────────────── */
+
+test('an old public receipt URL resolves to the private bucket', () => {
+  /*
+   * The ordering trap, asserted so nobody removes the remap and then wonders
+   * why every historical receipt 404s.
+   *
+   * Job records hold full PUBLIC urls naming `make-57095a78-images`. Once the
+   * objects move to the private bucket at the same path, a stored URL names
+   * the right path and the wrong bucket — so the identifier has to be
+   * interpreted rather than trusted. Rewriting those records would mean
+   * writing to live job financials to correct a storage decision.
+   */
+  const remap = signing.slice(signing.indexOf('MOVED_FROM_PUBLIC'));
+  const block = remap.slice(0, remap.indexOf('];'));
+  assert.ok(block.includes('job-receipts/'), 'receipts must remap');
+  assert.ok(block.includes('job-notes/'), 'note photographs must remap');
+  assert.ok(block.includes('make-57095a78-private'), 'to the private bucket');
+});
+
+test('the remap is checked BEFORE the private-set test', () => {
+  /* The bucket named in an old URL is the PUBLIC one, which the private-set
+     test dismisses as "leave it alone". Checked after, the remap could never
+     fire and every historical receipt would quietly 404. */
+  const fn = signing.slice(signing.indexOf('function splitBucketPath'));
+  const body = fn.slice(0, fn.indexOf('decodeURIComponent'));
+  assert.ok(
+    body.indexOf('MOVED_FROM_PUBLIC') < body.indexOf('PRIVATE_SET.has(bucket)'),
+    'the remap must run before the private-set check',
+  );
+});
+
+test('the remap is scoped by folder, not by bucket alone', () => {
+  /* Logos and website images are still legitimately public in that bucket.
+     Remapping the whole bucket would send them to a private one they are not
+     in, turning every logo into a broken image. */
+  const remap = signing.slice(signing.indexOf('MOVED_FROM_PUBLIC'));
+  const block = remap.slice(0, remap.indexOf('];'));
+  assert.match(block, /prefix: "job-receipts\/"/);
+  assert.equal(block.includes('prefix: ""'), false, 'an empty prefix would catch the logos');
+});
