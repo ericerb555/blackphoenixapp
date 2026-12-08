@@ -770,13 +770,47 @@ function Landed({ name }: { name: string }) {
      * and map pages especially.
      */
     if (MOBILE) {
-      requestAnimationFrame(() => requestAnimationFrame(() => {
+      /*
+       * MEASURED WHEN THE GEOMETRY STOPS MOVING, not two frames after commit.
+       *
+       * Two rAFs put the measurement after first layout, which is enough for a
+       * static page and wrong for this one. Nearly every screen here animates
+       * in through framer-motion — `initial={{ opacity: 0, y: 30 }}` and
+       * friends — so two frames in, elements are still part-way through a
+       * transform. Web fonts have not swapped either, and the fixture fetch
+       * has not resolved, so the rows a list is about do not exist yet.
+       *
+       * What that produced: on 2026-12-07 five different components on five
+       * different pages all reported their search input at EXACTLY 54x49, and
+       * three "a control is covered" findings were chased as layout bugs. A
+       * real defect does not land on the same number everywhere; a shared
+       * animation start state does.
+       *
+       * So: wait for the fonts, then sample until two consecutive readings
+       * agree. Stable usually lands on the second sample; the ceiling stops a
+       * page with a looping animation from holding the sweep open. When it
+       * times out the reading is still taken, because a late measurement is
+       * worth more than none — it is just not promised to be settled.
+       */
+      void (async () => {
         const root = document.querySelector<HTMLElement>(`[data-page="${CSS.escape(name)}"]`);
         if (!root) return;
+
+        try { await (document as any).fonts?.ready; } catch { /* no font API */ }
+
+        const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
+        let last = JSON.stringify(measure(root));
+        for (let i = 0; i < 12; i++) {
+          await settle(200);
+          const now = JSON.stringify(measure(root));
+          if (now === last) break;
+          last = now;
+        }
+
         const v = verdicts.get(name);
         if (v) verdicts.set(name, { ...v, mobile: measure(root) });
         publish();
-      }));
+      })();
     }
 
     publish();

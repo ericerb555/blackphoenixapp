@@ -2760,10 +2760,24 @@ nine others never got it. Now all of them read `UNDER_APP_HEADER` from
   Measured geometry says the whole filter row spans about 183px — roughly half
   the viewport — so the page, not the input, is being measured narrow.
 
-  **The likely cause is timing: `measure()` reading geometry before layout has
-  settled.** That would produce the same small numbers everywhere, which is
-  what is seen. Worth confirming before anybody trusts the covered-control
-  list again, and worth fixing in the harness rather than in nine pages.
+  **Partly fixed 2026-12-07, and honestly only partly.** `measure()` ran two
+  animation frames after commit. Nearly every screen here animates in through
+  framer-motion (`initial={{ opacity: 0, y: 30 }}`), web fonts have not swapped
+  by then, and the fixture fetch has not resolved — so it was measuring a page
+  mid-entrance. It now waits for `document.fonts.ready` and then samples until
+  two consecutive readings agree.
+
+  That removed the false finding on `catalog-pricing` and `product-catalog`.
+  **It did not remove it on `blog-manager`, `exchange-services` or
+  `first-refusal`, which still report exactly `54x49`** — so settling was one
+  cause and not the only one. The remaining three are still not to be trusted:
+  identical numbers across different components is still the contamination
+  signature, and the markup in each is still correct.
+
+  Chasing it further was abandoned deliberately. Driving the harness by hand
+  landed on the login page rather than the component under test, which is more
+  harness archaeology than the finding is worth. **The higher-yield path is a
+  signed-in browser against the real app** — see `scripts/phone-shot.mjs`.
   `invoices` reports `62x52` for a slightly different component — same shape of
   wrongness, different constant.
 - **"Advertise Here" under a heading** on `landing`, `directory` and
