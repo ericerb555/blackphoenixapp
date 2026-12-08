@@ -2696,7 +2696,23 @@ Per-page detail, including every measurement, is in
 
 ### The layout findings, which are the smaller half
 
-**12 pages reach past 390px and scroll sideways.** `pai`, `property-ai` and
+**12 pages reach past 390px — UNVERIFIED, and not verifiable from outside.**
+Checked 2026-12-07 with `scripts/phone-shot.mjs` at a true 390px viewport:
+**nine of the twelve bounce to `/login`** and the other three land on
+`/customer-portal-app`. Not one of them could be measured without a session,
+which means the harness's numbers for them came from mounting those components
+with no auth either — the same condition that produced three artifacts
+elsewhere in this entry.
+
+Treat the list below as a list of pages to LOOK at on a phone, not as findings.
+Auditing them properly needs a signed-in browser.
+
+The one reachable page in that set, `/customer-portal-app`, reports a flex row
+reaching 1600px — and that is deliberate: the tab strip is `overflow-x-auto
+flex-nowrap` with a comment saying a half-visible tab at the edge "reads as
+'more this way' rather than as a cut-off mistake". Not a defect.
+
+The original list: `pai`, `property-ai` and
 `property-ai-enterprise` are the extreme at **1045px** — nearly three screens
 wide. Then `enterprise-email` 517, `portal-global-settings` 454 (an input),
 `code-tracker` 420 (an input), `live-chat` and `live-chat-manager` 412,

@@ -136,3 +136,58 @@ test('controls that hold no text are left out', () => {
     );
   }
 });
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE ONE WAY LEFT TO REINTRODUCE THIS BUG
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * Everything above protects fields styled with classes. An INLINE style beats
+ * a stylesheet rule whatever its specificity and whatever layer it sits in, so
+ * `style={{ fontSize: 14 }}` on a select walks straight past the 16px floor
+ * and zooms iOS on focus with nothing to stop it.
+ *
+ * Found 2026-12-07: a select on `exchange-business-deals` at 14, and an input
+ * on `exchange-logo-review` at 13.5 that nothing had reported at all. Both set
+ * to 16.
+ *
+ * The float matters — 13.5 is the reason this reads the number rather than
+ * matching a list of known-bad integers.
+ */
+import { readdirSync, statSync } from 'node:fs';
+
+function sources(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir)) {
+    const path = join(dir, entry);
+    if (statSync(path).isDirectory()) sources(path, out);
+    else if (/\.tsx?$/.test(entry)) out.push(path);
+  }
+  return out;
+}
+
+test('NO FIELD CARRIES AN INLINE FONT SIZE UNDER 16px', () => {
+  const offenders: string[] = [];
+
+  for (const file of sources('src')) {
+    const lines = readFileSync(file, 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      if (!/<(select|input|textarea)\b/.test(line)) return;
+      /* The element's own props, up to wherever the next element starts. */
+      const after = lines.slice(i, i + 14).join('\n');
+      const nextEl = after.slice(line.length).search(/\n\s*<[a-zA-Z]/);
+      const block = nextEl === -1 ? after : line + after.slice(line.length, line.length + nextEl);
+      for (const m of block.matchAll(/fontSize:\s*([\d.]+)/g)) {
+        if (Number(m[1]) < 16) {
+          offenders.push(`${file}:${i + 1} fontSize: ${m[1]}`);
+          break;
+        }
+      }
+    });
+  }
+
+  assert.deepEqual(
+    offenders, [],
+    'an inline font size under 16px is the one thing globals.css cannot override — '
+    + 'iOS zooms in on focus and does not zoom back out',
+  );
+});
