@@ -535,6 +535,8 @@ import {
   type StaffRecipient, type StaffNotificationEvent,
 } from "./staff-notifications.tsx";
 import { verifyResendSignature, applyResendEvent, emailIdOf, recordMatches } from "./resendDelivery.ts";
+/* TEMPORARY — see relocateJobMedia.ts; delete with it. */
+import { relocateJobMediaOnce } from "./relocateJobMedia.ts";
 
 const app = new Hono();
 
@@ -547,6 +549,21 @@ const supabase = createClient(
 console.log("========================================");
 console.log("🚀 Black Phoenix Server v2.0.0");
 console.log("========================================");
+
+/*
+ * ONE-SHOT, AND TEMPORARY — remove this and `relocateJobMedia.ts` together.
+ *
+ * Nine job receipts and note photographs were uploaded to the PUBLIC images
+ * bucket before `image-upload.tsx` learned to tell private folders apart.
+ * This moves them into the private bucket, verifying each copy reads back
+ * before deleting the original.
+ *
+ * NOT AWAITED, deliberately. It must not add anything to the latency of the
+ * request that happens to cause a cold start, and it must not be able to fail
+ * a boot — `relocateJobMediaOnce` never throws and guards itself with a flag
+ * in the store, so every later start is a cheap no-op.
+ */
+void relocateJobMediaOnce();
 
 /*
  * CORS
