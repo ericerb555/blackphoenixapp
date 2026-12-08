@@ -2913,10 +2913,40 @@ a job cost.
 Step 4 writes to live job records, so it does not get done without Eric saying
 so — see [[never-write-to-live-customer-data]].
 
-**A smaller first step that is safe on its own:** make `images/upload` refuse a
-folder that is not on a short allowlist of genuinely public ones (logos, brand,
-website). That stops the next private thing being added to a public bucket
-without touching anything that already exists.
+### CLOSED, 2026-12-08
+
+**Nine objects, not twenty-one** — the 21 was the bucket's whole object count;
+seven receipts and two note photographs were the part that should never have
+been public. Logos and website images are the rest and stayed where they are.
+
+Done in three deliberate steps, in this order, because the other order breaks
+every historical receipt:
+
+1. `image-upload.tsx` gained a private sibling bucket and an **allowlist of
+   private folders** — an allowlist of private rather than a denylist of
+   public, because forgetting an entry on the latter is what caused this.
+   Private uploads return `storage://bucket/path`; `/job-financials/snapshot`
+   signs them for an hour on the way out.
+2. `mediaSigning.MOVED_FROM_PUBLIC` taught the signer that `job-receipts/` and
+   `job-notes/` in the public bucket now live in the private one — checked
+   BEFORE the private-set test, because the bucket in an old URL is the public
+   one and would otherwise be dismissed as "leave it alone". **This is the part
+   that stays**, and it is why no job record had to be rewritten.
+3. A one-shot, flag-guarded, fired-and-not-awaited from the boot block — no
+   endpoint to reach and no secret to handle, because a route that bulk-deletes
+   storage is a capability this codebase should not grow. Copy, read back,
+   compare bytes, then delete. It has run and both it and its call are deleted.
+
+**Verified, not assumed.** All nine are in `make-57095a78-private`;
+17,356,443 bytes in, 17,356,443 bytes out, so nothing was lost. The exact URL
+that served a 1.8MB receipt with no credentials now answers 400, the private
+bucket refuses unsigned reads, and a logo in the public bucket still answers
+200. The flag `media:relocate:job-private:v1` names every path it moved.
+
+**The lesson worth keeping** is not the bucket. It is that `image-upload.tsx`
+decided where a file lived from a string the caller passed, and nothing in the
+call site said the destination was world-readable. A receipt went public
+because somebody typed a folder name.
 
 
 ---

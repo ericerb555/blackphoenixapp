@@ -549,6 +549,17 @@ console.log("🚀 Black Phoenix Server v2.0.0");
 console.log("========================================");
 
 /*
+ * The one-shot that moved nine job photographs out of the public images
+ * bucket ran on 2026-12-08 and was removed with `relocateJobMedia.ts`. All
+ * nine are in `make-57095a78-private`; the flag
+ * `media:relocate:job-private:v1` in the store names every path it moved, and
+ * the URL that used to serve a receipt without credentials now answers 400.
+ *
+ * `mediaSigning.MOVED_FROM_PUBLIC` is the part that STAYS: job records still
+ * hold the old public URLs, and that remap is what makes them resolve.
+ */
+
+/*
  * CORS
  *
  * BOTH LISTS ARE ALLOWLISTS, AND A MISSING NAME IS A SILENT FAILURE.
