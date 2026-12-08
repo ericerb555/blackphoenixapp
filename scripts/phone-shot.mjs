@@ -98,6 +98,12 @@ await sleep(7000);
 /* What the page itself says it is, so the picture cannot be misread again. */
 const probe = await send('Runtime.evaluate', {
   expression: `JSON.stringify({
+    /* Where we ACTUALLY ended up. A route behind auth bounces to the login
+       page, and measuring that instead of the page asked for is how a clean
+       result gets reported for a screen nobody looked at. */
+    at: location.pathname,
+    title: document.title.slice(0, 40),
+    looksLikeLogin: !!document.querySelector('input[type=password]'),
     innerWidth: innerWidth,
     scrollWidth: document.documentElement.scrollWidth,
     coarse: matchMedia('(pointer: coarse)').matches,
