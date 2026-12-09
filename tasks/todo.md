@@ -13950,3 +13950,170 @@ So this needs, in order:
 surface with its own store shape, and bundling it with the auth repair and the
 core feature would make one commit nobody can review.
 
+
+---
+
+# PLAN — an employee can correct their own clock-ins, and tie them to a job
+
+Eric, 2026-12-09: *"in the eymployee portal can you please allow a screnn for
+the clock in's to be ajusted and tied to a job by the eymployee"*.
+
+## What is already built, so no second copy gets made
+
+- **Tying hours to a job is done.** `EmployeePortalView` → **Timesheet** tab
+  lists every completed shift and the "Split hours" editor writes
+  `PATCH /time-tracking/entries/:id/allocations`. The server already enforces
+  `sum(allocations) === totalHours`, and only jobs that person is assigned to
+  or booked on.
+- **Adjusting the clocked times is admin-only.** `POST /entries/:id/finish-time`
+  and `POST /entries/manual` both start with `requireAdmin`. So the employee's
+  own screen currently says *"tell your supervisor when you actually finished
+  and they will set it"* — a dead end on the one screen that should fix it.
+- `TimeEntriesPanel` is the office view of the same data; it is not the gap.
+
+## The gap
+
+An employee cannot correct their own punch-in, punch-out or break. A forgotten
+punch-out gets auto-closed at 16 hours and only an administrator can repair it.
+
+## The todo
+
+- [ ] 1. Server: `POST /time-tracking/entries/:id/times` — self or admin.
+      Refuses an entry payroll has approved. Validates finish after start,
+      gross hours within `AUTO_CLOSE_AFTER_HOURS`, break shorter than the
+      shift, not in the future, and no overlap with another shift on that day
+      (the same check `/entries/manual` already makes). Keeps the original
+      times in an `adjustments[]` audit trail with who, when and why.
+      Recomputes `totalHours`, clears `needsReview`, and withdraws the entry
+      from payroll so it has to be re-sent and re-approved. Rekeys the history
+      row if the shift moved to a different day.
+- [ ] 2. Client: an "Adjust times" editor on each shift in the Timesheet tab,
+      beside "Split hours" — date, start, finish, break, reason. After saving
+      it shows the hours that no longer reconcile so the split is redone. The
+      auto-closed dead-end message becomes this editor.
+- [ ] 3. `tests/timeAdjustment.test.ts` — approved stays frozen, the audit
+      trail is kept, payroll is withdrawn, an overlap is refused.
+
+## The one decision
+
+Payroll approval is already the gate that makes hours real, so a correction
+going straight in — audited, and knocked back out of the payroll queue — keeps
+the office in control without making an employee wait on somebody to fix their
+own forgotten punch-out. The alternative is a correction *request* a supervisor
+confirms before the times move.
+
+
+## Decided, 2026-12-09
+
+Eric: **straight in, audited**, and **yes, let them add a missed day**.
+
+- [x] 1. `POST /time-tracking/entries/:id/times` — self or admin, refuses an
+      approved shift, audits into `adjustments[]`, withdraws from payroll,
+      rekeys the history row when the day moves.
+- [x] 2. The Timesheet tab: "Fix times" on every unapproved shift, and
+      "A day you worked but never clocked" for a day nobody clocked.
+      `/entries/manual` opened from `requireAdmin` to `requireEmployeeAccess`.
+- [x] 3. `tests/timeAdjustment.test.ts`, and `tests/manualTimeEntry.test.ts`
+      updated where the rules moved.
+
+### Review — the clock-in half
+
+**Server.** Three things came out of the two routes into one place each, because
+the employee's correction and the office's hand-entered day have to agree:
+`permittedJobsFor` (which jobs this person's hours may be billed to),
+`overlappingShift` (the paid-twice check, now reading three days of keys and
+able to skip the shift being corrected), and `readShiftWindow` (the date, the
+overnight roll, the future refusal and the sixteen-hour ceiling). The
+allocations route and the manual route now read those rather than their own
+copies, and `tests/jobsInThePortal.test.ts` asserts the rule where it lives.
+
+The new `/entries/:id/times` route: `requireEmployeeAccess`, refuses an
+approved shift (409) and a running one (400), keeps the old times with who
+changed them and why in `adjustments` (capped at 20), clears `needsReview`,
+withdraws from payroll when it was submitted, and moves the storage key when
+the shift moves day — writing the new row before deleting the old, so a failure
+in between leaves a duplicate `oneRowPerEntry` counts once rather than losing
+hours. It reports `splitNeedsRedoing` and never rescales anybody's split.
+
+**Opening the hand-entered day to the employee** closed a hole on the way past:
+that route accepted any work-request id that existed, which was safe only while
+it was administrators-only. It now resolves the job through `permittedJobsFor`,
+so somebody writing up their own Saturday cannot bill it to a stranger's job.
+
+**Screen.** The Timesheet tab gained "Fix times" beside "Split hours" on every
+unapproved shift, and the auto-closed shift's *"tell your supervisor and they
+will set it"* is now a pointer to that editor. Below the shifts, "A day you
+worked but never clocked" takes a day, two times, a break, a job and a note.
+
+**Untested in the running app.** Both forms are verified by typecheck and the
+suite only; nothing has been through the live portal yet.
+
+---
+
+# PLAN — receipt 11780 is a credit, and credits were making jobs look worse
+
+Eric, 2026-12-09: *"also the reciept 11780 in micheals job is a credit we need
+a way to make sure this is added cprrectly and make sure the scanner cant tell
+purchace or credit"*.
+
+## What was already built — and is live
+
+The scanner **can** tell. `/job-financials/read-receipt` has returned
+`kind: 'purchase' | 'credit'` since **2026-12-08** (`71866262a`), read from
+RETURN / REFUND / CREDIT MEMO / a bracketed total, per line as well as per
+receipt for an exchange ticket — and deliberately never from `paymentType`,
+because a VISA refund is paymentType credit AND kind credit while a VISA
+purchase is paymentType credit with kind purchase. Checked against production:
+that commit is in the deployed server build, and the live site bundle
+(`main-C2H0Mu4V-1796790605338.js`, built 2026-12-09 04:30Z) was built from
+`cca27cfee`, so the credit form, the credit badge and the credit split are all
+live.
+
+## What was actually wrong
+
+### R1 — the job's own figures still only added · **the money one**
+
+`jobFinancialService.recalculateJobFinancials` summed
+`purchases.reduce((s, p) => s + p.totalCost, 0)`. It writes `totalCosts` and
+therefore the profit on every job. `JobDetail` nets credits with `splitByKind`,
+so the screen and the stored summary disagreed — and a $500 supplier refund
+made a job look **$1,000 worse**: $500 not taken off, $500 put on.
+
+### R2 — a recorded receipt could only be deleted
+
+The only control on a receipt already on the job was the bin. Correcting 11780
+meant destroying the supplier's record — photograph, invoice number, reading,
+who paid — and typing it again.
+
+### R3 — the server's receipts total added credits too
+
+`receiptsTotal` in `jobReceipt.ts`, which is what the phone shows as the job's
+receipt total.
+
+## Done
+
+- [x] R1 — `recalculateJobFinancials` reads `signedAmount` from
+      `lib/creditKind`, the same rule the invoice and `JobDetail` read. A row
+      with no `kind` is still a purchase, so nothing already recorded changes
+      meaning.
+- [x] R2 — `jobFinancialService.updatePurchase(jobId, id, patch)` and a pencil
+      on each receipt row in `JobDetail`: purchase ⇄ credit, vendor, amount,
+      date, description. The amount is stored as a magnitude whatever is typed;
+      the direction lives in `kind`. A share of a split receipt is corrected on
+      the job that holds the share.
+- [x] R3 — `receiptsTotal` subtracts credits, written out rather than imported
+      because the edge function bundles only from its own directory, and held
+      to the client rule by `tests/jobCredits.test.ts`.
+
+## Receipt 11780 itself — read, not touched
+
+`jobfin:purchases_wr_1795195448482_1wag8` holds it: Pelham Building Supply,
+2026-12-08, **$182.70**, invoice `11780`, post anchor brackets and ledger
+flashing, with **no `kind`** — so it is counted as a purchase. **Not changed.**
+Writing to a live customer job is Eric's call: open the job, press the pencil on
+that row, choose *Credit / return*, save, and $182.70 comes off the job instead
+of going on it.
+
+Two other rows on that job have dates the reader got wrong — one reading
+2012-08-26 and one 2020-12-08 ($45,493.14 at Pelham) — which the same pencil
+now fixes. Also his call.

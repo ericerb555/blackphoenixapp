@@ -230,12 +230,27 @@ export function looksLikeDuplicate(existing: unknown, receipt: JobReceipt): bool
     && str(r.date).slice(0, 10) === receipt.date);
 }
 
-/** What the job has been charged in receipts, for a total somebody can check. */
+/**
+ * What the job has been charged in receipts, for a total somebody can check.
+ *
+ * CREDITS COME OFF. A supplier refund is stored as a positive amount with
+ * `kind: 'credit'` — the sign is carried by the direction and never by the
+ * figure — so a total that merely added would report a job as having spent
+ * more the moment money came back to it.
+ *
+ * The rule, and the argument for it, live in `src/app/lib/creditKind.ts`.
+ * This is the server's half of it, written out rather than imported because
+ * the edge function bundles only from this directory; `tests/jobCredits` holds
+ * the two to the same answer. A row with no `kind` is a purchase, which is
+ * what every row written before 2026-12-08 is.
+ */
 export function receiptsTotal(rows: unknown): number {
   const list = Array.isArray(rows) ? rows : [];
   const sum = list.reduce((t: number, r: any) => {
     const n = Number(r?.totalCost);
-    return t + (Number.isFinite(n) ? n : 0);
+    if (!Number.isFinite(n)) return t;
+    const credit = String(r?.kind ?? '').toLowerCase() === 'credit';
+    return t + (credit ? -Math.abs(n) : n);
   }, 0);
   return Math.round(sum * 100) / 100;
 }

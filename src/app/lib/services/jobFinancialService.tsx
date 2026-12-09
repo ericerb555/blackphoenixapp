@@ -28,6 +28,9 @@
 import { publicAnonKey } from '../../utils/supabase/info';
 import { supabase } from '../../lib/supabase';
 import { API_BASE_URL } from '../apiConfig';
+/* Which way the money went. One rule, shared with the invoice and JobDetail —
+   see the argument at the top of `lib/creditKind`. */
+import { signedAmount } from '../creditKind';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -477,6 +480,49 @@ class JobFinancialService {
       `${gone.hours} hours by ${gone.employeeName}`, gone.total);
   }
 
+  /**
+   * CORRECT A RECEIPT THAT IS ALREADY RECORDED.
+   *
+   * Eric, 2026-12-09: receipt 11780 on Michael's job went in as a purchase and
+   * is a credit. Before this the only control on a recorded receipt was the
+   * bin — and deleting a supplier's receipt to re-type it loses the photograph,
+   * the invoice number, the reading and who paid, and leaves an activity log
+   * saying a cost was removed when it was corrected.
+   *
+   * A receipt is a RECORD rather than an agreement, so it stays correctable —
+   * the same rule as a time entry two methods above, which has always had
+   * `updateTimeEntry`. Totals are recalculated here, so flipping a purchase to
+   * a credit moves the job's figures in the same write.
+   */
+  updatePurchase(jobId: string, id: string, patch: Partial<PurchaseEntry>): void {
+    const purchases = this.getPurchases(jobId);
+    const i = purchases.findIndex((p) => p.id === id);
+    if (i < 0) return;
+    const was = purchases[i];
+    /* The id and the job are not patchable: a receipt that could move job
+       would leave the old job's total wrong, because only this one is
+       recalculated. */
+    const next: PurchaseEntry = { ...was, ...patch, id, jobId };
+    /* A credit is stored POSITIVE with a direction — never as a negative
+       number. `creditKind` holds the argument; this is the gate that keeps a
+       typed minus from becoming the thing that carries the meaning. */
+    next.totalCost = Math.round(Math.abs(Number(next.totalCost) || 0) * 100) / 100;
+    next.quantity = Number(next.quantity) || 1;
+    next.unitCost = next.quantity === 1
+      ? next.totalCost
+      : Math.round((next.totalCost / next.quantity) * 100) / 100;
+    purchases[i] = next;
+    this.write(`purchases_${jobId}`, purchases);
+    this.recalculateJobFinancials(jobId);
+    this.logActivity(
+      jobId,
+      next.kind === 'credit' && was.kind !== 'credit' ? 'Receipt corrected to a credit' : 'Receipt corrected',
+      'material',
+      `${next.vendor} — ${next.description}`,
+      next.totalCost,
+    );
+  }
+
   deletePurchase(jobId: string, id: string): void {
     const purchases = this.getPurchases(jobId);
     const gone = purchases.find((p) => p.id === id);
@@ -602,8 +648,24 @@ class JobFinancialService {
     // Material totals
     const totalMaterialCost = materials.reduce((sum, m) => sum + m.totalCost, 0);
     
-    // Purchase totals
-    const totalPurchases = purchases.reduce((sum, p) => sum + p.totalCost, 0);
+    /*
+     * Purchase totals — AND CREDITS COME OFF, which this did not do.
+     *
+     * Eric, 2026-12-09: *"the reciept 11780 in micheals job is a credit we
+     * need a way to make sure this is added correctly"*. The screens had
+     * learned about credits the day before — `JobDetail` nets them with
+     * `splitByKind`, the invoice has always counted a credit line against its
+     * subtotal — but this function, which is what writes `totalCosts` and
+     * therefore the profit on every job, still only ever added. A $500
+     * supplier refund made the job look $1,000 worse than before it arrived:
+     * $500 not taken off, and $500 put on.
+     *
+     * `signedAmount` reads `kind` and leaves a row without one as a purchase,
+     * so every cost already recorded means exactly what it did yesterday.
+     */
+    const totalPurchases = Math.round(
+      purchases.reduce((sum, p) => sum + signedAmount(p as any), 0) * 100,
+    ) / 100;
     
     // Vendor totals
     const totalVendorCosts = job.vendorTransactions.reduce((sum, v) => sum + v.amount, 0);
