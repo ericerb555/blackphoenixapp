@@ -119,6 +119,25 @@ export interface PurchaseEntry {
    * reads that one field keep working.
    */
   receiptUrls?: string[];
+  /**
+   * Present when this row is one job's SHARE of a receipt covering several — a
+   * dump run carrying three jobs' rubbish.
+   *
+   * `totalCost` above is still this job's own share, so every reader that adds
+   * a job's purchases stays correct without being taught anything. That is why
+   * the shares are separate rows rather than allocations on one record:
+   * purchases live in each job's own bucket and four readers read it directly,
+   * so a share a reader did not understand would be counted whole.
+   * `lib/receiptSplit` holds the rule and the argument.
+   *
+   * Absent means the whole receipt is this job's, which is what every row
+   * written before 2026-12-08 means.
+   */
+  splitOf?: {
+    receiptId: string;
+    receiptTotal: number;
+    jobIds: string[];
+  };
   invoiceNumber?: string;
   paymentMethod: string;
   paidBy: string;

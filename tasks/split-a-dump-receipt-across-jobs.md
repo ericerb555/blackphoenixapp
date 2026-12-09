@@ -75,3 +75,43 @@ are the session doing that work: nothing here is being built on top of your
 files yet, and the open question across the two is whether a CREDIT splits
 across jobs as well. By the allocation rule it should, signed, capped by
 absolute value.
+
+---
+
+## And a PDF on the receipt — Eric, 2026-12-08
+
+*"can the recipt also have a photo or an attachent pdf to attach to it"*
+
+**Photos: already there, and several.** `JobDetail`'s receipt form holds
+`photos: string[]`, uploaded one at a time — sequential on purpose, *"these are
+phone photos on a van's signal"* — and only the FIRST photo of an empty form is
+sent to the reader, so attaching page two cannot quietly undo a correction.
+`receiptUrl` keeps the first photo so everything reading the older single-photo
+shape still works.
+
+**A PDF cannot be attached today, and it is blocked in three places:**
+
+1. `/images/upload`, the route that form uses, maps image types only and decides
+   from the leading bytes (`image-upload.tsx`).
+2. The server's own `keepPhoto` on the receipts route runs `sniffImage` —
+   JPEG/PNG/WebP — and answers *"That file is not an image we can read."*
+3. `POST /job-financials/read-receipt` validates `^data:image/`, so a stored PDF
+   could not be read even if it were attached.
+
+### What it takes, in two unequal halves
+
+**Attaching and viewing one: small.** A `%PDF-` signature in the sniffer, a
+`kind` per attachment so the record says what each file is, a **private** bucket
+(a supplier invoice is not public artwork), and a viewer that LINKS it rather
+than rendering an `<img>` at a PDF. Note the SVG precedent in `imageSniff.ts`
+when writing this: that omission is deliberate and a PDF is a different case —
+not executed in page context — but it still has no business in a public bucket.
+
+**Reading one: separate, and do it in the browser.** The model needs an image,
+so page one has to be rasterised. Doing that client-side with pdf.js at capture
+time produces exactly the `data:image/...` URL the existing reader already
+accepts, and costs the server nothing — the same shape as HEIC being converted
+on the device. A server-side rasteriser in an edge function is the version to
+avoid.
+
+Built together with the split: same files, same session to merge against.
