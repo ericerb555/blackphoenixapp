@@ -40,6 +40,22 @@
  * the company and sits in nobody's costs, and no screen would show it. So this
  * refuses a remainder instead of recording one, and says what the difference
  * is — the person is holding the ticket and can see where it goes.
+ *
+ * A CREDIT SPLITS THE SAME WAY, BECAUSE IT IS A MAGNITUDE
+ *
+ * Eric, 2026-12-08: *"do the credit split too"*. It needs no arithmetic of its
+ * own. `creditKind.ts` settled that a credit is *"a positive number with a
+ * direction, never a negative one"* — the direction lives in `kind` on the row,
+ * and every total downstream reads `magnitude` and `signedAmount` rather than a
+ * sign. So a $90 supplier refund covering two jobs splits into $60 and $30
+ * exactly as a purchase would, and each leg carries `kind: 'credit'`.
+ *
+ * Which is why a NEGATIVE share is still refused here. A credit expressed as
+ * −60 would put the direction in two places at once, and then nothing can tell
+ * a refund from a minus somebody typed or from a figure another screen negated
+ * on the way past. The shares are magnitudes; the row says which way the money
+ * went.
+ *
  */
 
 export interface SplitLeg {
