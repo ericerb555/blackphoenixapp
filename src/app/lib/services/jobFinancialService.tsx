@@ -138,6 +138,16 @@ export interface PurchaseEntry {
     receiptTotal: number;
     jobIds: string[];
   };
+  /**
+   * Documents on this receipt — a PDF dump ticket, a supplier's emailed
+   * invoice. A `storage://` REF and never a url, because a receipt carries
+   * what this company pays its suppliers: links are minted on the click and
+   * last ten minutes, which is the rule `mediaSigning.ts` exists for.
+   *
+   * Photographs stay in `receiptUrls`. The two are not merged: a photo of a
+   * skip is served from a public bucket and a supplier invoice must not be.
+   */
+  documents?: Array<{ ref: string; name: string }>;
   invoiceNumber?: string;
   paymentMethod: string;
   paidBy: string;
