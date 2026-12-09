@@ -12,14 +12,14 @@
  * PlanSnapshot type and casts on load.
  */
 
-export const GENERATED_AT = "2026-12-09T00:53:35.653Z";
+export const GENERATED_AT = "2026-12-09T21:35:53.201Z";
 export const PLANS = [
   {
     "file": "todo.md",
     "title": "PLAN — connecting work requests to the schedule",
-    "open": 116,
-    "done": 314,
-    "lastTouched": "2026-12-08T17:15:34-05:00"
+    "open": 119,
+    "done": 320,
+    "lastTouched": "2026-12-09T16:35:23-05:00"
   },
   {
     "file": "phoenix-exchange-build.md",
@@ -33,7 +33,7 @@ export const PLANS = [
     "title": "PLAN — marketing Black Phoenix, and making the portals able to sell",
     "open": 46,
     "done": 4,
-    "lastTouched": "2026-10-13T10:46:44-04:00"
+    "lastTouched": "2026-12-08T22:05:09-05:00"
   },
   {
     "file": "tenant-screening.md",
