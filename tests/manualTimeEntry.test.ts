@@ -2,7 +2,7 @@
  * A day that has already happened: entering the hours, and recording the crew.
  *
  * Eric, 2026-12-01: *"can i add day from the past and approve them"* — then
- * *"go"*.
+ * *"go"*. And 2026-12-09, the second half: the EMPLOYEE enters their own.
  *
  * WHAT WAS MISSING
  *
@@ -16,10 +16,18 @@
  *
  *   1. a hand-entered day is the SAME SHAPE as a clocked one, so it flows
  *      through submit → approve → payroll unchanged
- *   2. it is marked as hand-entered, forever, with who did it
+ *   2. it is marked as hand-entered, forever, with who did it — and whether
+ *      that was the person who worked it
  *   3. it is not approved by being created — approval stays its own act
  *   4. it cannot be paid twice, and cannot be a future day
- *   5. recording a past crew does not pretend to schedule one
+ *   5. an employee entering their own day cannot bill it to a job they are
+ *      not on
+ *   6. recording a past crew does not pretend to schedule one
+ *
+ * The date arithmetic and the overlap check are asserted where they now live —
+ * `readShiftWindow` and `overlappingShift` — because the employee's own
+ * correction route reads a shift through the same two functions, and a rule
+ * that only one of the two screens enforced would be no rule at all.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,6 +42,15 @@ const time = strip(read('supabase/functions/server/time-tracking.tsx'));
 const manual = time.slice(
   time.indexOf('timeTrackingRouter.post("/entries/manual"'),
   time.indexOf('timeTrackingRouter.post("/entries/:id/submit"'),
+);
+/** The shared shift reader and the shared overlap check. */
+const shiftWindow = time.slice(
+  time.indexOf('function readShiftWindow('),
+  time.indexOf('timeTrackingRouter.use("*"'),
+);
+const overlap = time.slice(
+  time.indexOf('async function overlappingShift('),
+  time.indexOf('function readShiftWindow('),
 );
 const server = strip(read('supabase/functions/server/index.tsx'));
 const crew = server.slice(
@@ -60,51 +77,89 @@ test('it is in the payroll queue but NOT approved by being created', () => {
   assert.match(manual, /approved: false/, 'creating hours must not approve them');
   /* Approval is still the existing admin act. */
   assert.match(time, /timeTrackingRouter\.post\("\/entries\/:id\/approve"/);
+  assert.match(
+    time.slice(time.indexOf('timeTrackingRouter.post("/entries/:id/approve"')),
+    /^[\s\S]{0,200}requireAdmin\(c\)/,
+    'approval is what keeps this safe — it has to stay an administrator act',
+  );
 });
 
 test('it is marked as hand-entered, with who and when', () => {
   assert.match(manual, /enteredManually: true/);
   assert.match(manual, /enteredBy: actor/);
   assert.match(manual, /enteredAt: now/);
+  /* And whether the person claiming the hours is the person who worked them. */
+  assert.match(manual, /enteredBySelf: selfEntered/);
   /* And it is not dressed up as an auto-close, which means something else. */
   assert.match(manual, /autoClosed: false/);
   assert.match(manual, /needsReview: false/,
     'review means a placeholder finish time; both ends of this were typed deliberately');
 });
 
-test('administrators only', () => {
-  assert.match(manual, /const denial = requireAdmin\(c\);/);
+/* ── who may enter one ──────────────────────────────────────────────────── */
+
+test('your own timesheet, or anybody\'s if you are an administrator', () => {
+  /*
+   * Eric, 2026-12-09, asked for the employee to be able to do this. The gate
+   * is the same one the punch clock and the hours split already stand behind,
+   * so there is one answer to "whose timesheet is this" in this file.
+   */
+  assert.match(manual, /const denial = requireEmployeeAccess\(c, employeeId\);/);
   assert.match(manual, /if \(denial\) return denial;/);
+  assert.match(manual, /const selfEntered = !c\.get\("admin"\);/);
+  assert.ok(
+    !/requireAdmin\(c\)/.test(manual),
+    'the admin-only gate is gone from this route — it must not come back by accident',
+  );
+});
+
+test('an employee cannot bill their own day to a job they are not on', () => {
+  /*
+   * The hole this closes: the route used to accept ANY work request id that
+   * existed, which was safe only because it was administrators only. Opened to
+   * the employee, that would have let somebody put eight hours on a stranger's
+   * job and invoice a customer for it.
+   */
+  assert.match(manual, /permittedJobsFor\(c, employeeId\)\)\.get\(workRequestId\)/);
+  assert.match(manual, /You are not on that job/);
+  /* And the shared list is the same one the hours split bills through. */
+  const allocations = time.slice(
+    time.indexOf('timeTrackingRouter.patch("/entries/:id/allocations"'),
+    time.indexOf('timeTrackingRouter.post("/entries/manual"'),
+  );
+  assert.match(allocations, /permittedJobsFor\(c, String\(entry\.employeeId\)\)/,
+    'two copies of "which jobs may this person bill to" is how one of them drifts');
 });
 
 /* ── what it refuses ────────────────────────────────────────────────────── */
 
 test('a future day is refused — that is a booking, not a timesheet', () => {
-  assert.match(manual, /punchIn\.getTime\(\) > Date\.now\(\)/);
-  assert.match(manual, /has not happened yet/);
+  assert.match(shiftWindow, /punchIn\.getTime\(\) > Date\.now\(\)/);
+  assert.match(shiftWindow, /has not happened yet/);
 });
 
 test('hours cannot be paid twice', () => {
-  assert.match(manual, /overlaps/, 'there is no overlap check');
-  assert.match(
-    manual,
-    /punchIn\.getTime\(\) < otherOut && otherIn < punchOut\.getTime\(\)/,
-    'the overlap test is not an interval comparison',
-  );
-  assert.match(manual, /clashesWith: other\.id/, 'a clash should name the shift it clashes with');
-  /* Both days are read, because an overnight shift straddles midnight. */
-  assert.match(manual, /nextKey/);
+  assert.match(overlap, /punchIn\.getTime\(\) < otherOut && otherIn < punchOut\.getTime\(\)/,
+    'the overlap test is not an interval comparison');
+  /* Three days of keys, because an overnight shift is stored under the day it
+     started — so it can run into the morning after and out of the evening
+     before. */
+  assert.match(overlap, /\[-1, 0, 1\]/);
+  assert.match(overlap, /excludeEntryId/, 'a correction has to be able to skip itself');
+  /* And the route still names the shift it clashed with. */
+  assert.match(manual, /const clash = await overlappingShift\(employeeId, punchIn, punchOut\);/);
+  assert.match(manual, /clashesWith: clash\.id/, 'a clash should name the shift it clashes with');
 });
 
 test('an overnight shift is a shift, not an error', () => {
-  assert.match(manual, /crossedMidnight = true/);
-  assert.match(manual, /24 \* 60 \* 60 \* 1000/);
+  assert.match(shiftWindow, /crossedMidnight = true/);
+  assert.match(shiftWindow, /24 \* 60 \* 60 \* 1000/);
 });
 
 test('a shift longer than the live ceiling is refused, using that same ceiling', () => {
-  assert.match(manual, /grossHours > AUTO_CLOSE_AFTER_HOURS/,
+  assert.match(shiftWindow, /grossHours > AUTO_CLOSE_AFTER_HOURS/,
     'a hand-entered day should not be allowed past the limit a live shift gets auto-closed at');
-  assert.match(manual, /break is longer than the shift/);
+  assert.match(shiftWindow, /break is longer than the shift/);
 });
 
 test('the day is read as local wall-clock, not UTC', () => {
@@ -113,12 +168,14 @@ test('the day is read as local wall-clock, not UTC', () => {
    * would shift a New Hampshire evening into the next day for five hours of
    * every day, and the hours would land on the wrong date.
    */
-  assert.match(manual, /new Date\(`\$\{date\}T\$\{start\}:00`\)/);
+  assert.match(shiftWindow, /new Date\(`\$\{date\}T\$\{start\}:00`\)/);
   assert.ok(
-    !/toISOString\(\)\.slice\(0, 10\)/.test(manual),
+    !/toISOString\(\)\.slice\(0, 10\)/.test(shiftWindow + manual),
     'that is the UTC date, which is the wrong day for half the evening',
   );
-  assert.match(manual, /punchIn\.getFullYear\(\)/, 'the storage key should use the local date too');
+  /* The storage key uses the local date too — `localDayStamp` is that date. */
+  assert.match(manual, /const dateKey = localDayStamp\(punchIn\);/);
+  assert.match(time, /function localDayStamp[\s\S]{0,200}getFullYear\(\)/);
 });
 
 /* ── and the crew side of a past day ────────────────────────────────────── */

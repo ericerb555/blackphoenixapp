@@ -362,6 +362,134 @@ function oneRowPerEntry(rows: any[]): any[] {
   return [...byId.values(), ...idless];
 }
 
+/**
+ * THE JOBS AN EMPLOYEE'S HOURS MAY BE BILLED TO.
+ *
+ * Assigned to them, or booked onto them by the office — booked counts for the
+ * same reason `/my-work-orders` counts it: a crew member can see the job in
+ * their portal, and being told "not assigned to you" when they put their hours
+ * on it is a wall with nothing behind it. An administrator gets every job,
+ * because they reconcile other people's timesheets.
+ *
+ * Extracted from the allocations route 2026-12-09 rather than copied, because
+ * three routes now need the same answer — splitting a shift, entering a day by
+ * hand, and an employee correcting their own clock-in. A job the server will
+ * refuse must never be offered, and it has to be refused identically in all
+ * three.
+ */
+async function permittedJobsFor(c: any, employeeId: string): Promise<Map<string, any>> {
+  const employee = await kv.get(`time_employee:${employeeId}`);
+  const requests = await allWorkRequests();
+  const bookedJobIds = new Set(
+    (await appointmentsForEmployee(String(employeeId)))
+      .map((a: any) => String(a.workRequestId || a.estimateId || ""))
+      .filter(Boolean),
+  );
+  const permitted = new Map<string, any>();
+  for (const r of requests) {
+    const mine = assignedToEmployee(r, employee, c.get("actor")) || bookedJobIds.has(String(r.id));
+    if (c.get("admin") || mine) permitted.set(String(r.id), r);
+  }
+  return permitted;
+}
+
+/**
+ * A SHIFT ALREADY ON THIS TIMESHEET COVERING THE SAME MINUTES.
+ *
+ * The check that costs money when it is missing. A day that was clocked and
+ * then also entered by hand, or corrected onto hours already in the payroll
+ * queue, is a day paid twice.
+ *
+ * THREE DAYS OF KEYS ARE READ, not one. The history key carries the LOCAL day
+ * of the punch-in, so an overnight shift's hours sit under the day it started:
+ * the day before the morning it runs into, and the day after an evening this
+ * one runs back into.
+ *
+ * `excludeEntryId` is how a correction avoids clashing with itself.
+ */
+async function overlappingShift(
+  employeeId: string,
+  punchIn: Date,
+  punchOut: Date,
+  excludeEntryId = "",
+): Promise<any | null> {
+  const neighbours: any[] = [];
+  for (const offset of [-1, 0, 1]) {
+    const day = localDayStamp(new Date(punchIn.getTime() + offset * 24 * 60 * 60 * 1000));
+    neighbours.push(
+      ...((await kv.getByPrefix(`time_entry_history:${employeeId}:${day}`).catch(() => [])) as any[]),
+    );
+  }
+  for (const other of oneRowPerEntry(neighbours.filter(Boolean))) {
+    if (excludeEntryId && String(other?.id || "") === String(excludeEntryId)) continue;
+    const otherIn = Date.parse(String(other?.punchIn || ""));
+    const otherOut = Date.parse(String(other?.punchOut || other?.punchIn || ""));
+    if (!Number.isFinite(otherIn) || !Number.isFinite(otherOut)) continue;
+    const overlaps = punchIn.getTime() < otherOut && otherIn < punchOut.getTime();
+    if (overlaps) return other;
+  }
+  return null;
+}
+
+/**
+ * A DATE AND TWO WALL-CLOCK TIMES, READ THE WAY A PERSON MEANS THEM.
+ *
+ * Shared by the hand-entered day and the employee's own correction, so one
+ * screen cannot be stricter than the other. `new Date("2026-11-29T08:00")`
+ * with no zone is local, which is the convention every screen in this app
+ * renders a shift back in. The UTC date would move a New Hampshire evening
+ * onto the next day for five hours of every day.
+ *
+ * A finish before the start is an overnight shift, not a mistake — 22:00 to
+ * 06:00 is a real pattern here — so it rolls to the next day rather than being
+ * refused. Refusing it would get it entered as two half-shifts, and the hours
+ * would be right on the wrong days.
+ */
+function readShiftWindow(
+  date: string,
+  start: string,
+  finish: string,
+  breakMinutes: number,
+): { punchIn: Date; punchOut: Date; totalHours: number; crossedMidnight: boolean; error?: undefined }
+  | { error: string } {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return { error: "A date is required, as YYYY-MM-DD." };
+  }
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(finish)) {
+    return { error: "A start and a finish time are required, as HH:MM." };
+  }
+
+  const punchIn = new Date(`${date}T${start}:00`);
+  let punchOut = new Date(`${date}T${finish}:00`);
+  if (Number.isNaN(punchIn.getTime()) || Number.isNaN(punchOut.getTime())) {
+    return { error: "That date and time did not read as a real time." };
+  }
+
+  let crossedMidnight = false;
+  if (punchOut.getTime() <= punchIn.getTime()) {
+    punchOut = new Date(punchOut.getTime() + 24 * 60 * 60 * 1000);
+    crossedMidnight = true;
+  }
+
+  /* Future work is a booking, which is what the crew route is for. */
+  if (punchIn.getTime() > Date.now()) {
+    return { error: "That day has not happened yet. Book a crew for it instead of entering hours." };
+  }
+
+  const grossHours = (punchOut.getTime() - punchIn.getTime()) / 3_600_000;
+  const totalHours = Math.round((grossHours - breakMinutes / 60) * 100) / 100;
+  if (totalHours <= 0) {
+    return { error: "The break is longer than the shift." };
+  }
+  if (grossHours > AUTO_CLOSE_AFTER_HOURS) {
+    return {
+      error: `That is ${Math.round(grossHours)} hours. A shift over ${AUTO_CLOSE_AFTER_HOURS} has to be entered as separate days.`,
+    };
+  }
+
+  return { punchIn, punchOut, totalHours, crossedMidnight };
+}
+
 timeTrackingRouter.use("*", async (c, next) => {
   const actor = await authenticatedActor(c);
   if (!actor?.id) return c.json({ success: false, error: "Sign in is required for time tracking." }, 401);
@@ -1154,24 +1282,7 @@ timeTrackingRouter.patch("/entries/:id/allocations", async (c) => {
       return c.json({ success: false, error: "That is more splits than a single shift can sensibly carry." }, 400);
     }
 
-    const employee = await kv.get(`time_employee:${entry.employeeId}`);
-    const requests = await allWorkRequests();
-    /*
-     * Booked counts as well as assigned, for the same reason as
-     * `/my-work-orders` — see `appointmentsForEmployee`. Without this a crew
-     * could see the job in their portal and still be told "not assigned to you,
-     * so time cannot be billed to it" when they tried to put their hours on it.
-     */
-    const bookedJobIds = new Set(
-      (await appointmentsForEmployee(String(entry.employeeId)))
-        .map((a: any) => String(a.workRequestId || a.estimateId || ""))
-        .filter(Boolean),
-    );
-    const permitted = new Map<string, any>();
-    for (const r of requests) {
-      const mine = assignedToEmployee(r, employee, c.get("actor")) || bookedJobIds.has(String(r.id));
-      if (c.get("admin") || mine) permitted.set(String(r.id), r);
-    }
+    const permitted = await permittedJobsFor(c, String(entry.employeeId));
 
     const cleaned: any[] = [];
     for (const a of incoming) {
@@ -1322,9 +1433,6 @@ timeTrackingRouter.patch("/entries/:id/allocations", async (c) => {
  *   over sixteen hours   the same ceiling `shiftLimits` uses for a live shift
  */
 timeTrackingRouter.post("/entries/manual", async (c) => {
-  const denial = requireAdmin(c);
-  if (denial) return denial;
-
   try {
     const body = await c.req.json().catch(() => ({}));
     const employeeId = String((body as any)?.employeeId || "").trim();
@@ -1335,100 +1443,69 @@ timeTrackingRouter.post("/entries/manual", async (c) => {
     const note = String((body as any)?.note || "").slice(0, 500);
     const workRequestId = String((body as any)?.workRequestId || "").trim();
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      return c.json({ success: false, error: "A date is required, as YYYY-MM-DD." }, 400);
-    }
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(finish)) {
-      return c.json({ success: false, error: "A start and a finish time are required, as HH:MM." }, 400);
-    }
+    /*
+     * SELF OR ADMIN — 2026-12-09.
+     *
+     * Eric asked for the employee to be able to do this. The crew worked
+     * Saturday and nobody clocked on; the person who worked it should be able
+     * to write it up rather than wait on the office to type it for them.
+     *
+     * `requireEmployeeAccess` is the same gate the punch clock and the hours
+     * split already stand behind: your own timesheet, or anybody's if you are an
+     * administrator. Nothing about APPROVAL moves — the day lands in the payroll
+     * queue `approved: false` exactly as a hand-entered one always has, and an
+     * administrator still has to take it. A person may claim hours here; only
+     * payroll can pay them.
+     */
+    const denial = requireEmployeeAccess(c, employeeId);
+    if (denial) return denial;
+    const selfEntered = !c.get("admin");
 
-    const employee = await kv.get(`time_employee:${employeeId}`);
+    /* An owner or administrator on the tools may have no roster record yet —
+       the punch clock creates one on first use for exactly this reason. */
+    const employee = (await kv.get(`time_employee:${employeeId}`))
+      || await ensureOwnTimesheet(c, employeeId);
     if (!employee) {
       return c.json({ success: false, error: "That person has no timesheet. Add them to the roster first." }, 404);
     }
 
-    /* The job named on a hand-entered day has to exist, so the allocation
-       carries a real title rather than an id nobody recognises. */
+    /* The job named on a hand-entered day has to exist AND be one this person
+       is actually on — so the allocation carries a real title rather than an id
+       nobody recognises, and so somebody writing up their own Saturday cannot
+       bill it to a job they were never near. An administrator still sees every
+       job, which is what `permittedJobsFor` returns for them. */
     let job: any = null;
     if (workRequestId) {
-      job = (await allWorkRequests()).find((r: any) => String(r.id) === workRequestId) || null;
+      job = (await permittedJobsFor(c, employeeId)).get(workRequestId) || null;
       if (!job) {
-        return c.json({ success: false, error: "That job does not exist." }, 404);
+        return selfEntered
+          ? c.json({ success: false, error: "You are not on that job, so hours cannot be billed to it." }, 403)
+          : c.json({ success: false, error: "That job does not exist." }, 404);
       }
     }
 
-    /*
-     * Local wall-clock on the date given, which is what somebody reading a
-     * paper timesheet means. `new Date("2026-11-29T08:00")` with no zone is
-     * read as local, the same way every other screen in this app renders a
-     * shift back.
-     */
-    const punchIn = new Date(`${date}T${start}:00`);
-    let punchOut = new Date(`${date}T${finish}:00`);
-    if (Number.isNaN(punchIn.getTime()) || Number.isNaN(punchOut.getTime())) {
-      return c.json({ success: false, error: "That date and time did not read as a real time." }, 400);
+    /* The date, both ends of the day and the hours they come to — read by
+       `readShiftWindow`, which the employee's own correction route reads them
+       with too, so neither screen can be stricter than the other. */
+    const shift = readShiftWindow(date, start, finish, breakMinutes);
+    if ("error" in shift) {
+      return c.json({ success: false, error: shift.error }, 400);
     }
-
-    /*
-     * A finish before the start is an overnight shift, not a mistake: 22:00 to
-     * 06:00 is a real pattern. Rolled to the next day rather than refused,
-     * because refusing it would make the office enter it as two half-shifts
-     * and the hours would be right for the wrong days.
-     */
-    let crossedMidnight = false;
-    if (punchOut.getTime() <= punchIn.getTime()) {
-      punchOut = new Date(punchOut.getTime() + 24 * 60 * 60 * 1000);
-      crossedMidnight = true;
-    }
-
-    /* Future work is a booking, which is what the crew route is for. */
-    if (punchIn.getTime() > Date.now()) {
-      return c.json({
-        success: false,
-        error: "That day has not happened yet. Book a crew for it instead of entering hours.",
-      }, 400);
-    }
-
-    const grossHours = (punchOut.getTime() - punchIn.getTime()) / 3_600_000;
-    const totalHours = Math.round((grossHours - breakMinutes / 60) * 100) / 100;
-    if (totalHours <= 0) {
-      return c.json({ success: false, error: "The break is longer than the shift." }, 400);
-    }
-    if (grossHours > AUTO_CLOSE_AFTER_HOURS) {
-      return c.json({
-        success: false,
-        error: `That is ${Math.round(grossHours)} hours. A shift over ${AUTO_CLOSE_AFTER_HOURS} has to be entered as separate days.`,
-      }, 400);
-    }
+    const { punchIn, punchOut, totalHours, crossedMidnight } = shift;
+    const dateKey = localDayStamp(punchIn);
 
     /*
      * THE OVERLAP CHECK, which is the one that costs money.
      *
      * A day already clocked, or already hand-entered, must not be paid twice.
-     * Both days are read because an overnight shift lands its hours either
-     * side of midnight.
      */
-    const dateKey = `${punchIn.getFullYear()}-${String(punchIn.getMonth() + 1).padStart(2, "0")}-${String(punchIn.getDate()).padStart(2, "0")}`;
-    const nextDay = new Date(punchIn.getTime() + 24 * 60 * 60 * 1000);
-    const nextKey = `${nextDay.getFullYear()}-${String(nextDay.getMonth() + 1).padStart(2, "0")}-${String(nextDay.getDate()).padStart(2, "0")}`;
-
-    const neighbours = [
-      ...(await kv.getByPrefix(`time_entry_history:${employeeId}:${dateKey}`).catch(() => [])),
-      ...(await kv.getByPrefix(`time_entry_history:${employeeId}:${nextKey}`).catch(() => [])),
-    ].filter(Boolean) as any[];
-
-    for (const other of neighbours) {
-      const otherIn = Date.parse(String(other?.punchIn || ""));
-      const otherOut = Date.parse(String(other?.punchOut || other?.punchIn || ""));
-      if (!Number.isFinite(otherIn) || !Number.isFinite(otherOut)) continue;
-      const overlaps = punchIn.getTime() < otherOut && otherIn < punchOut.getTime();
-      if (overlaps) {
-        return c.json({
-          success: false,
-          error: "Those hours overlap a shift already on this timesheet. Edit that one instead of adding another.",
-          clashesWith: other.id,
-        }, 409);
-      }
+    const clash = await overlappingShift(employeeId, punchIn, punchOut);
+    if (clash) {
+      return c.json({
+        success: false,
+        error: "Those hours overlap a shift already on this timesheet. Edit that one instead of adding another.",
+        clashesWith: clash.id,
+      }, 409);
     }
 
     const now = new Date().toISOString();
@@ -1450,6 +1527,9 @@ timeTrackingRouter.post("/entries/manual", async (c) => {
       enteredManually: true,
       enteredBy: actor,
       enteredAt: now,
+      /* And whether the person claiming the hours is the person who worked
+         them. Payroll reads it on the way to approving the hours. */
+      enteredBySelf: selfEntered,
       crossedMidnight,
       workRequestId: workRequestId || null,
       /*
@@ -1465,7 +1545,10 @@ timeTrackingRouter.post("/entries/manual", async (c) => {
             note: "Entered by hand with the shift.",
           }]
         : [],
-      notes: [note, `Entered by hand by ${actor || "an administrator"}.`].filter(Boolean).join(" — "),
+      notes: [
+        note,
+        `Entered by hand by ${actor || (selfEntered ? "the employee" : "an administrator")}.`,
+      ].filter(Boolean).join(" — "),
       /* Straight into the payroll queue; approving it is still its own act. */
       submittedToPayroll: true,
       submittedAt: now,
@@ -1628,6 +1711,181 @@ timeTrackingRouter.post("/entries/:id/finish-time", async (c) => {
     });
   } catch (error) {
     console.error("Error setting finish time:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * AN EMPLOYEE CORRECTING THEIR OWN CLOCK-IN.
+ *
+ * Eric, 2026-12-09: *"in the eymployee portal can you please allow a screnn
+ * for the clock in's to be ajusted and tied to a job by the eymployee"*.
+ *
+ * Tying a shift to a job was already theirs to do — that is `/allocations`,
+ * and the Timesheet tab has had the splitting editor all along. Moving the
+ * TIMES was not: `/finish-time` and `/entries/manual` are both administrator
+ * routes, so somebody who forgot to punch out was shown "tell your supervisor
+ * when you actually finished and they will set it" on the one screen that
+ * should have let them fix it.
+ *
+ * WHY THE CORRECTION GOES STRAIGHT IN
+ *
+ * Eric's call, asked and answered on the day: straight in, audited. Payroll
+ * approval is already the gate that turns hours into money and it is untouched
+ * here — an approved entry is frozen, and correcting one that was waiting in
+ * the queue takes it back OUT of the queue so it has to be re-sent and
+ * approved again. What must not happen is a correction nobody can see, so the
+ * times as they stood go onto the record in `adjustments` with who changed
+ * them, when, and why.
+ *
+ * THE HOURS SPLIT IS NOT RESCALED FOR ANYBODY
+ *
+ * The same reasoning as `/finish-time`: the split was made against the old
+ * total, so after a correction it no longer reconciles and `submit` refuses
+ * until it is redone. That is the right outcome rather than a nuisance —
+ * rescaling somebody's billing on their behalf moves hours onto a customer's
+ * job that nobody decided to put there.
+ */
+timeTrackingRouter.post("/entries/:id/times", async (c) => {
+  try {
+    const entryId = c.req.param("id");
+    const body = await c.req.json().catch(() => ({}));
+
+    const allEntries = oneRowPerEntry(((await kv.getByPrefix("time_entry_history:")) as any[]) || []);
+    const entry = allEntries.find((e: any) => e?.id === entryId);
+    if (!entry) return c.json({ success: false, error: "Time entry not found" }, 404);
+
+    const denial = requireEmployeeAccess(c, entry.employeeId);
+    if (denial) return denial;
+
+    if (entry.approved) {
+      return c.json({
+        success: false,
+        error: "Payroll has approved this shift, so its times can no longer be changed. Ask the office.",
+      }, 409);
+    }
+    if (entry.status !== "completed") {
+      return c.json({
+        success: false,
+        error: "Punch out before correcting the times — the shift is still running.",
+      }, 400);
+    }
+
+    const employeeId = String(entry.employeeId || "");
+    /* The date defaults to the day the shift is already on, so correcting a
+       forgotten punch-out does not mean retyping the date as well. */
+    const date = String((body as any)?.date || "").trim() || localDayStamp(new Date(entry.punchIn));
+    const start = String((body as any)?.start || "").trim();
+    const finish = String((body as any)?.finish || "").trim();
+    const breakMinutes = Math.max(
+      0,
+      Math.min(600, Number((body as any)?.breakMinutes ?? entry.breakMinutes) || 0),
+    );
+    const reason = String((body as any)?.reason || "").slice(0, 300);
+
+    const shift = readShiftWindow(date, start, finish, breakMinutes);
+    if ("error" in shift) {
+      return c.json({ success: false, error: shift.error }, 400);
+    }
+    const { punchIn, punchOut, totalHours, crossedMidnight } = shift;
+
+    const clash = await overlappingShift(employeeId, punchIn, punchOut, entryId);
+    if (clash) {
+      return c.json({
+        success: false,
+        error: "Those hours overlap another shift on this timesheet. Correct that one instead.",
+        clashesWith: clash.id,
+      }, 409);
+    }
+
+    const now = new Date().toISOString();
+    const actor = c.get("actor");
+    const by = String(actor?.email || actor?.id || "");
+    /*
+     * What it used to say, kept. Capped at twenty so a shift corrected over and
+     * over does not grow without end — the recent ones are what anybody reads,
+     * and the hours themselves are whatever the last correction set.
+     */
+    const adjustments = [
+      ...(Array.isArray(entry.adjustments) ? entry.adjustments : []),
+      {
+        at: now,
+        by,
+        bySelf: !c.get("admin"),
+        reason,
+        was: {
+          punchIn: entry.punchIn || null,
+          punchOut: entry.punchOut || null,
+          breakMinutes: Number(entry.breakMinutes || 0),
+          totalHours: Number(entry.totalHours || 0),
+        },
+        became: {
+          punchIn: punchIn.toISOString(),
+          punchOut: punchOut.toISOString(),
+          breakMinutes,
+          totalHours,
+        },
+      },
+    ].slice(-20);
+
+    const updated = {
+      ...entry,
+      punchIn: punchIn.toISOString(),
+      punchOut: punchOut.toISOString(),
+      breakMinutes,
+      totalHours,
+      crossedMidnight,
+      /* The placeholder finish time is gone, whoever replaced it. `autoClosed`
+         stays as it was — it is a fact about how the shift ended, not a state
+         waiting to be cleared. */
+      needsReview: false,
+      reviewedAt: now,
+      reviewedBy: String(actor?.id || ""),
+      adjustments,
+      updatedAt: now,
+      /* Changing the hours withdraws them from payroll, for the same reason
+         changing the split does: payroll must not be holding a submission for
+         approval while the hours behind it move. */
+      ...(entry.submittedToPayroll
+        ? { submittedToPayroll: false, payrollStatus: "withdrawn", withdrawnAt: now }
+        : {}),
+    };
+
+    /*
+     * A shift moved onto a different day has to move key as well. The history
+     * key carries the local day of the punch-in, and the overlap check reads
+     * by that day — a row left under the old date is a row the check cannot
+     * see, which is how the same hours end up on a timesheet twice. The new
+     * row is written before the old one is removed, so a failure in between
+     * leaves a duplicate that `oneRowPerEntry` counts once, rather than losing
+     * somebody's hours.
+     */
+    const oldKey = await historyKeyFor(entry);
+    const newKey = `time_entry_history:${employeeId}:${localDayStamp(punchIn)}:${entry.id}`;
+    await kv.set(newKey, updated);
+    if (oldKey !== newKey) await kv.del(oldKey);
+
+    const allocated = Math.round(
+      (Array.isArray(updated.allocations) ? updated.allocations : [])
+        .reduce((s: number, a: any) => s + Number(a.hours || 0), 0) * 100,
+    ) / 100;
+    const unallocated = Math.round((totalHours - allocated) * 100) / 100;
+
+    console.log(
+      `[time] ${by} corrected ${entry.id} to ${totalHours}h${reason ? ` — ${reason}` : ""}`,
+    );
+
+    return c.json({
+      success: true,
+      entry: updated,
+      totalHours,
+      allocatedHours: allocated,
+      unallocatedHours: unallocated,
+      /* What the screen says next: the split was built on the old total. */
+      splitNeedsRedoing: allocated > 0 && Math.abs(unallocated) > 0.01,
+    });
+  } catch (error) {
+    console.error("Error correcting shift times:", error);
     return c.json({ success: false, error: String(error) }, 500);
   }
 });

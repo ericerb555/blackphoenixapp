@@ -305,6 +305,117 @@ export default function EmployeePortalView() {
     } finally { setSavingRows(false); }
   };
 
+  /**
+   * CORRECTING A SHIFT, AND WRITING UP A DAY NOBODY CLOCKED.
+   *
+   * Eric, 2026-12-09: *"in the eymployee portal can you please allow a screnn
+   * for the clock in's to be ajusted and tied to a job by the eymployee"*.
+   *
+   * Tying hours to a job was already here — the split editor below. The TIMES
+   * were not: until now only an administrator could move them, so the
+   * auto-closed shift on this very screen told people to go and ask somebody
+   * else to fix their own forgotten punch-out.
+   *
+   * Both forms send a local date and two HH:MM times, which is what the server
+   * reads them back as (`readShiftWindow`). Anything cleverer with time zones
+   * puts a New Hampshire evening on the wrong day.
+   */
+  const [editingTimesId, setEditingTimesId] = useState<string | null>(null);
+  const [timesDraft, setTimesDraft] = useState({ date: '', start: '', finish: '', breakMinutes: '0', reason: '' });
+  const [savingTimes, setSavingTimes] = useState(false);
+  const [addingDay, setAddingDay] = useState(false);
+  const [dayDraft, setDayDraft] = useState({ date: '', start: '', finish: '', breakMinutes: '0', workRequestId: '', note: '' });
+
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const dateInputValue = (iso?: string | Date) => {
+    const d = iso instanceof Date ? iso : new Date(iso || '');
+    return Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  };
+  const timeInputValue = (iso?: string) => {
+    const d = new Date(iso || '');
+    return Number.isNaN(d.getTime()) ? '' : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  };
+  const todayInput = () => dateInputValue(new Date());
+
+  const beginTimes = (entry: any) => {
+    // One editor at a time. Both open on the same shift is two forms arguing
+    // about the same hours.
+    setEditingEntryId(null);
+    setEditingTimesId(entry.id);
+    setTimesDraft({
+      date: dateInputValue(entry.punchIn),
+      start: timeInputValue(entry.punchIn),
+      /* An auto-closed shift's finish is a placeholder, so it is left blank
+         rather than offered as a number that looks like a record. */
+      finish: entry.needsReview ? '' : timeInputValue(entry.punchOut),
+      breakMinutes: String(Number(entry.breakMinutes || 0)),
+      reason: '',
+    });
+  };
+
+  const saveTimes = async () => {
+    if (!editingTimesId || savingTimes) return;
+    setSavingTimes(true);
+    try {
+      const res = await fetch(`${TIME_API}/entries/${encodeURIComponent(editingTimesId)}/times`, {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({
+          date: timesDraft.date,
+          start: timesDraft.start,
+          finish: timesDraft.finish,
+          breakMinutes: Number(timesDraft.breakMinutes) || 0,
+          reason: timesDraft.reason,
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j?.success) throw new Error(j?.error || 'Could not correct that shift.');
+      toast.success(`Corrected — ${j.totalHours}h.`);
+      /* The split was built against the old total, so say so rather than
+         letting payroll refuse it later with no explanation. */
+      if (j.splitNeedsRedoing) {
+        toast.message('The hours split no longer adds up to this shift — split it again before payroll.');
+      }
+      setEditingTimesId(null);
+      await loadTime();
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not correct that shift.');
+    } finally { setSavingTimes(false); }
+  };
+
+  const addMissedDay = async () => {
+    if (savingTimes || !employeeId) return;
+    setSavingTimes(true);
+    try {
+      const res = await fetch(`${TIME_API}/entries/manual`, {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({
+          employeeId,
+          date: dayDraft.date,
+          start: dayDraft.start,
+          finish: dayDraft.finish,
+          breakMinutes: Number(dayDraft.breakMinutes) || 0,
+          workRequestId: dayDraft.workRequestId,
+          note: dayDraft.note,
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j?.success) throw new Error(j?.error || 'Could not add that day.');
+      toast.success(`${j.entry?.totalHours ?? 0}h added — payroll has it to approve.`);
+      setAddingDay(false);
+      setDayDraft({ date: '', start: '', finish: '', breakMinutes: '0', workRequestId: '', note: '' });
+      await loadTime();
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not add that day.');
+    } finally { setSavingTimes(false); }
+  };
+
+  const timesComplete = Boolean(timesDraft.date && timesDraft.start && timesDraft.finish);
+  const dayComplete = Boolean(dayDraft.date && dayDraft.start && dayDraft.finish);
+
+  // One field style for both forms, and tall enough to hit on a phone.
+  const timeField = 'mt-1 min-h-11 w-full rounded-lg border border-gray-700 bg-[#1a1a1a] px-3 text-sm text-white';
+  const timeLabel = 'block text-xs font-semibold uppercase tracking-wide text-gray-500';
+
   const employeeInfo = {
     name: String(employee?.name || user?.user_metadata?.full_name || user?.email || 'Employee'),
     email: String(user?.email || ''),
@@ -1229,6 +1340,7 @@ export default function EmployeePortalView() {
                       .reduce((s: number, a: any) => s + Number(a.hours || 0), 0);
                     const gap = Math.round((Number(entry.totalHours || 0) - allocated) * 100) / 100;
                     const isEditing = editingEntryId === entry.id;
+                    const editingTimes = editingTimesId === entry.id;
                     return (
                       <div key={entry.id} className={`rounded-lg border bg-[#0f0f0f] p-4 ${entry.needsReview ? 'border-amber-500/40' : 'border-gray-800'}`}>
                         {/* A shift that ran past sixteen hours was closed for us
@@ -1239,8 +1351,8 @@ export default function EmployeePortalView() {
                             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                             <p className="text-amber-200/90">
                               You did not punch out of this shift, so it was closed automatically after 16 hours.
-                              The finish time shown is a placeholder — tell your supervisor when you actually
-                              finished and they will set it. It cannot go to payroll until they do.
+                              The finish time shown is a placeholder — use <span className="font-semibold">Fix times</span>{' '}
+                              to set when you actually finished. It cannot go to payroll until you do.
                             </p>
                           </div>
                         )}
@@ -1269,6 +1381,17 @@ export default function EmployeePortalView() {
                             {!entry.approved && (
                               <SecondaryButton onClick={() => (isEditing ? setEditingEntryId(null) : beginEditing(entry))}>
                                 {isEditing ? 'Cancel' : 'Split hours'}
+                              </SecondaryButton>
+                            )}
+
+                            {/* The clock itself. Shown on every shift payroll has
+                                not taken yet, not only on the ones flagged for
+                                review — a punch-in five minutes late is just as
+                                wrong as a missing punch-out, and nobody used to
+                                be able to fix either. */}
+                            {!entry.approved && (
+                              <SecondaryButton onClick={() => (editingTimes ? setEditingTimesId(null) : beginTimes(entry))}>
+                                {editingTimes ? 'Cancel' : 'Fix times'}
                               </SecondaryButton>
                             )}
 
@@ -1305,6 +1428,83 @@ export default function EmployeePortalView() {
                               </li>
                             ))}
                           </ul>
+                        )}
+
+                        {/* ─── The times themselves ───────────────────────
+                            Separate from the split below, because they are two
+                            different corrections: this one is "I finished at
+                            four, not at midnight", the other is "three of those
+                            hours were the Mill Street job". */}
+                        {editingTimes && (
+                          <div className="mt-4 space-y-3 border-t border-gray-800 pt-4">
+                            <p className="text-sm text-gray-400">
+                              Set when you actually started and finished. The change is recorded with your
+                              name on it, and the shift goes back to payroll to approve.
+                            </p>
+                            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                              <label className="block">
+                                <span className={timeLabel}>Day</span>
+                                <input
+                                  type="date" value={timesDraft.date} max={todayInput()}
+                                  onChange={(e) => setTimesDraft((d) => ({ ...d, date: e.target.value }))}
+                                  className={timeField}
+                                />
+                              </label>
+                              <label className="block">
+                                <span className={timeLabel}>Started</span>
+                                <input
+                                  type="time" value={timesDraft.start}
+                                  onChange={(e) => setTimesDraft((d) => ({ ...d, start: e.target.value }))}
+                                  className={timeField}
+                                />
+                              </label>
+                              <label className="block">
+                                <span className={timeLabel}>Finished</span>
+                                <input
+                                  type="time" value={timesDraft.finish}
+                                  onChange={(e) => setTimesDraft((d) => ({ ...d, finish: e.target.value }))}
+                                  className={timeField}
+                                />
+                              </label>
+                              <label className="block">
+                                <span className={timeLabel}>Break (min)</span>
+                                <input
+                                  type="number" min="0" max="600" step="5" inputMode="numeric"
+                                  value={timesDraft.breakMinutes}
+                                  onChange={(e) => setTimesDraft((d) => ({ ...d, breakMinutes: e.target.value }))}
+                                  className={`${timeField} text-right tabular-nums`}
+                                />
+                              </label>
+                            </div>
+                            <label className="block">
+                              <span className={timeLabel}>Why (optional)</span>
+                              <input
+                                type="text" maxLength={300} placeholder="Forgot to punch out"
+                                value={timesDraft.reason}
+                                onChange={(e) => setTimesDraft((d) => ({ ...d, reason: e.target.value }))}
+                                className={timeField}
+                              />
+                            </label>
+                            {/* A finish earlier than the start is an overnight shift on the
+                                server, not an error — said here so it is not a surprise. */}
+                            {timesComplete && timesDraft.finish <= timesDraft.start && (
+                              <p className="text-xs text-yellow-400">
+                                That finish is before the start, so this will be recorded as an overnight
+                                shift ending the next morning.
+                              </p>
+                            )}
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              {Array.isArray(entry.adjustments) && entry.adjustments.length > 0 ? (
+                                <span className="text-xs text-gray-500">
+                                  Already corrected {entry.adjustments.length === 1 ? 'once' : `${entry.adjustments.length} times`} —
+                                  last by {entry.adjustments[entry.adjustments.length - 1]?.by || 'somebody'}.
+                                </span>
+                              ) : <span />}
+                              <PrimaryButton onClick={saveTimes} disabled={!timesComplete || savingTimes}>
+                                {savingTimes ? 'Saving…' : 'Save times'}
+                              </PrimaryButton>
+                            </div>
+                          </div>
                         )}
 
                         {isEditing && (
@@ -1379,6 +1579,112 @@ export default function EmployeePortalView() {
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </div>
+
+            {/* ─── A day nobody clocked ──────────────────────────────────────
+                Eric's second decision on 2026-12-09: the person who worked the
+                Saturday writes it up, instead of waiting for the office to type
+                it for them. It lands in the payroll queue unapproved, exactly
+                as a day the office enters by hand always has — the server is
+                the same route, now reachable by the person whose hours they
+                are. It refuses a future day, a day overlapping a shift already
+                on the timesheet, and a job this person is not on. */}
+            <div className="rounded-xl border border-gray-800 bg-[#1a1a1a] p-6">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-lg font-bold text-white">A day you worked but never clocked</h3>
+                  <p className="mt-1 text-sm text-gray-400">
+                    Write the hours up yourself. Payroll still has to approve them, and the day cannot
+                    overlap a shift already on your timesheet.
+                  </p>
+                </div>
+                <SecondaryButton
+                  onClick={() => {
+                    setAddingDay((v) => !v);
+                    setDayDraft((d) => ({ ...d, date: d.date || todayInput() }));
+                  }}
+                >
+                  {addingDay ? 'Cancel' : 'Add a day'}
+                </SecondaryButton>
+              </div>
+
+              {addingDay && (
+                <div className="mt-5 space-y-3 border-t border-gray-800 pt-5">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <label className="block">
+                      <span className={timeLabel}>Day</span>
+                      <input
+                        type="date" value={dayDraft.date} max={todayInput()}
+                        onChange={(e) => setDayDraft((d) => ({ ...d, date: e.target.value }))}
+                        className={timeField}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className={timeLabel}>Started</span>
+                      <input
+                        type="time" value={dayDraft.start}
+                        onChange={(e) => setDayDraft((d) => ({ ...d, start: e.target.value }))}
+                        className={timeField}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className={timeLabel}>Finished</span>
+                      <input
+                        type="time" value={dayDraft.finish}
+                        onChange={(e) => setDayDraft((d) => ({ ...d, finish: e.target.value }))}
+                        className={timeField}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className={timeLabel}>Break (min)</span>
+                      <input
+                        type="number" min="0" max="600" step="5" inputMode="numeric"
+                        value={dayDraft.breakMinutes}
+                        onChange={(e) => setDayDraft((d) => ({ ...d, breakMinutes: e.target.value }))}
+                        className={`${timeField} text-right tabular-nums`}
+                      />
+                    </label>
+                  </div>
+
+                  {/* The job, chosen here rather than split afterwards. A day
+                      entered with the job on it is a day that is already
+                      billable; left off, it joins the unassigned hours above. */}
+                  <label className="block">
+                    <span className={timeLabel}>Which job</span>
+                    <select
+                      value={dayDraft.workRequestId}
+                      onChange={(e) => setDayDraft((d) => ({ ...d, workRequestId: e.target.value }))}
+                      className={timeField}
+                    >
+                      <option value="">I will assign the hours afterwards</option>
+                      {myWorkOrders.map((w: any) => (
+                        <option key={w.id} value={String(w.id)}>
+                          {w.title || w.id}{w.customer ? ` — ${w.customer}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block">
+                    <span className={timeLabel}>Note (optional)</span>
+                    <input
+                      type="text" maxLength={500} placeholder="Saturday call-out, nobody opened the app"
+                      value={dayDraft.note}
+                      onChange={(e) => setDayDraft((d) => ({ ...d, note: e.target.value }))}
+                      className={timeField}
+                    />
+                  </label>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-gray-500">
+                      This goes to payroll as entered by you, and waits for approval.
+                    </span>
+                    <PrimaryButton onClick={addMissedDay} disabled={!dayComplete || savingTimes || !employeeId}>
+                      {savingTimes ? 'Saving…' : 'Add the day'}
+                    </PrimaryButton>
+                  </div>
                 </div>
               )}
             </div>

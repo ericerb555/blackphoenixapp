@@ -37,6 +37,10 @@ const section = (from: string, to: string) => time.slice(time.indexOf(from), tim
 const workOrders = section('timeTrackingRouter.get("/my-work-orders/:employeeId"', 'timeTrackingRouter.get("/employees"');
 const punchIn = section('timeTrackingRouter.post("/punch-in"', 'timeTrackingRouter.post("/punch-out"');
 const allocations = section('timeTrackingRouter.patch("/entries/:id/allocations"', 'timeTrackingRouter.post("/entries/manual"');
+/* Which jobs a person may bill to — extracted 2026-12-09 so that the hours
+   split, a hand-entered day and an employee correcting their own clock-in all
+   get the same answer. The rule is asserted where it lives now. */
+const permitted = section('async function permittedJobsFor(', 'async function overlappingShift(');
 
 /* ── 1. an appointment is an assignment ──────────────────────────────────── */
 
@@ -76,8 +80,10 @@ test('today is the local day, not the UTC one', () => {
 /* ── 2. and the hours can go on it ───────────────────────────────────────── */
 
 test('hours can be billed to a job somebody was booked on', () => {
-  assert.match(allocations, /appointmentsForEmployee\(String\(entry\.employeeId\)\)/);
-  assert.match(allocations, /bookedJobIds\.has\(String\(r\.id\)\)/);
+  assert.match(allocations, /permittedJobsFor\(c, String\(entry\.employeeId\)\)/,
+    'the allocations route no longer works out the job list itself');
+  assert.match(permitted, /appointmentsForEmployee\(String\(employeeId\)\)/);
+  assert.match(permitted, /bookedJobIds\.has\(String\(r\.id\)\)/);
   /* The refusal still exists for a job that is nobody's. */
   assert.match(allocations, /is not assigned to you, so time cannot be billed to it/);
 });
