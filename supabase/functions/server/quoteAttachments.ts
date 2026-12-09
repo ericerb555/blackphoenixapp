@@ -47,6 +47,8 @@ import * as kv from "./kv_store.tsx";
 import { sniffPhoto } from "./photoSniff.ts";
 /* The one reader that signs work-request media — see its own note on why. */
 import { readWorkRequests } from "./workRequestStore.ts";
+/* The PDF signature check, extracted to be shared with job receipts. */
+import { looksLikePdf } from "./pdfSniff.ts";
 
 const quoteAttachmentsRouter = new Hono();
 
@@ -90,27 +92,12 @@ const SIGNED_URL_TTL_SECONDS = 86400; // 24h, as media-library does
  * nothing real. Nothing below can return one, so it cannot arrive by accident
  * either.
  */
-/**
- * A PDF, by its own first bytes.
- *
- * CHECKED HERE RATHER THAN IN A SHARED SNIFFER, DELIBERATELY. `sniffPhoto` is
- * photos-only on purpose and `mediaSniff` is shared with the media library —
- * widening either would quietly change what a different uploader accepts,
- * which is the opposite of what a narrow module is for. The quote is the only
- * caller that wants documents, so the check lives with it.
- *
- * `%PDF-` is the signature, and the version digits that follow are not
- * checked: every PDF since 1.0 starts this way and refusing an unfamiliar
- * version would reject a valid plan for no safety gain.
- *
- * NOT THE DECLARED TYPE, for the same reason the photos are sniffed: a caller
- * can label anything `application/pdf`. The stored content type comes from
- * these bytes, so a signed URL cannot be made to serve something else.
+/*
+ * The PDF check moved to `pdfSniff.ts` when the receipt form needed documents
+ * too — see that file, which carries the original reasoning for why it is NOT
+ * folded into `sniffPhoto` or `mediaSniff`. Imported rather than copied: two
+ * copies of a file signature is how one of them learns about a version digit.
  */
-function looksLikePdf(b: Uint8Array): boolean {
-  const sig = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
-  return b.length >= sig.length && sig.every((v, i) => b[i] === v);
-}
 
 const VIDEO_TYPES = new Set([
   "video/mp4",

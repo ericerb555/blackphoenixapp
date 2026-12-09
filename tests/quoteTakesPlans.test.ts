@@ -13,19 +13,34 @@ import { readFileSync } from 'node:fs';
 
 const server = readFileSync('supabase/functions/server/quoteAttachments.ts', 'utf8');
 const panel = readFileSync('src/app/components/quotes/QuoteAttachmentsPanel.tsx', 'utf8');
+/* The signature itself, now that two uploaders share it. */
+const sniff = readFileSync('supabase/functions/server/pdfSniff.ts', 'utf8');
 
 test('a PDF is recognised by its BYTES, not its label', () => {
   /*
    * Same reasoning the photos already had: a caller can label anything
    * `application/pdf`, and the stored content type is what a signed URL serves
    * back with. `%PDF-` is the signature.
+   *
+   * THE CHECK MOVED, 2026-12-08. It was written in this file with a note
+   * saying the quote was the only caller that wanted documents, so the check
+   * belonged with it. Then the receipt form wanted documents too — Eric: "can
+   * the recipt also have a photo or an attachent pdf to attach to it" — and
+   * two copies of a file signature is how one of them learns about a version
+   * digit. It is now `pdfSniff.ts`, which is a module of its own rather than a
+   * widening of `sniffPhoto` or `mediaSniff`: that part of the original
+   * reasoning still holds, and `pdfSniff.ts` carries it.
+   *
+   * So this asserts the guarantee rather than the location: the quote still
+   * decides by the bytes, through the shared check, and the signature itself
+   * is tested in `pdfSniff.test.ts`.
    */
-  assert.match(server, /function looksLikePdf/);
-  assert.match(server, /0x25, 0x50, 0x44, 0x46, 0x2d/);
+  assert.match(server, /import \{ looksLikePdf \} from "\.\/pdfSniff\.ts";/);
+  assert.match(sniff, /0x25, 0x50, 0x44, 0x46, 0x2d/);
+  assert.doesNotMatch(server, /function looksLikePdf/, 'the extraction left a copy behind');
 
   /* The version digits after `%PDF-` are deliberately not checked. */
-  const fn = server.slice(server.indexOf('function looksLikePdf'));
-  assert.equal(/1\.[0-9]/.test(fn.slice(0, 200)), false, 'do not pin a PDF version');
+  assert.equal(/1\.[0-9]/.test(sniff.replace(/\/\*[\s\S]*?\*\//g, '')), false, 'do not pin a PDF version');
 });
 
 test('the byte check runs BEFORE the photo sniffer', () => {

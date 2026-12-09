@@ -377,6 +377,64 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
    * `remainderFor`. Giving every job a box and hoping they sum is how $359.99
    * happens.
    */
+  /**
+   * DOCUMENTS ON A RECEIPT — a PDF, which a dump ticket usually is.
+   *
+   * Eric, 2026-12-08: *"can the recipt also have a photo or an attachent pdf
+   * to attach to it"*. Photos go through `/images/upload` and come back as a
+   * url anybody can load, which is fine for a photo of a skip and wrong for a
+   * supplier invoice. So a document goes to the receipts' PRIVATE bucket
+   * through `/jobs/:jobId/receipt-file` and the record keeps a `storage://`
+   * ref — never a link, because a link that lasts is a link that leaks.
+   *
+   * Opening one asks the server for a ten-minute url at the moment it is
+   * clicked.
+   */
+  const [docs, setDocs] = useState<Array<{ ref: string; name: string }>>([]);
+
+  const addReceiptDocs = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setBusy(true);
+    try {
+      for (const file of Array.from(files)) {
+        const dataUrl = await toDataUrl(file);
+        const res = await fetch(`${API}/jobs/${encodeURIComponent(jobId)}/receipt-file`, {
+          method: 'POST',
+          headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dataUrl }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success || !data?.ref) {
+          toast.error(data?.error || 'That file could not be attached.');
+          continue;
+        }
+        const ref = String(data.ref);
+        setDocs((d) => (d.some((x) => x.ref === ref) ? d : [...d, { ref, name: file.name || 'document.pdf' }]));
+      }
+      toast.success('Attached.');
+    } catch (err: any) {
+      toast.error(err?.message || 'That file could not be attached.');
+    } finally { setBusy(false); }
+  };
+
+  /** A fresh link, at the moment somebody clicks. */
+  const openReceiptDoc = async (forJobId: string, ref: string) => {
+    try {
+      const res = await fetch(
+        `${API}/jobs/${encodeURIComponent(forJobId)}/receipt-file?ref=${encodeURIComponent(ref)}`,
+        { headers: await authedHeaders() },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.url) {
+        toast.error(data?.error || 'That file could not be opened.');
+        return;
+      }
+      window.open(String(data.url), '_blank', 'noopener');
+    } catch (err: any) {
+      toast.error(err?.message || 'That file could not be opened.');
+    }
+  };
+
   const [splitRows, setSplitRows] = useState<Array<{ jobId: string; amount: string }>>([]);
   const setSplitRow = (i: number, patch: Partial<{ jobId: string; amount: string }>) =>
     setSplitRows((rows) => rows.map((r, n) => (n === i ? { ...r, ...patch } : r)));
@@ -459,6 +517,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
           paymentMethod: receipt.paymentType,
           paidBy: receipt.paidBy.trim(),
           splitOf: stamp,
+          ...(docs.length ? { documents: docs } : {}),
           ...(receipt.time ? { time: receipt.time } : {}),
           ...(receipt.storeNumber.trim() ? { storeNumber: receipt.storeNumber.trim() } : {}),
           ...(receipt.invoiceNumber.trim() ? { invoiceNumber: receipt.invoiceNumber.trim() } : {}),
@@ -476,6 +535,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
       setReceipt({ ...EMPTY_RECEIPT });
       setTouchedKind(false);
       setSplitRows([]);
+      setDocs([]);
       setShowReceipt(false);
       reload();
       toast.success(
@@ -500,6 +560,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
          ever had one. `receiptUrls` carries the rest. */
       receiptUrl: receipt.photos[0] || undefined,
       receiptUrls: receipt.photos.length ? receipt.photos : undefined,
+      ...(docs.length ? { documents: docs } : {}),
       paymentMethod: receipt.paymentType,
       paidBy: receipt.paidBy.trim(),
       /* What the photograph said, kept beside what was typed. Blank stays
@@ -513,6 +574,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
     } as Omit<PurchaseEntry, 'id'>);
     setReceipt({ ...EMPTY_RECEIPT });
     setTouchedKind(false);
+    setDocs([]);
     setShowReceipt(false);
     reload();
     toast.success('Receipt recorded.');
@@ -797,6 +859,42 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
             </label>
 
             {/*
+              AND A DOCUMENT, which an emailed dump ticket usually is.
+
+              Eric, 2026-12-08: *"can the recipt also have a photo or an
+              attachent pdf to attach to it"*. Its own control rather than
+              widening the photo one, because the two do different things: a
+              photo goes to the shared image route and comes back as a url
+              anybody can load, and a supplier invoice goes to the private
+              bucket and is only ever opened through a signed link.
+
+              `application/pdf` is what the picker offers; the server decides
+              from the bytes regardless.
+            */}
+            <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer">
+              <Plus className="w-4 h-4" />
+              {busy ? 'Attaching…' : 'Attach a PDF'}
+              <input type="file" accept="application/pdf" multiple className="hidden"
+                onChange={(e) => { void addReceiptDocs(e.target.files); e.target.value = ''; }} />
+            </label>
+
+            {docs.length > 0 && (
+              <div className="sm:col-span-2 flex flex-wrap gap-2">
+                {docs.map((d) => (
+                  <span key={d.ref} className="flex items-center gap-2 rounded-lg border border-zinc-700 bg-[#0A0A0A] px-2 py-1 text-xs text-zinc-200">
+                    <button onClick={() => void openReceiptDoc(jobId, d.ref)} className="underline decoration-dotted">
+                      {d.name}
+                    </button>
+                    <button onClick={() => setDocs((all) => all.filter((x) => x.ref !== d.ref))}
+                      className="text-zinc-500 hover:text-zinc-300" aria-label="Remove">
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/*
               THE PHOTOS, VISIBLE. Attaching one used to change the button's
               label to "Photo attached" and show nothing — so there was no way
               to check that the picture was in focus, or that the one you meant
@@ -962,6 +1060,18 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
                     {' '}split across {p.splitOf.jobIds.length} jobs
                   </p>
                 )}
+                {/* The documents, opened through a link minted on the click —
+                    the record holds a ref and never a url. */}
+                {p.documents?.length ? (
+                  <div className="flex flex-wrap gap-2 mt-1">
+                    {p.documents.map((d) => (
+                      <button key={d.ref} onClick={() => void openReceiptDoc(p.jobId || jobId, d.ref)}
+                        className="text-xs text-sky-300 underline decoration-dotted">
+                        {d.name}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
                 {/* `receiptUrls` when it is there, falling back to the single
                     `receiptUrl` every row written before today has. */}
                 {(() => {
