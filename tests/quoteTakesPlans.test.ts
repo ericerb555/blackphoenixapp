@@ -113,3 +113,64 @@ test('documents are counted separately and additively', () => {
   assert.match(panel, /documents: items\.filter\(\(a\) => a\.kind === 'document'\)\.length/);
   assert.match(panel, /documents: number/);
 });
+
+/* ── the half where plans actually arrive ─────────────────────────────────── */
+
+/**
+ * A customer uploads plans on the work request form, through
+ * `BlueprintUploadWidget`, long before anybody prices anything. The quote
+ * never showed them, so the plan sat on a record nobody opens while the
+ * estimator asked for it again.
+ */
+test('the quote shows the work request plans, and does not copy them', () => {
+  /*
+   * SHOWN, NOT COPIED. A second set of bytes can drift from the first and
+   * leaves two answers to "which plan did they send". The work request owns
+   * the files; the quote borrows a view.
+   */
+  assert.match(server, /request-media/);
+  const route = server.slice(server.indexOf('"/make-server-3eae23a6/quotes/:quoteId/request-media"'));
+  const body = route.slice(0, 3000);
+
+  assert.match(body, /readWorkRequests/, 'reuse the one reader that signs');
+  assert.equal(body.includes('.upload('), false, 'nothing is re-uploaded');
+  assert.equal(body.includes('storagePath'), false, 'no new attachment record is written');
+});
+
+test('it reads the work request id from BOTH quote shapes', () => {
+  /* The editor and the PDF read `pipeline_<wr>.quote`; `quote:<id>` is the
+     other copy. Either may carry the id, and an empty answer is
+     indistinguishable from "the customer sent nothing". */
+  const route = server.slice(server.indexOf('"/make-server-3eae23a6/quotes/:quoteId/request-media"'));
+  assert.match(route.slice(0, 2600), /quote:\$\{quoteId\}/);
+  assert.match(route.slice(0, 2600), /pipeline_\$\{quoteId\}/);
+});
+
+test('no work request behind a quote is a normal answer', () => {
+  /* A quote started from the Command Center has none, and that must not read
+     as an error or an empty heading. */
+  const route = server.slice(server.indexOf('"/make-server-3eae23a6/quotes/:quoteId/request-media"'));
+  assert.match(route.slice(0, 3200), /workRequestId: null, photos: \[\], videos: \[\], blueprints: \[\]/);
+
+  /* And a failure to fetch returns empty rather than 500: the customer's
+     plans are context on somebody else's screen. */
+  const tail = route.slice(route.indexOf('catch (error: any)'));
+  assert.match(tail.slice(0, 500), /success: true/);
+});
+
+test('the customer section offers no way to delete their files', () => {
+  /* They arrived with the request and are not the quote's to remove. */
+  const block = panel.slice(panel.indexOf("Sent with the customer"));
+  const section = block.slice(0, block.indexOf('</div>\n      )}'));
+  assert.equal(/Trash2|onDelete|remove/i.test(section), false, 'read-only');
+  assert.match(section, /rel="noreferrer"/);
+});
+
+test('it renders nothing when the customer sent nothing', () => {
+  /* An empty heading is worse than no heading — it implies something is
+     missing rather than that nothing was sent. */
+  assert.match(
+    panel,
+    /fromRequest\.blueprints\.length > 0\s*\|\|\s*fromRequest\.photos\.length > 0\s*\|\|\s*fromRequest\.videos\.length > 0/,
+  );
+});

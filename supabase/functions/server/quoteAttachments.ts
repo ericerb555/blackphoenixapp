@@ -45,6 +45,8 @@ import { Hono } from "npm:hono@4.13.19";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { sniffPhoto } from "./photoSniff.ts";
+/* The one reader that signs work-request media — see its own note on why. */
+import { readWorkRequests } from "./workRequestStore.ts";
 
 const quoteAttachmentsRouter = new Hono();
 
@@ -461,6 +463,91 @@ quoteAttachmentsRouter.get(
 // ─────────────────────────────────────────────────────────────────────────────
 // EDIT — caption, and whether the customer may see it
 // ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * GET /quotes/:quoteId/request-media — what the CUSTOMER already sent.
+ *
+ * Eric asked how to put plans on a quote. The answer that shipped first lets
+ * staff attach one; this is the other half, and it is the half where plans
+ * actually arrive: a customer uploads them on the work request form, through
+ * `BlueprintUploadWidget`, long before anybody prices anything. Until now the
+ * quote never showed them, so the plan sat on a record nobody opens while the
+ * estimator asked for it again.
+ *
+ * SHOWN, NOT COPIED, and that is the whole design.
+ *
+ * Copying the files onto the quote would make a second set of bytes that can
+ * drift from the first, and leave two answers to "which plan did they send".
+ * The work request owns them; the quote borrows a view. A quote carries
+ * `workRequestId` already — `quoteDoc.ts` says the pipeline has always sent
+ * it — so no new link was needed.
+ *
+ * SIGNED BY THE ONE READER THAT SIGNS. `readWorkRequests` mints the URLs,
+ * because its own note explains why doing it anywhere else is the mistake:
+ * four screens render this media and a fifth added later is covered without
+ * anybody remembering to cover it.
+ */
+quoteAttachmentsRouter.get(
+  "/make-server-3eae23a6/quotes/:quoteId/request-media",
+  async (c) => {
+    const refused = await requireStaff(c);
+    if (refused) return refused;
+
+    const quoteId = safeId(c.req.param("quoteId"));
+    if (!quoteId) return c.json({ success: false, error: "A quote id is required." }, 400);
+
+    try {
+      /*
+       * The quote lives in two shapes and has since before today: the editor
+       * and the PDF read `pipeline_<wr>.quote`, and `quote:<id>` is the other
+       * copy. Both are consulted because either may be the one that carries
+       * the work request id, and an empty answer here is indistinguishable
+       * from "the customer sent nothing".
+       */
+      const direct = (await kv.get(`quote:${quoteId}`)) as any;
+      let workRequestId = String(direct?.workRequestId || "").trim();
+
+      if (!workRequestId) {
+        const pipeline = (await kv.get(`pipeline_${quoteId}`)) as any;
+        workRequestId = String(
+          pipeline?.quote?.workRequestId || pipeline?.workRequestId || "",
+        ).trim();
+      }
+
+      /* No request behind this quote is a normal answer, not a failure: a
+         quote started from the Command Center has none. */
+      if (!workRequestId) {
+        return c.json({ success: true, workRequestId: null, photos: [], videos: [], blueprints: [] });
+      }
+
+      const requests = await readWorkRequests(service());
+      const record = (requests || []).find((r: any) => {
+        const id = String(r?.id || r?.workRequestId || "").trim();
+        return id && id === workRequestId;
+      });
+
+      if (!record) {
+        return c.json({ success: true, workRequestId, photos: [], videos: [], blueprints: [] });
+      }
+
+      const list = (value: unknown): string[] =>
+        (Array.isArray(value) ? value : []).filter((v): v is string => typeof v === "string" && !!v);
+
+      return c.json({
+        success: true,
+        workRequestId,
+        photos: list(record.photos),
+        videos: list(record.videos),
+        blueprints: list(record.blueprints),
+      });
+    } catch (error: any) {
+      console.log(`[quote-attachments] request-media failed for ${quoteId}: ${error?.message || error}`);
+      /* Empty rather than a 500: the customer's plans are context on somebody
+         else's screen, and failing to fetch them must not break the quote. */
+      return c.json({ success: true, workRequestId: null, photos: [], videos: [], blueprints: [] });
+    }
+  },
+);
 
 quoteAttachmentsRouter.patch(
   "/make-server-3eae23a6/quotes/:quoteId/attachments/:id",

@@ -173,6 +173,21 @@ export function QuoteAttachmentsPanel({
   onCountChange?: (counts: { photos: number; videos: number; documents: number; total: number }) => void;
 }) {
   const [items, setItems] = useState<QuoteAttachment[]>([]);
+
+  /**
+   * What the CUSTOMER already sent, on the work request behind this quote.
+   *
+   * Borrowed, never copied: the work request owns these files and the quote
+   * shows a view of them. Copying would make a second set of bytes that can
+   * drift and two answers to "which plan did they send".
+   *
+   * Empty is the normal case — a quote started from the Command Center has no
+   * work request behind it — so this renders nothing at all rather than an
+   * empty heading.
+   */
+  const [fromRequest, setFromRequest] = useState<{ photos: string[]; videos: string[]; blueprints: string[] }>(
+    { photos: [], videos: [], blueprints: [] },
+  );
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -203,6 +218,29 @@ export function QuoteAttachmentsPanel({
   }, [base, quoteId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!quoteId) return;
+    let dropped = false;
+    (async () => {
+      try {
+        const res = await fetch(`${SERVER}/quotes/${encodeURIComponent(quoteId)}/request-media`, {
+          headers: await authedHeaders(),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (dropped || !body?.success) return;
+        setFromRequest({
+          photos: Array.isArray(body.photos) ? body.photos : [],
+          videos: Array.isArray(body.videos) ? body.videos : [],
+          blueprints: Array.isArray(body.blueprints) ? body.blueprints : [],
+        });
+      } catch {
+        /* Context on somebody else's screen. Failing to load the customer's
+           plans must not break the quote, so it stays empty and silent. */
+      }
+    })();
+    return () => { dropped = true; };
+  }, [quoteId]);
 
   useEffect(() => {
     onCountChange?.({
@@ -384,6 +422,65 @@ export function QuoteAttachmentsPanel({
         <p className="py-4 text-xs text-gray-500">
           Nothing attached yet. On a phone, “Add photos or video” opens the camera.
         </p>
+      )}
+
+      {(fromRequest.blueprints.length > 0
+        || fromRequest.photos.length > 0
+        || fromRequest.videos.length > 0) && (
+        /*
+         * WHAT THE CUSTOMER SENT, kept visually separate from what staff
+         * attached, because they are different things with different
+         * authority: these arrived with the request and are not ours to
+         * delete from here. No remove button, deliberately — the work request
+         * owns them.
+         */
+        <div className="mb-4 rounded-lg border border-blue-500/25 bg-blue-500/5 p-3">
+          <h5 className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-blue-300">
+            <FileText className="h-3.5 w-3.5" />
+            Sent with the customer&rsquo;s request
+          </h5>
+          <div className="flex flex-wrap gap-2">
+            {fromRequest.blueprints.map((url, i) => (
+              <a
+                key={`bp-${i}`}
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-blue-500/30 bg-black/40 px-2.5 py-1.5 text-xs font-medium text-blue-200 transition hover:bg-blue-500/10 hover:text-white"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Plan {fromRequest.blueprints.length > 1 ? i + 1 : ''}
+              </a>
+            ))}
+            {fromRequest.photos.map((url, i) => (
+              <a
+                key={`ph-${i}`}
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-blue-500/30 bg-black/40 px-2.5 py-1.5 text-xs font-medium text-blue-200 transition hover:bg-blue-500/10 hover:text-white"
+              >
+                <ImageIcon className="h-3.5 w-3.5" />
+                Photo {fromRequest.photos.length > 1 ? i + 1 : ''}
+              </a>
+            ))}
+            {fromRequest.videos.map((url, i) => (
+              <a
+                key={`vd-${i}`}
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-blue-500/30 bg-black/40 px-2.5 py-1.5 text-xs font-medium text-blue-200 transition hover:bg-blue-500/10 hover:text-white"
+              >
+                <VideoIcon className="h-3.5 w-3.5" />
+                Video {fromRequest.videos.length > 1 ? i + 1 : ''}
+              </a>
+            ))}
+          </div>
+          <p className="mt-2 text-[11px] text-blue-300/70">
+            These came in with the work request. Links expire &mdash; reload to open them again.
+          </p>
+        </div>
       )}
 
       {items.length > 0 && (
