@@ -141,12 +141,29 @@ mechanical; none needs a decision beyond pricing.
       draft a proposal from what the portals actually do, for him to change.
 - [ ] **A2. Author the tier records.** `plan_tier:{audience}:{id}` for all
       eleven missing audiences, following the vendor records that already work.
-- [ ] **A3. Attach Stripe prices.** The routes exist
-      (`/plan-tiers/:audience/:id/attach-price`). Nothing can be sold without
-      this and it is the step the 24 add-ons are stuck behind.
+- [ ] **A3. Give every rung a Stripe price — WE CREATE IT, nobody visits
+      Stripe.** Corrected 2026-12-08: this used to name `attach-price`, which
+      takes a price id somebody has already made in the Stripe dashboard. That
+      is backwards and nothing needs it. `POST
+      /plan-addons/:audience/:id/stripe-price` (and the `plan-tiers` twin)
+      **creates** the product and the price from the record's own
+      `priceCents`, owner/admin only, test unless `?mode=live`, and 409s
+      rather than duplicating one that exists. `attach-price` stays only for
+      adopting a price that already exists for some other reason.
+
+      In the UI this is already one press: Plan Tier Admin's **"Create missing
+      test prices · all portals"** sweeps every audience, skips anything
+      priced at zero or already linked, and prints a line per record. It is
+      safe to run twice.
+
+      **Live is per-row on purpose** — see the comment on
+      `createMissingTestPrices`: a live price is a permanent object that can
+      charge a real card, and fifteen of them from one press is the mistake
+      worth making impossible. Do not "improve" this into a bulk live sweep.
 - [ ] **A4. Activate the add-on catalogue.** Twenty-four records, `active:false`
       → published, with Stripe prices. This alone makes the content centre
-      sellable to six audiences for the first time.
+      sellable to six audiences for the first time. Needs Eric's session — the
+      create route is owner/admin-gated, which is correct and not a gap.
 - [ ] **A5. Price the on-call add-ons.** Currently $0. Per
       `on-call-is-priced-by-call-hours-and-units.md` this is a base plus
       per-call and per-unit extras, so it needs the pricing model wired rather
