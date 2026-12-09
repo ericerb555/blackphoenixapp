@@ -14,6 +14,7 @@ import { shiftStatus, autoClosePunchOut, blockedFromPayroll, reviewReason, AUTO_
    Imported rather than restated: it is exported, it is asserted in
    tests/workBoard.test.ts, and a second copy here would drift from it. */
 import { ACTIVE_JOB_STATUSES } from "./scheduleBoard.ts";
+import { hourlyCostRate, hourlyBillRate } from "./employeeRates.ts";
 
 type TimeTrackingVariables = { actor: any; admin: boolean };
 const timeTrackingRouter = new Hono<{ Variables: TimeTrackingVariables }>();
@@ -519,7 +520,28 @@ timeTrackingRouter.get("/employees", async (c) => {
       return {
         ...emp,
         currentEntry: activeEntry || null,
-        isActive: !!activeEntry
+        isActive: !!activeEntry,
+        /*
+         * THE RATES, RESOLVED HERE SO NOBODY RESOLVES THEM TWICE.
+         *
+         * Eric, 2026-12-08: *"i shouldnt have to add the eymployees rates
+         * that should be brought in automatically"*. They are on the record
+         * already — what was missing is them reaching the screen that logs
+         * hours, which typed a name as free text and a rate by hand.
+         *
+         * `employeeRates` knows that a salaried person's hourly wage is their
+         * salary over 2,080 hours and an hourly one's is their payRate. A
+         * browser working that out again is a second copy of a payroll rule,
+         * and the copy that misses a fix is the one that quietly costs a job
+         * wrongly. So the figures are sent resolved.
+         *
+         * `cost` is what the hour COSTS US and is what a job's labour is
+         * priced at. `bill` is what it is charged out at and belongs wherever
+         * a customer's figure is worked out. They are nested rather than
+         * flattened so neither can be mistaken for the raw `payRate` field
+         * sitting beside them in the spread above.
+         */
+        rates: { cost: hourlyCostRate(emp), bill: hourlyBillRate(emp) },
       };
     });
     
