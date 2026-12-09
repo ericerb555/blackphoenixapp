@@ -11,10 +11,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const server = readFileSync('supabase/functions/server/quoteAttachments.ts', 'utf8');
-const panel = readFileSync('src/app/components/quotes/QuoteAttachmentsPanel.tsx', 'utf8');
+/*
+ * Source is read with its line endings NORMALISED, and every slice below
+ * depends on that.
+ *
+ * These files are committed CRLF. A boundary that spans a line break — the
+ * `</div>` + `)}` closing the customer block — then matches nothing, and an
+ * `indexOf` of -1 turns `slice(0, -1)` into the whole REST OF THE FILE rather
+ * than one section. The customer-files assertion failed exactly that way: the
+ * section it checked for a delete control had swallowed the staff section,
+ * which has one by design.
+ */
+const read = (f: string) => readFileSync(f, 'utf8').split('\r\n').join('\n');
+
+const server = read('supabase/functions/server/quoteAttachments.ts');
+const panel = read('src/app/components/quotes/QuoteAttachmentsPanel.tsx');
 /* The signature itself, now that two uploaders share it. */
-const sniff = readFileSync('supabase/functions/server/pdfSniff.ts', 'utf8');
+const sniff = read('supabase/functions/server/pdfSniff.ts');
 
 test('a PDF is recognised by its BYTES, not its label', () => {
   /*

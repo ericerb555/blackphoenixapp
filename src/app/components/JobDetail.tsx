@@ -483,10 +483,16 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
      * half-written split leaves a ticket whose parts do not add up to it.
      */
     if (splitRows.length > 0) {
-      if (receipt.kind === 'credit') {
-        toast.error('A credit cannot be split yet. Record it against the one job it came off.');
-        return;
-      }
+      /*
+       * A CREDIT SPLITS TOO, and needs nothing special to do it.
+       *
+       * Eric, 2026-12-08: *"do the credit split too"*. `cost` above is already
+       * a magnitude — `Math.abs` is applied for the reason `creditKind.ts`
+       * gives — so the shares divide identically and each leg carries the same
+       * `kind`. A $90 refund covering two jobs becomes $60 and $30 of credit,
+       * and `splitByKind` nets them off each job without being told anything
+       * new.
+       */
       const legs = [
         ...splitRows.map((r) => ({ jobId: r.jobId, amount: r.amount })),
         /* This job's share is the remainder, and it is allowed to be nothing —
@@ -507,7 +513,10 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
           date: receipt.date,
           vendor: receipt.vendor.trim(),
           kind: receipt.kind,
-          category: 'Materials',
+          /* Grouped the way job costing groups, and the way the single-receipt
+             path above already does it: a credit is its own category or it
+             reads as materials bought. */
+          category: receipt.kind === 'credit' ? 'Credit' : 'Materials',
           description: receipt.description.trim(),
           quantity: 1,
           unitCost: leg.amount,
@@ -539,7 +548,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
       setShowReceipt(false);
       reload();
       toast.success(
-        `${money(cost)} split across ${checked.legs.length} jobs.`,
+        `${money(cost)} ${receipt.kind === 'credit' ? 'credit ' : ''}split across ${checked.legs.length} jobs.`,
         { description: checked.legs.map((l) => money(l.amount)).join(' · ') },
       );
       return;
@@ -953,7 +962,9 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
             */}
             <div className="sm:col-span-2 rounded-lg border border-zinc-800 bg-[#0A0A0A] p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-zinc-300">Split across jobs</p>
+                <p className="text-xs font-semibold text-zinc-300">
+                  {receipt.kind === 'credit' ? 'Split this credit across jobs' : 'Split across jobs'}
+                </p>
                 {otherJobs.length === 0 ? (
                   <p className="text-xs text-zinc-500">No other open jobs to split with.</p>
                 ) : (
@@ -969,7 +980,9 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
               {splitRows.length > 0 && (
                 <div className="mt-3 space-y-2">
                   <p className="text-[11px] text-zinc-500">
-                    {jobName} keeps whatever is left. Add a row for each other job and say what its share is.
+                    {receipt.kind === 'credit'
+                      ? `${jobName} takes whatever credit is left. Add a row for each other job that shares it.`
+                      : `${jobName} keeps whatever is left. Add a row for each other job and say what its share is.`}
                   </p>
 
                   {splitRows.map((row, i) => (
@@ -1014,8 +1027,8 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
                     </button>
                     <span className={`text-xs ${Math.abs(splitLeftForThisJob) < 0.005 ? 'text-amber-300' : 'text-zinc-400'}`}>
                       {splitLeftForThisJob < 0
-                        ? `${money(Math.abs(splitLeftForThisJob))} more than the receipt`
-                        : `${money(splitLeftForThisJob)} stays on ${jobName}`}
+                        ? `${money(Math.abs(splitLeftForThisJob))} more than the ${receipt.kind === 'credit' ? 'credit' : 'receipt'}`
+                        : `${money(splitLeftForThisJob)} ${receipt.kind === 'credit' ? `comes off ${jobName}` : `stays on ${jobName}`}`}
                     </span>
                   </div>
                 </div>
@@ -1056,7 +1069,8 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
                 */}
                 {p.splitOf && (
                   <p className="text-xs text-amber-300/90">
-                    {money(p.totalCost)} of a {money(p.splitOf.receiptTotal)} receipt
+                    {money(p.totalCost)} of a {money(p.splitOf.receiptTotal)}
+                    {' '}{isCredit(p as any) ? 'credit' : 'receipt'}
                     {' '}split across {p.splitOf.jobIds.length} jobs
                   </p>
                 )}

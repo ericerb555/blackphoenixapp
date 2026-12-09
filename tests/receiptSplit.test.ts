@@ -15,7 +15,9 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { parseSplit, splitStamp, remainderFor, parseAmount } from '../src/app/lib/receiptSplit.ts';
+import { signedAmount, splitByKind } from '../src/app/lib/creditKind.ts';
 
 /* ── the shares have to account for the ticket ───────────────────────────── */
 
@@ -129,4 +131,52 @@ test('every leg can find the others, and the ticket total', () => {
     receiptTotal: 360,
     jobIds: ['wr_a', 'wr_b'],
   });
+});
+
+/* ── a credit splits the same way, because it is a magnitude ─────────────── */
+
+test('a credit splits by magnitude, and the direction stays on the row', () => {
+  /*
+   * Eric, 2026-12-08: *"do the credit split too"*. `creditKind.ts` settled
+   * that a credit is a positive number with a direction, so the split needs no
+   * arithmetic of its own: a $90 refund across two jobs is $60 and $30, and
+   * each leg says `kind: 'credit'`.
+   */
+  const out = parseSplit([{ jobId: 'a', amount: 60 }, { jobId: 'b', amount: 30 }], 90);
+  assert.equal(out.ok, true);
+
+  const legs = (out.legs || []).map((l) => ({ ...l, kind: 'credit' as const, totalCost: l.amount }));
+  /* Positive on the row, negative in effect — and the two legs net to the
+     whole credit, not to twice it or to nothing. */
+  assert.deepEqual(legs.map((l) => l.totalCost), [60, 30]);
+  assert.deepEqual(legs.map(signedAmount), [-60, -30]);
+
+  const { spent, credited, net } = splitByKind(legs);
+  assert.equal(spent, 0);
+  assert.equal(credited, 90);
+  assert.equal(net, -90);
+});
+
+test('a credit is never expressed as a negative share', () => {
+  /* Putting the direction in the sign AND in `kind` is how a refund stops
+     being tellable from a minus somebody typed. */
+  const out = parseSplit([{ jobId: 'a', amount: -60 }, { jobId: 'b', amount: -30 }], 90);
+  assert.equal(out.ok, false);
+  assert.match(String(out.error), /no share\./);
+});
+
+test('the form carries the kind onto every leg, and groups a credit as one', () => {
+  /*
+   * Asserted on the source because there is no DOM here, and this is the wire
+   * that makes the whole thing work: a leg written without `kind` is a refund
+   * recorded as a purchase, which INCREASES what the job spent — the exact
+   * fault `creditKind.ts` was written for.
+   */
+  const form = readFileSync('src/app/components/JobDetail.tsx', 'utf8');
+  const split = form.slice(form.indexOf('for (const leg of checked.legs)'), form.indexOf('setSplitRows([]);'));
+  assert.match(split, /kind: receipt\.kind/, 'a leg must carry the direction');
+  assert.match(split, /receipt\.kind === 'credit' \? 'Credit' : 'Materials'/, 'a credit is its own category');
+  assert.match(split, /splitOf: stamp/);
+  /* And the refusal that used to stand here is gone. */
+  assert.doesNotMatch(form, /A credit cannot be split yet/);
 });
