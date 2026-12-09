@@ -430,7 +430,19 @@ const MAX_CATALOG_ITEMS = 20000;
  * browser posts in batches of 500, and a sync is not a request from a browser.
  * The whole-catalogue ceiling still applies to both.
  */
-async function importCatalogRows(
+/*
+ * EXPORTED 2026-12-08, for the vendor-quote reader.
+ *
+ * Eric asked that prices taken off a supplier's quote persist for the next
+ * quote and not only the job in front of him. That means a second caller
+ * writing catalogue lines, and the choice was this or a second writer. A
+ * second writer would be a second set of validation rules, a second idea of
+ * what a duplicate SKU means and a second catalogue ceiling — and the one that
+ * drifted would be the one nobody was watching. The note above already says
+ * so about the CSV and the API feed; this is the third caller, held to the
+ * same rules by using the same function.
+ */
+export async function importCatalogRows(
   vendorId: string,
   incoming: any[],
   limitBatch = true,

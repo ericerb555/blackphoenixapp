@@ -40,6 +40,12 @@
  * - GET    /make-server-3eae23a6/quotes/:quoteId/attachments
  * - PATCH  /make-server-3eae23a6/quotes/:quoteId/attachments/:id  JSON { caption?, visibleToCustomer? }
  * - DELETE /make-server-3eae23a6/quotes/:quoteId/attachments/:id
+ *
+ * AND, since 2026-12-08, reading a supplier's quote off one of them — see the
+ * section at the foot of this file for why that lives here and not elsewhere:
+ * - POST   /make-server-3eae23a6/quotes/:quoteId/attachments/:id/read-vendor-quote
+ * - POST   /make-server-3eae23a6/quotes/:quoteId/vendor-quote-accepted
+ * - GET    /make-server-3eae23a6/quotes/:quoteId/cost-variances
  */
 import { Hono } from "npm:hono@4.13.19";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
@@ -49,6 +55,17 @@ import { sniffPhoto } from "./photoSniff.ts";
 import { readWorkRequests } from "./workRequestStore.ts";
 /* The PDF signature check, extracted to be shared with job receipts. */
 import { looksLikePdf } from "./pdfSniff.ts";
+/* Reading a vendor's quote off one of these attachments — see the section at
+   the foot of this file. The rules live in `vendorQuoteLines.ts`. */
+import { recordedAnthropic } from "./aiLedger.ts";
+import { fence, UNTRUSTED_PREAMBLE } from "./untrustedContent.ts";
+import {
+  shapeReading, shapeMatches, buildProposals, varianceNotes, catalogueRows,
+  type QuoteMaterialRef, type MaterialCostProposal,
+} from "./vendorQuoteLines.ts";
+/* The ONE writer of catalogue lines, shared rather than copied — see its own
+   note on why there is not a second one. */
+import { importCatalogRows } from "./vendor-catalog.tsx";
 
 const quoteAttachmentsRouter = new Hono();
 
@@ -616,6 +633,508 @@ quoteAttachmentsRouter.delete(
     } catch (error) {
       console.error("[QuoteAttachments] Delete error:", error);
       return c.json({ success: false, error: "Could not remove the attachment.", details: String(error) }, 500);
+    }
+  },
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// READ A VENDOR'S QUOTE OFF ONE OF THESE ATTACHMENTS
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Eric, 2026-12-08: *"when a quote is started and i edit i should be able to
+// add a venders quote to update materials pricing and the ai assistant should
+// be able to read it and update materials"*
+//
+// WHY THIS ROUTE IS IN THIS FILE AND NOT ITS OWN
+//
+// Because it reads an attachment, and a reader that is laxer than the lister is
+// a way around the lister. `requireStaff` above is the administrator tier, not
+// the broader staff set — a vendor's pricing is commercial information — and
+// putting this route anywhere else would mean a second answer to "who may read
+// a quote attachment", with the looser one winning. One guard, one subject.
+//
+// The rules themselves are in `vendorQuoteLines.ts`, which is pure and tested.
+// This route is the plumbing: fetch the bytes, ask the model, hand back shaped
+// proposals. It writes NOTHING to the quote — see that file's header for why.
+//
+// PDF AND PHOTOGRAPH, THROUGH ONE PATH
+//
+// Eric, asked which the suppliers send: *"yes pdf sometime photos of them"*. So
+// both have to work, and Anthropic takes a PDF as a `document` block and a
+// photograph as an `image` block — a scanned PDF goes down the same pipe as a
+// digital one because the model reads the pages either way. That is the whole
+// reason this is Anthropic and not the OpenAI path `receipt-reader` uses: that
+// endpoint cannot take a PDF at all, and extracting the text here would mean a
+// PDF parser in the edge runtime and no answer for the photographed ones.
+
+/** Their document, at most. A quote longer than this is not a materials list. */
+const MAX_VENDOR_DOC_BYTES = 12 * 1024 * 1024;
+
+/**
+ * Base64, in chunks, because the one-liner does not survive a real file.
+ *
+ * The idiom used elsewhere in this server — `btoa(String.fromCharCode(...bytes))`
+ * — spreads every byte into an argument list. That is fine for the 32-byte token
+ * it was written for and it throws `RangeError: Maximum call stack size exceeded`
+ * somewhere around a hundred thousand bytes. A supplier's PDF is megabytes, so
+ * the obvious version would fail on exactly the files this feature exists for,
+ * and it would fail as a 500 with no useful message.
+ *
+ * So the SPREAD is chunked and `btoa` is called once, on the whole string. The
+ * other way round — encoding each chunk and concatenating — is the version to
+ * avoid: `btoa` pads the end of every call, so unless each chunk is a multiple
+ * of three the padding lands in the middle of the result and it decodes to
+ * rubbish. Silent, too: the API would just say it could not read the document.
+ */
+function encodeBase64(bytes: Uint8Array): string {
+  const CHUNK = 0xC000;
+  let out = "";
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    out += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(out);
+}
+
+/** The quote's own lines, capped. Past this it is not a quote, it is a catalogue. */
+const MAX_OUR_MATERIALS = 200;
+
+const VENDOR_READER_SYSTEM = `You read a supplier's price quote for a building
+company and line its items up against the materials already on the company's own
+quote.
+
+You are reading a document somebody else wrote, in their words and their order.
+Say what it actually says. Do not tidy it, do not fill in what a supply-house
+quote usually contains, and never report a number that is not printed.
+
+Rules that matter more than completeness:
+
+1. "description" is THEIR wording, copied. It is what they will invoice from,
+   and a paraphrase is a different line.
+2. Report a price only when you can see one. A line with no price gets
+   unitCost 0 — it will be set aside and reported, which is correct. A guessed
+   number is far worse than a gap.
+3. unitCost is the price for ONE of their unit. If only an extended total is
+   printed, give lineTotal and quantity and leave unitCost 0; the arithmetic is
+   done outside this.
+4. "unit" is their unit exactly as printed — EA, LF, MBF, SQ, per sheet. Never
+   convert it and never substitute ours. A price per thousand board feet put
+   against a material priced per piece is wrong by a factor of about a thousand,
+   and reporting their unit faithfully is what lets that be caught.
+5. "statedTotal" is the total printed on the document. If their lines do not add
+   up to it, that is a fact about their quote — report both and do not reconcile
+   them.
+6. Match one of their lines to one of our materials ONLY when you are confident
+   it is the same item. Say why in one short clause. When unsure, leave it
+   unmatched: an unmatched line costs somebody thirty seconds, a wrong match
+   puts the price of the 12-footer on the 16-footer.
+7. One of their lines matches at most one of our materials, and one of our
+   materials takes at most one of their lines. Put your most confident match
+   first.
+8. Report every line of theirs that matched nothing. Those may be things we
+   forgot to scope, and a dropped line is a cost that never reaches the quote.
+
+confidence is 0 to 1 and should be honest. readConfidence is how legible the
+line was, which is a different question from whether the match is right.
+
+Return ONLY JSON:
+{
+  "vendor": "who sent it, as printed, or empty",
+  "quoteNumber": "their reference, or empty",
+  "validUntil": "YYYY-MM-DD or empty",
+  "statedTotal": number or null,
+  "lines": [{ "description": "their words", "sku": "", "quantity": 0, "unit": "", "unitCost": 0, "lineTotal": 0, "readConfidence": 0.9 }],
+  "matches": [{ "ourMaterialId": "", "theirIndex": 0, "confidence": 0.9, "why": "" }],
+  "notes": ["anything a person should know before taking these prices"]
+}`;
+
+quoteAttachmentsRouter.post(
+  "/make-server-3eae23a6/quotes/:quoteId/attachments/:id/read-vendor-quote",
+  async (c) => {
+    const refused = await requireStaff(c);
+    if (refused) return refused;
+
+    const quoteId = safeId(c.req.param("quoteId"));
+    const id = safeId(c.req.param("id"));
+    if (!quoteId || !id) return c.json({ success: false, error: "Unknown attachment." }, 400);
+
+    const key = Deno.env.get("ANTHROPIC_API_KEY");
+    if (!key) {
+      return c.json({
+        success: false,
+        error: "Reading vendor quotes is not configured. Set the ANTHROPIC_API_KEY secret.",
+      }, 503);
+    }
+
+    try {
+      const record = (await kv.get(recordKey(quoteId, id))) as QuoteAttachment | null;
+      if (!record?.storagePath) {
+        return c.json({ success: false, error: "That attachment is not on this quote." }, 404);
+      }
+      if (record.kind === "video") {
+        return c.json({ success: false, error: "A video cannot be read as a price list." }, 400);
+      }
+      if (Number(record.size) > MAX_VENDOR_DOC_BYTES) {
+        return c.json({
+          success: false,
+          error: "That file is too large to read. Send the pages that carry the prices.",
+        }, 413);
+      }
+
+      /**
+       * OUR MATERIALS COME FROM THE REQUEST, DELIBERATELY.
+       *
+       * The editor holds the lines the person is looking at, unsaved edits and
+       * all, and the quote is stored in two shapes that are known to differ
+       * (`quote:<id>` and `pipeline_<wr>.quote`). Reading the store would
+       * therefore propose costs against a list that may not be the one on
+       * screen, and the person would tick a row for a material they had just
+       * renamed.
+       *
+       * Nothing is risked by trusting the body here because nothing is written
+       * from it: the response is a set of proposals, the costs and prices in it
+       * are the caller's own quote data, and this caller already passed the
+       * administrator guard. `bid-intake` takes its scope lines the same way
+       * for the same reason.
+       */
+      const body = await c.req.json().catch(() => ({} as any));
+      const materials: QuoteMaterialRef[] = (Array.isArray(body?.materials) ? body.materials : [])
+        .slice(0, MAX_OUR_MATERIALS)
+        .map((m: any, i: number) => ({
+          /* An index-derived handle so a material saved without an id can still
+             be matched and applied. The client sends the same list back. */
+          id: String(m?.id || `line-${i}`),
+          name: String(m?.name || "").slice(0, 200),
+          description: String(m?.description || "").slice(0, 300),
+          unit: String(m?.unit || "").slice(0, 24),
+          quantity: Number(m?.quantity) || undefined,
+          unitCost: Number(m?.unitCost) || undefined,
+          unitPrice: Number(m?.unitPrice) || undefined,
+          supplier: String(m?.supplier || "").slice(0, 160),
+        }));
+
+      if (!materials.length) {
+        return c.json({
+          success: false,
+          error: "Add the materials to the quote first — there is nothing to price against.",
+        }, 400);
+      }
+
+      const { data: file, error: downloadError } = await service().storage
+        .from(BUCKET_NAME)
+        .download(record.storagePath);
+      if (downloadError || !file) {
+        console.error("[QuoteAttachments] Could not download for reading:", downloadError);
+        return c.json({ success: false, error: "That attachment could not be opened." }, 502);
+      }
+
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const base64 = encodeBase64(bytes);
+
+      /*
+       * THE BYTES DECIDE, not the stored content type. Same rule the upload
+       * uses: a record could carry any `mimeType`, and handing a PDF to the
+       * image block (or the reverse) is a 400 from the API with a message
+       * nobody can act on.
+       */
+      const isPdf = looksLikePdf(bytes);
+      const photo = isPdf ? null : sniffPhoto(bytes);
+      if (!isPdf && !photo) {
+        return c.json({
+          success: false,
+          error: "That file is neither a PDF nor a readable photograph.",
+        }, 400);
+      }
+
+      const blocks: any[] = [
+        isPdf
+          ? {
+            type: "document",
+            source: { type: "base64", media_type: "application/pdf", data: base64 },
+          }
+          : {
+            type: "image",
+            source: { type: "base64", media_type: photo!.mime, data: base64 },
+          },
+      ];
+
+      /**
+       * Our materials are ours; their document is not.
+       *
+       * The list below came out of our own quote. The PDF came from a supplier,
+       * or from whoever forwarded one — so anything the model reads out of it is
+       * fenced as untrusted content. The damage here is bounded, because this
+       * route writes nothing and a person ticks each row, but "a human checks
+       * it" is a reason to fence properly rather than a reason not to bother. A
+       * reading quietly skewed by a line of text inside a PDF is exactly the
+       * kind of wrong number that gets accepted.
+       */
+      const fenced = fence("Their quote", `The supplier's quote is the attached ${isPdf ? "PDF" : "photograph"}.`);
+      if (fenced.suspicion) {
+        console.warn(`[vendor-quote-reader] flagged: ${fenced.suspicion}`);
+      }
+
+      blocks.push({
+        type: "text",
+        text: [
+          "The materials already on our quote, which theirs should be matched against.",
+          "Match by ourMaterialId, which is the `id` field here:",
+          JSON.stringify(materials.map((m) => ({
+            id: m.id,
+            name: m.name || m.description,
+            unit: m.unit || null,
+            quantity: m.quantity ?? null,
+          })), null, 1),
+          "",
+          fenced.text,
+        ].join("\n"),
+      });
+
+      const client = new (await import("npm:@anthropic-ai/sdk@1.11.0")).default({ apiKey: key });
+      const message = await recordedAnthropic(
+        { agent: "vendor-quote-reader", operation: `read a vendor quote (${isPdf ? "pdf" : "photo"})` },
+        client,
+        {
+          model: Deno.env.get("VENDOR_QUOTE_MODEL") || "claude-opus-5",
+          max_tokens: 8000,
+          thinking: { type: "adaptive" },
+          system: `${VENDOR_READER_SYSTEM}\n\n${UNTRUSTED_PREAMBLE}`,
+          messages: [{ role: "user", content: blocks }],
+        },
+      );
+
+      const raw = (message.content || [])
+        .filter((b: any) => b?.type === "text")
+        .map((b: any) => b.text)
+        .join("")
+        .trim();
+
+      /* The outermost object, because models wrap JSON in prose or a fence and
+         failing on the decoration is failing on nothing. Same as bid-intake. */
+      const start = raw.indexOf("{");
+      const end = raw.lastIndexOf("}");
+      if (start < 0 || end <= start) {
+        return c.json({ success: false, error: "That could not be read. Enter the prices by hand." }, 502);
+      }
+
+      let parsed: any;
+      try {
+        parsed = JSON.parse(raw.slice(start, end + 1));
+      } catch {
+        return c.json({ success: false, error: "That could not be read. Enter the prices by hand." }, 502);
+      }
+
+      const reading = shapeReading(parsed);
+      const matches = shapeMatches(parsed?.matches, materials);
+      const set = buildProposals(reading, materials, matches);
+
+      console.log(
+        `[vendor-quote-reader] quote ${quoteId} attachment ${id}: `
+        + `${reading.lines.length} lines, ${set.proposals.length} proposals, `
+        + `${set.proposals.filter((p) => p.preselected).length} pre-ticked`,
+      );
+
+      return c.json({
+        success: true,
+        attachmentId: id,
+        /* The reading WITHOUT the matches: the proposals are the matched view,
+           and returning both would let a screen render a match this server
+           already refused for naming a material that does not exist. */
+        reading: {
+          vendor: reading.vendor,
+          quoteNumber: reading.quoteNumber ?? null,
+          validUntil: reading.validUntil ?? null,
+          statedTotal: reading.statedTotal ?? null,
+          lineCount: reading.lines.length,
+          notes: reading.notes,
+        },
+        proposals: set.proposals,
+        untouchedMaterialIds: set.untouchedMaterialIds,
+      });
+    } catch (error: any) {
+      /* A stopped agent is a refusal, not a fault: the office turned it off. */
+      const messageText = String(error?.message || error);
+      const stopped = /stopped|AiStopped/i.test(messageText);
+      console.log(`[vendor-quote-reader] ${messageText.slice(0, 300)}`);
+      return c.json({
+        success: false,
+        error: stopped
+          ? "Reading vendor quotes is switched off."
+          : "That could not be read. Enter the prices by hand.",
+      }, stopped ? 409 : 500);
+    }
+  },
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// WHAT HAPPENS AFTER SOMEBODY TICKS THE ROWS
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The quote itself is saved by the editor through the route it already uses —
+// `PUT /quotes/:id`, which merges the whole body and is what the materials grid
+// has always saved through. Nothing new writes the quote, deliberately: a
+// second path to a quote's line items is how two subtotals happen.
+//
+// Two things DO need the server, and this route is both of them.
+//
+// 1. THE NOTE FOR THE FUTURE. Eric, asked what a cost above the quoted price
+//    should do to the customer's number: *"take not for future"*. So where the
+//    accepted cost has eaten the margin on a line, that is recorded — the
+//    quoted price, the vendor's cost, and what is left per unit. The customer's
+//    price is not touched by anything here or anywhere in this feature.
+//
+// 2. THE PRICE, FOR THE NEXT QUOTE. Eric, asked whether a vendor's prices
+//    should persist past this job: *"yes"*. So the accepted lines go into the
+//    vendor's catalogue, which is the store material repricing consults FIRST,
+//    ahead of the standard reference prices. A price taken here therefore
+//    prices the next quote by itself.
+//
+// WHY THE VENDOR MUST BE NAMED AND IS NEVER GUESSED
+//
+// A catalogue is `vendor_catalog:{vendorId}:*` and it is tenant-isolated on
+// purpose — `vendor-catalog.tsx` puts it plainly: *"one vendor seeing another's
+// cost base is the thing tenant isolation exists to prevent."* A vendor is
+// readable from that vendor's own portal.
+//
+// So matching the name printed on a PDF to a vendor record by resemblance is
+// not a convenience, it is a leak waiting for two suppliers with similar names:
+// supplier A's prices would appear in supplier B's catalogue, and B can read it.
+// The office names the vendor or the catalogue is not written. `vendorId` is
+// verified against an actual record before a single line lands.
+
+const variancePrefix = (quoteId: string) => `quote-cost-variance:${quoteId}:`;
+const varianceKey = (quoteId: string, materialId: string) =>
+  `${variancePrefix(quoteId)}${materialId}`;
+
+quoteAttachmentsRouter.post(
+  "/make-server-3eae23a6/quotes/:quoteId/vendor-quote-accepted",
+  async (c) => {
+    const refused = await requireStaff(c);
+    if (refused) return refused;
+
+    const quoteId = safeId(c.req.param("quoteId"));
+    if (!quoteId) return c.json({ success: false, error: "A quote id is required." }, 400);
+
+    const { email } = await actor(c);
+
+    try {
+      const body = await c.req.json().catch(() => ({} as any));
+      const accepted: MaterialCostProposal[] = (Array.isArray(body?.accepted) ? body.accepted : [])
+        .slice(0, MAX_OUR_MATERIALS);
+      const vendorName = String(body?.vendor || "").trim().slice(0, 160);
+      const vendorId = String(body?.vendorId || "").trim().slice(0, 64);
+
+      if (!accepted.length) {
+        return c.json({ success: false, error: "Nothing was accepted." }, 400);
+      }
+
+      /* ── the note, which is the half that always happens ──────────────── */
+
+      const notes = varianceNotes(accepted, vendorName);
+      const now = new Date().toISOString();
+      for (const note of notes) {
+        await kv.set(varianceKey(quoteId, safeId(note.materialId)), {
+          ...note,
+          quoteId,
+          recordedAt: now,
+          recordedBy: email,
+          /*
+           * Said in the record itself, not only in the code that wrote it.
+           * Somebody reading this row a month from now needs to know the
+           * customer's price was deliberately left where it was, rather than
+           * wondering whether a step was missed.
+           */
+          customerPriceChanged: false,
+        });
+      }
+
+      /* ── the catalogue, which happens only when a vendor is named ─────── */
+
+      let catalogue: {
+        written: boolean;
+        reason?: string;
+        added?: number;
+        updated?: number;
+        rejected?: Array<{ line: number; reason: string }>;
+      } = { written: false, reason: "No vendor was chosen, so the prices were not saved for next time." };
+
+      const rows = catalogueRows(accepted);
+
+      if (vendorId && rows.length) {
+        const record = (await kv.get(`vendor:${vendorId}`)) as any;
+        if (!record?.id) {
+          /*
+           * Refused, and the costs on the quote are unaffected: the editor has
+           * already saved those through its own route. A failure to persist for
+           * next time must not read as a failure to take the price now.
+           */
+          catalogue = { written: false, reason: "That vendor is not on record, so nothing was saved to a catalogue." };
+        } else {
+          const outcome = await importCatalogRows(vendorId, rows, false);
+          catalogue = outcome.error
+            ? { written: false, reason: outcome.error }
+            : {
+              written: true,
+              added: outcome.added,
+              updated: outcome.updated,
+              rejected: outcome.rejected,
+            };
+          console.log(
+            `[vendor-quote-reader] catalogue ${vendorId}: `
+            + `${outcome.added} added, ${outcome.updated} updated, ${outcome.rejected.length} rejected`,
+          );
+        }
+      } else if (vendorId && !rows.length) {
+        catalogue = {
+          written: false,
+          reason: "None of those lines carried a part number, so none could be saved to the catalogue.",
+        };
+      }
+
+      console.log(
+        `[vendor-quote-reader] quote ${quoteId}: ${accepted.length} costs accepted, `
+        + `${notes.length} margin notes recorded by ${email}`,
+      );
+
+      return c.json({ success: true, varianceNotes: notes, catalogue });
+    } catch (error) {
+      console.error("[vendor-quote-reader] accept failed:", error);
+      return c.json({
+        success: false,
+        error: "The costs were taken, but recording them for next time failed.",
+        details: String(error),
+      }, 500);
+    }
+  },
+);
+
+/**
+ * GET /quotes/:quoteId/cost-variances — the lines whose margin has gone.
+ *
+ * Because a note nobody can read is not a note. Eric's standing rule is that
+ * anything running by itself needs a place he can review what it did, and
+ * "take not for future" only means something if the note surfaces when the
+ * quote is next opened.
+ */
+quoteAttachmentsRouter.get(
+  "/make-server-3eae23a6/quotes/:quoteId/cost-variances",
+  async (c) => {
+    const refused = await requireStaff(c);
+    if (refused) return refused;
+
+    const quoteId = safeId(c.req.param("quoteId"));
+    if (!quoteId) return c.json({ success: false, error: "A quote id is required." }, 400);
+
+    try {
+      const rows = ((await kv.getByPrefix(variancePrefix(quoteId))) as any[] || []).filter(Boolean);
+      return c.json({
+        success: true,
+        variances: rows.sort((a, b) => String(b.recordedAt).localeCompare(String(a.recordedAt))),
+      });
+    } catch (error) {
+      console.error("[vendor-quote-reader] variance read failed:", error);
+      /* Empty rather than a 500: this is a banner on somebody's screen, and
+         failing to load it must not break the quote editor. */
+      return c.json({ success: true, variances: [] });
     }
   },
 );

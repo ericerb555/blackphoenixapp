@@ -8301,7 +8301,10 @@ app.delete('/make-server-3eae23a6/suppliers/:id', async (c) => {
 // ── Supplier RFQs ────────────────────────────────────────────────────────────
 // An RFQ goes out to several suppliers; each reply is a quote on the same
 // record, so comparing bids never needs a second lookup.
-registerFieldOpsCollection('supplier-rfqs', 'supplier_rfq:', 'rfq');
+/* What suppliers quote us is not a public list — see the guard note on the
+   registrar. `requireSupplierStaff` is the same gate the quote and award
+   routes below already use. */
+registerFieldOpsCollection('supplier-rfqs', 'supplier_rfq:', 'rfq', 'createdAt', requireSupplierStaff);
 
 app.post('/make-server-3eae23a6/supplier-rfqs/:id/quote', async (c) => {
   const refused = await requireSupplierStaff(c);
@@ -8370,7 +8373,8 @@ app.post('/make-server-3eae23a6/supplier-rfqs/:id/award', async (c) => {
 });
 
 // ── Supplier Audits ──────────────────────────────────────────────────────────
-registerFieldOpsCollection('supplier-audits', 'supplier_audit:', 'audit', 'auditDate');
+/* Same reasoning: an audit of a supplier is our assessment of them. */
+registerFieldOpsCollection('supplier-audits', 'supplier_audit:', 'audit', 'auditDate', requireSupplierStaff);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STUDIO RECENT PROJECTS — the Project Selector's "recently opened" rail.
@@ -9352,10 +9356,42 @@ async function loadFieldOps(prefix: string, sortKey = 'createdAt'): Promise<any[
     .sort((a: any, b: any) => String(b?.[sortKey] || '').localeCompare(String(a?.[sortKey] || '')));
 }
 
-function registerFieldOpsCollection(route: string, prefix: string, idPrefix: string, sortKey = 'createdAt') {
+/**
+ * `guard` ADDED 2026-12-08, because two of these are not plain owner lists.
+ *
+ * The comment above says "plain owner-managed lists", and for job sites,
+ * weather alerts, delays, schedule changes, waste and dump runs that is true.
+ * It is NOT true of `supplier-rfqs` and `supplier-audits`, which were
+ * registered here later and carry what suppliers quote us.
+ *
+ * Nothing in these handlers checked anything. The auth wall gives an unlisted
+ * route tier `user`, which is ANY signed-in account — and every portal
+ * customer, tenant, vendor and subcontractor is a signed-in account. So a
+ * tenant could read the price every supplier quoted on every RFQ, and a
+ * competing vendor could read it too.
+ *
+ * Eric's standing instruction: "i dont want my buisness to be leaked out of
+ * this app." A supplier's price base is exactly that.
+ *
+ * Passed per collection rather than applied to all six, because widening the
+ * guard on waste entries and job sites is a separate question with its own
+ * callers to check — and a change that quietly locks a working screen out is
+ * how a security fix becomes a rollback.
+ */
+function registerFieldOpsCollection(
+  route: string,
+  prefix: string,
+  idPrefix: string,
+  sortKey = 'createdAt',
+  guard?: (c: any) => Promise<Response | null>,
+) {
   const base = `/make-server-3eae23a6/${route}`;
 
   app.get(base, async (c) => {
+    if (guard) {
+      const refused = await guard(c);
+      if (refused) return refused;
+    }
     try {
       // Returned as a bare array — that's what every caller of these
       // collections already expects.
@@ -9367,6 +9403,10 @@ function registerFieldOpsCollection(route: string, prefix: string, idPrefix: str
   });
 
   app.post(base, async (c) => {
+    if (guard) {
+      const refused = await guard(c);
+      if (refused) return refused;
+    }
     try {
       const body = await c.req.json();
       const id = String(body.id || fieldOpsId(idPrefix));
@@ -9389,6 +9429,10 @@ function registerFieldOpsCollection(route: string, prefix: string, idPrefix: str
   });
 
   app.put(`${base}/:id`, async (c) => {
+    if (guard) {
+      const refused = await guard(c);
+      if (refused) return refused;
+    }
     try {
       const id = c.req.param('id');
       const existing = (await kv.get(`${prefix}${id}`)) as any;
@@ -9406,6 +9450,10 @@ function registerFieldOpsCollection(route: string, prefix: string, idPrefix: str
   });
 
   app.delete(`${base}/:id`, async (c) => {
+    if (guard) {
+      const refused = await guard(c);
+      if (refused) return refused;
+    }
     try {
       await kv.del(`${prefix}${c.req.param('id')}`);
       return c.json({ success: true });

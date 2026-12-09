@@ -10,9 +10,9 @@ import {
   Shield, Plus, X, Save, Trash2, AlertCircle, Loader2, CheckCircle,
   AlertTriangle, TrendingUp,
 } from 'lucide-react';
-import { publicAnonKey } from '../../utils/supabase/info';
 import { toast } from 'sonner';
 import { API_BASE_URL } from '../../lib/apiConfig';
+import { authedHeaders } from '../../utils/authHeaders';
 
 const API_BASE = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -58,10 +58,27 @@ const STATUS_STYLES: Record<string, string> = {
   failed: 'bg-red-600/20 text-red-400',
 };
 
-const authHeaders = {
-  Authorization: `Bearer ${publicAnonKey}`,
-  'Content-Type': 'application/json',
-};
+/**
+ * EVERY CALL HERE WAS 401, AND HAD BEEN SINCE THE AUTH WALL WENT UP.
+ *
+ * It sent `publicAnonKey` as the bearer token — the publishable key that ships
+ * inside the browser bundle. The auth wall in `index.tsx` resolves an actor
+ * from the token and these routes fall through to tier `user`, so an anon key
+ * is not signed in and the answer was `{"success":false,"error":"Sign in
+ * required."}` on every load. Proved against production on 2026-12-08 with
+ * that key: HTTP 401.
+ *
+ * So this panel never loaded for anybody, and the failure LOOKED like an empty
+ * list rather than a refusal.
+ *
+ * `authedHeaders()` is what the rest of the app uses, and it throws when there
+ * is no session instead of falling back to the anon key — which is the right
+ * behaviour on a route carrying supplier pricing. Its own note says why:
+ * a silent fallback turns "you are not signed in" into a 401 further down that
+ * reads like a bug in the page.
+ *
+ * Async, so every call site awaits it. That is the whole of the change.
+ */
 
 /** Mean of whichever of the five-point scores were actually filled in. */
 function overallScore(audit: Audit): number | null {
@@ -91,7 +108,7 @@ export function SupplierAuditTab({ suppliers }: { suppliers: AuditSupplierOption
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/supplier-audits`, { headers: authHeaders });
+      const res = await fetch(`${API_BASE}/supplier-audits`, { headers: await authedHeaders() });
       if (!res.ok) {
         const detail = await res.text();
         throw new Error(`Could not load supplier audits (${res.status}): ${detail.slice(0, 200)}`);
@@ -175,7 +192,7 @@ export function SupplierAuditTab({ suppliers }: { suppliers: AuditSupplierOption
       };
       const res = await fetch(
         editingId ? `${API_BASE}/supplier-audits/${editingId}` : `${API_BASE}/supplier-audits`,
-        { method: editingId ? 'PUT' : 'POST', headers: authHeaders, body: JSON.stringify(payload) },
+        { method: editingId ? 'PUT' : 'POST', headers: await authedHeaders(), body: JSON.stringify(payload) },
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `Server returned ${res.status}`);
@@ -195,7 +212,7 @@ export function SupplierAuditTab({ suppliers }: { suppliers: AuditSupplierOption
     if (!window.confirm('Delete this audit record? This cannot be undone.')) return;
     try {
       const res = await fetch(`${API_BASE}/supplier-audits/${audit.id}`, {
-        method: 'DELETE', headers: authHeaders,
+        method: 'DELETE', headers: await authedHeaders(),
       });
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
       toast.success('Audit deleted');

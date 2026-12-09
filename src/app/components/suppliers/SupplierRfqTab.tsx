@@ -11,9 +11,9 @@ import {
   MessageSquare, Plus, X, Save, Trash2, Award, DollarSign,
   Clock, AlertCircle, CheckCircle, Loader2,
 } from 'lucide-react';
-import { publicAnonKey } from '../../utils/supabase/info';
 import { toast } from 'sonner';
 import { API_BASE_URL } from '../../lib/apiConfig';
+import { authedHeaders } from '../../utils/authHeaders';
 
 const API_BASE = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -56,10 +56,27 @@ const STATUS_STYLES: Record<string, string> = {
 const money = (n: number) =>
   `$${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-const authHeaders = {
-  Authorization: `Bearer ${publicAnonKey}`,
-  'Content-Type': 'application/json',
-};
+/**
+ * EVERY CALL HERE WAS 401, AND HAD BEEN SINCE THE AUTH WALL WENT UP.
+ *
+ * It sent `publicAnonKey` as the bearer token — the publishable key that ships
+ * inside the browser bundle. The auth wall in `index.tsx` resolves an actor
+ * from the token and these routes fall through to tier `user`, so an anon key
+ * is not signed in and the answer was `{"success":false,"error":"Sign in
+ * required."}` on every load. Proved against production on 2026-12-08 with
+ * that key: HTTP 401.
+ *
+ * So this panel never loaded for anybody, and the failure LOOKED like an empty
+ * list rather than a refusal.
+ *
+ * `authedHeaders()` is what the rest of the app uses, and it throws when there
+ * is no session instead of falling back to the anon key — which is the right
+ * behaviour on a route carrying supplier pricing. Its own note says why:
+ * a silent fallback turns "you are not signed in" into a 401 further down that
+ * reads like a bug in the page.
+ *
+ * Async, so every call site awaits it. That is the whole of the change.
+ */
 
 export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }) {
   const [rfqs, setRfqs] = useState<Rfq[]>([]);
@@ -79,7 +96,7 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/supplier-rfqs`, { headers: authHeaders });
+      const res = await fetch(`${API_BASE}/supplier-rfqs`, { headers: await authedHeaders() });
       if (!res.ok) {
         const detail = await res.text();
         throw new Error(`Could not load RFQs (${res.status}): ${detail.slice(0, 200)}`);
@@ -122,7 +139,7 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
     try {
       const res = await fetch(`${API_BASE}/supplier-rfqs`, {
         method: 'POST',
-        headers: authHeaders,
+        headers: await authedHeaders(),
         body: JSON.stringify({ ...form, title: form.title.trim(), status: 'open', quotes: [] }),
       });
       const data = await res.json().catch(() => ({}));
@@ -154,7 +171,7 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
     try {
       const res = await fetch(`${API_BASE}/supplier-rfqs/${quoteFor.id}/quote`, {
         method: 'POST',
-        headers: authHeaders,
+        headers: await authedHeaders(),
         body: JSON.stringify({
           supplierId: quoteForm.supplierId,
           supplierName: supplierName(quoteForm.supplierId),
@@ -181,7 +198,7 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
     try {
       const res = await fetch(`${API_BASE}/supplier-rfqs/${rfq.id}/award`, {
         method: 'POST',
-        headers: authHeaders,
+        headers: await authedHeaders(),
         body: JSON.stringify({ supplierId }),
       });
       const data = await res.json().catch(() => ({}));
@@ -199,7 +216,7 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
     try {
       const res = await fetch(`${API_BASE}/supplier-rfqs/${rfq.id}`, {
         method: 'DELETE',
-        headers: authHeaders,
+        headers: await authedHeaders(),
       });
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
       toast.success('RFQ deleted');

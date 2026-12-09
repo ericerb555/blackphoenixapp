@@ -13702,3 +13702,204 @@ taking whichever field is present.
 - **The entry's rate is still editable afterwards**, which is right: Eric's
   rule is that records stay correctable. Defaulting it from the person does not
   change that.
+
+---
+
+# PLAN — a vendor's quote updates the materials on ours
+
+Eric, 2026-12-08: *"when a quote is started and i edit i should be able to add
+a venders quote to update materials pricing and the ai assistant should be able
+to read it and update materials"*
+
+## What already exists, so none of it gets built twice
+
+| piece | state |
+|---|---|
+| **Attaching the vendor's PDF to a quote** | **done today.** `QuoteAttachmentsPanel` takes PDFs, private bucket, signed links |
+| A model reading a document into a form | `receipt-reader` on `/job-financials/read-receipt` — the pattern to copy |
+| Materials on a quote | `QuoteLikeMaterial { name, unit, quantity, unitCost, unitPrice }` |
+| Supplier price gathering | `SupplierRfqTab` — RFQ out, replies in. **Typed by hand, one amount, no line items, no document** |
+| Vendor catalogues | the materials hub |
+
+So the missing piece is narrow: **read the attached PDF into line items, match
+them to the quote's materials, and let Eric apply.** The upload, the storage,
+the signing and the agent plumbing are all already there.
+
+## The field that decides the whole design
+
+`unitCost` is what WE pay. `unitPrice` is what the CUSTOMER is charged. They
+are separate fields on the same material and the rules differ:
+
+- [[customers-never-see-our-discounted-pricing]] — a customer may see a
+  vendor's own price, never the rate we negotiated
+- [[price-at-market-average-plus-ten-percent]] — our price comes from the
+  market, not from our cost
+- [[purchase-order-total-is-vendor-cost]] — the PO is what we pay
+
+**So a vendor quote updates `unitCost` and must not silently rewrite
+`unitPrice`.** Overwriting both from one PDF would quietly hand the customer
+our negotiated rate, or re-price the job off cost instead of off the market.
+That is the one mistake this feature could make that nobody would notice until
+a margin was wrong.
+
+## The shape
+
+1. **Attach the vendor quote** — works today, no change.
+2. **"Read this vendor quote"** on the attachment. New agent
+   `vendor-quote-reader`, declared in `agentRegistry.ts` at the same time, not
+   after — twelve agents are already undeclared and that is a known debt.
+3. It returns line items: `{ description, quantity, unit, unitCost, sku? }`
+   plus `{ vendor, quoteNumber, validUntil, total }`.
+4. **Matched, then PROPOSED — never applied.** Each vendor line is matched to
+   a material already on the quote by name, and shown as a row: what the quote
+   says now, what the vendor says, and the difference. Eric ticks the ones to
+   take.
+5. Applying writes `unitCost` only, through the server, and recomputes nothing
+   about the customer price without saying so.
+
+## Why proposed and not automatic
+
+Eric asked for it to "update materials", and this still does — on his word
+rather than on the model's. Three reasons, all from things already written
+down:
+
+- `receipt-reader`'s own rule: *"ONLY WHAT IS STILL EMPTY. A correction already
+  typed outranks the photograph every time — that is the whole safety of this
+  feature."*
+- [[the-quote-editor-is-erics-desk]] — actions there drive server state, and a
+  silent model edit to a priced quote is the opposite of that
+- `agentRegistry` deliberately refuses `delegable` to anything that writes a
+  cost, because a model deciding what a document says is a number that lands
+  in a budget
+
+A model that misreads one line of a PDF and writes it straight into a signed
+quote is a wrong margin nobody sees. One extra tick is cheap.
+
+## The genuinely hard part: matching
+
+A vendor writes "SYP 2X10-16 PT GC" where the quote says "2x10 pressure
+treated joist, 16ft". Name matching will be imperfect, so:
+
+- a confident match pre-ticks; an uncertain one shows but does not
+- an unmatched vendor line is offered as a NEW material rather than dropped
+  silently — a dropped line is a cost that never reaches the quote
+- a quote material with no vendor line is left exactly alone and said so
+
+## Open questions — these change the build
+
+1. **A vendor quote arrives for a job, or for a vendor?** If prices should
+   persist into the materials hub for the next quote too, that is a second
+   write and wants deciding now rather than retrofitting.
+2. **When cost rises, what happens to the customer price?** Per
+   [[price-at-market-average-plus-ten-percent]] it should not simply follow
+   cost — but a cost above the quoted price needs flagging, loudly.
+3. **Scanned or digital?** A digital PDF has extractable text; a photographed
+   one needs vision and is markedly less reliable. Worth knowing which the
+   suppliers actually send.
+4. **Should this feed the RFQ comparison** in `SupplierRfqTab`, which today
+   holds one typed amount per supplier? Reading line items would make that
+   table far more useful, but it is a separate surface.
+
+## What it deliberately will not do
+
+- Not touch `unitPrice` without being told to.
+- Not write to the materials hub in the first cut — see question 1.
+- Not auto-apply on upload.
+- Not build a second attachment path: it reads the PDF already on the quote.
+
+## Eric's answers, 2026-12-08 — "1 yes, 2 take not for future, 3 yes pdf sometime photos of them, 4 yes"
+
+1. **Yes** — prices persist past this job. They go into `vendor_catalog:*`,
+   which is the store material repricing consults FIRST, so a price taken here
+   prices the next quote by itself.
+2. **"take not for future"** — take the cost, record the squeeze, leave the
+   customer's price alone. `varianceNotes()` is that record.
+3. **Yes, both** — digital PDFs and photographs of them, so the reader needs a
+   document path and a vision path.
+4. **Yes** — feed the `SupplierRfqTab` comparison too.
+
+## TWO THINGS THE SURVEY ABOVE MISSED
+
+Worth writing down, because the table at the top of this plan was supposed to
+prevent exactly this and did not.
+
+- **`bid-intake.tsx` already existed** and already does 70% of the reading:
+  fenced untrusted content, Anthropic with images, outermost-JSON parse,
+  defensive shaping, confidence, both-directions reporting, and the rule that a
+  match naming a line we do not have is refused. It reads SUBCONTRACTOR bids
+  against SCOPE lines, which is a different subject from vendor materials
+  against `unitCost` — so this is a second reader, but it copied the reasoning
+  rather than re-deriving it, and `bid-intake` is where to look first next time.
+  It still cannot take a PDF: `splitDataUri` is `image/` only.
+- **`selectVendorAlternative` in the quote editor** already wrote exactly the
+  shape needed — `supplier`, `unitCost`, `totalCost` on one material. The new
+  `applyVendorCosts` is that in one pass over several, and says why a loop of
+  `updateMaterial` would have silently applied one cost out of five.
+
+## BUILT, 2026-12-08
+
+| piece | where |
+|---|---|
+| The rules, pure and tested | `supabase/functions/server/vendorQuoteLines.ts` |
+| 20 tests on those rules | `tests/vendorQuoteLines.test.ts` |
+| 8 tests on the guards | `tests/vendorQuoteReadIsGuarded.test.ts` |
+| The reading route | `POST /quotes/:quoteId/attachments/:id/read-vendor-quote` |
+| The record + catalogue write | `POST /quotes/:quoteId/vendor-quote-accepted` |
+| The margin notes, readable | `GET /quotes/:quoteId/cost-variances` |
+| The review screen | `src/app/components/quotes/VendorQuotePrices.tsx` |
+| The button, behind `canPrice` | `QuoteAttachmentsPanel` |
+| The one-pass applier | `applyVendorCosts` in `QuoteToContractEditor` |
+| The agent, declared with the route | `vendor-quote-reader` in `agentRegistry.ts` |
+
+Decisions taken while building, each for a reason in the file that holds it:
+
+- **Anthropic, not the OpenAI path `receipt-reader` uses.** That endpoint cannot
+  take a PDF at all; a `document` block handles digital and scanned pages alike,
+  so question 3 needs one call site rather than a PDF parser in the edge runtime.
+- **Our materials come from the REQUEST, not the store.** The editor holds the
+  lines the person is looking at, unsaved edits and all, and the quote is stored
+  in two shapes that are known to differ. Nothing is written from the body.
+- **The quote is saved by the route it always was.** `PUT /quotes/:id`. No second
+  writer of a quote's line items.
+- **A unit mismatch is never pre-ticked.** A price per thousand board feet
+  against a material priced per piece is wrong by a factor of a thousand and
+  looks like a price. `normaliseUnit` compares them.
+- **A vendor is named, never guessed, before any catalogue write.** Catalogues
+  are tenant-isolated and a vendor reads their own from their portal, so
+  resembling a name would put supplier A's prices where supplier B can read
+  them. `vendorId` is verified against a `vendor:` record.
+- **`importCatalogRows` was EXPORTED rather than copied.** Third caller, same
+  validation, same SKU matching, same ceiling.
+
+### Found while building, and fixed: the supplier tabs were 401 on every load
+
+`SupplierRfqTab` and `SupplierAuditTab` both sent `publicAnonKey` as the bearer
+token — the publishable key in the browser bundle. These routes fall through the
+auth wall to tier `user`, so an anon key is not signed in. **Proved against
+production with that key: HTTP 401, `{"success":false,"error":"Sign in
+required."}`.** So neither panel had ever loaded for anybody, and it presented
+as an empty list rather than a refusal.
+
+Not a leak — the wall held, which is the good half of the news. Both now use
+`authedHeaders()`, which throws on no session rather than falling back to the
+anon key.
+
+## STILL TO DO — question 4, the RFQ comparison
+
+The reader and its rules are reusable as they stand; what the RFQ surface does
+not have is anywhere to put a document. Today a reply is four fields typed by
+hand (`supplierId`, `amount`, `leadTime`, `notes`) on `supplier_rfq:*`, with no
+line items and no attachment path at all.
+
+So this needs, in order:
+
+1. An attachment path on an RFQ — or a reply that borrows one from a quote.
+2. `lines?: VendorQuoteLine[]` on the stored reply, and `amount` defaulting
+   from `statedTotal` rather than being typed.
+3. The comparison table rendering line items, which is the point of question 4:
+   today it compares one number per supplier.
+
+**Deliberately not started in the same change as the above.** It is a separate
+surface with its own store shape, and bundling it with the auth repair and the
+core feature would make one commit nobody can review.
+

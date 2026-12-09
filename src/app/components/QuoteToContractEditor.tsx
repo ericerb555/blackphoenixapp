@@ -3737,6 +3737,59 @@ export function QuoteToContractEditor({
     });
   };
 
+  /**
+   * Take the costs read off a supplier's quote, all in one pass.
+   *
+   * Eric, 2026-12-08: *"when a quote is started and i edit i should be able to
+   * add a venders quote to update materials pricing and the ai assistant should
+   * be able to read it and update materials"*
+   *
+   * ONE PASS, NOT A LOOP OF `updateMaterial`. Each `updateMaterial` call reads
+   * `editedQuote` from the closure and hands the whole quote to
+   * `recalculateTotals`, so calling it five times in a row would have four of
+   * the five writing a quote built from the state as it was before any of them
+   * ran — and the last one would win, leaving a single cost applied out of five
+   * with no error anywhere. This maps once and recalculates once.
+   *
+   * COST ONLY. `supplier`, `unitCost` and the line's `totalCost` — exactly what
+   * `selectVendorAlternative` above changes when somebody picks a different
+   * vendor by hand, because it is the same decision arriving a different way.
+   * `unitPrice` is NOT in this function and must not be added to it: what the
+   * customer is charged comes from the market, not from what we pay, and the
+   * server cannot even propose one (see `vendorQuoteLines.ts`).
+   */
+  const applyVendorCosts = (
+    accepted: Array<{ materialId: string; unitCost: number; supplier: string }>,
+  ) => {
+    if (!editedQuote || !accepted.length) return;
+
+    const byId = new Map(accepted.map((a) => [a.materialId, a]));
+    let changed = 0;
+
+    const updated = (editedQuote.materials || []).map((m, i) => {
+      /* The same handle the panel and the server used, derived the same way, so
+         a material saved without an id still resolves. */
+      const handle = String((m as any).id || `line-${i}`);
+      const take = byId.get(handle);
+      if (!take) return m;
+      changed++;
+      const quantity = Number(m.quantity) || 0;
+      return {
+        ...m,
+        unitCost: take.unitCost,
+        totalCost: quantity * take.unitCost,
+        ...(take.supplier ? { supplier: take.supplier } : {}),
+      };
+    });
+
+    if (!changed) {
+      toast.error('Those costs no longer match the materials on this quote.');
+      return;
+    }
+
+    recalculateTotals({ ...editedQuote, materials: updated });
+  };
+
   // Materials Hub Integration Functions
   const searchMaterialsHub = () => {
     const results = materialsHubService.searchMaterials(materialsHubSearch, {
@@ -6130,7 +6183,16 @@ export function QuoteToContractEditor({
               */}
               <QuoteAttachmentsPanel
                 quoteId={workRequest.id}
-                hint="Site photos, measurements, a walkthrough clip. Staff only — these are not sent to the customer with the estimate."
+                hint="Site photos, measurements, a walkthrough clip, a supplier's quote. Staff only — these are not sent to the customer with the estimate."
+                /*
+                 * The materials, so a supplier's quote attached here can be
+                 * read into them. Passed only in EDIT MODE: applying a cost to
+                 * a quote nobody is editing would change figures behind the
+                 * back of whoever is reading it, and `applyVendorCosts` writes
+                 * to `editedQuote`, which only exists while editing.
+                 */
+                materials={editMode ? (editedQuote?.materials as any[]) : undefined}
+                onApplyCosts={editMode ? applyVendorCosts : undefined}
               />
 
               {/* Materials Section */}

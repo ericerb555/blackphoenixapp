@@ -284,6 +284,19 @@ export const AGENTS: readonly DeclaredAgent[] = [
       + 'says is a number that lands in a budget. A person presses the button.',
   },
   {
+    agent: 'vendor-quote-reader', domain: 'money',
+    does: "Reads a supplier's quote — PDF or a photograph of one — into proposed "
+      + "material costs on ours, matched line by line.",
+    route: '/quotes/:quoteId/attachments/:id/read-vendor-quote',
+    ui: ['QuoteAttachmentsPanel'], state: 'live',
+    note: 'Declared with the route rather than after it. NOT delegable, for a stronger '
+      + 'reason than receipt-reader: it reads what WE PAY and sits beside what the CUSTOMER '
+      + 'is charged, and those are separate fields on one material. It can only ever propose '
+      + 'a unitCost — see vendorQuoteLines.ts, where a test holds the file to that — and a '
+      + 'person ticks each row. A model allowed to run this unattended could re-price a '
+      + 'signed quote off cost instead of off the market.',
+  },
+  {
     agent: 'design-assistant', domain: 'design',
     does: 'Answers questions inside the design centre about the model being built.',
     route: '/design-assistant/ask', ui: ['DesignAssistant', 'AIDiagnosticsCenter'], state: 'live',

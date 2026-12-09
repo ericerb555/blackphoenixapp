@@ -28,11 +28,14 @@
  * quote — see `quoteAttachments.ts`.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Loader2, Trash2, Video as VideoIcon, Image as ImageIcon, AlertCircle, FileText } from 'lucide-react';
+import { Camera, Loader2, Trash2, Video as VideoIcon, Image as ImageIcon, AlertCircle, FileText, FileSearch } from 'lucide-react';
 import { toast } from 'sonner';
 import { authedHeaders } from '../../utils/authHeaders';
 import { supabase } from '../../lib/supabase';
 import { API_BASE_URL } from '../../lib/apiConfig';
+/* Reading a supplier's prices off an attachment. Only rendered when the caller
+   passes the quote's materials — see `materials` on the props below. */
+import { VendorQuotePrices, type AcceptedCost } from './VendorQuotePrices';
 
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -158,6 +161,8 @@ export function QuoteAttachmentsPanel({
   hint = 'Site photos, measurements, a walkthrough clip. Staff only — these are not sent to the customer.',
   className = '',
   onCountChange,
+  materials,
+  onApplyCosts,
 }: {
   /** The quote (or work request) these belong to. Required and stable. */
   quoteId: string;
@@ -171,8 +176,37 @@ export function QuoteAttachmentsPanel({
    * big job regardless. A single total could not answer either question.
    */
   onCountChange?: (counts: { photos: number; videos: number; documents: number; total: number }) => void;
+  /**
+   * The quote's materials, as the caller currently holds them.
+   *
+   * PRESENT ONLY FROM THE QUOTE EDITOR, and that is the gate on the whole
+   * vendor-pricing feature: without a materials list there is nothing to price
+   * against, so `StartQuoteModal` — which mounts this panel before a quote has
+   * any lines — never offers the button at all, rather than offering one that
+   * can only explain why it cannot work.
+   */
+  materials?: Array<{
+    id?: string;
+    name?: string;
+    description?: string;
+    unit?: string;
+    quantity?: number;
+    unitCost?: number;
+    unitPrice?: number;
+    supplier?: string;
+  }>;
+  /**
+   * Applies accepted vendor costs to the caller's own quote state.
+   *
+   * The panel does NOT write the quote. The editor owns the materials and saves
+   * them through the route it always has; a second writer of a quote's line
+   * items is how a quote ends up with two subtotals.
+   */
+  onApplyCosts?: (accepted: AcceptedCost[]) => void;
 }) {
   const [items, setItems] = useState<QuoteAttachment[]>([]);
+  /** Which attachment is open for pricing, if any. One at a time. */
+  const [pricingFrom, setPricingFrom] = useState<string | null>(null);
 
   /**
    * What the CUSTOMER already sent, on the work request behind this quote.
@@ -196,6 +230,13 @@ export function QuoteAttachmentsPanel({
   const fileRef = useRef<HTMLInputElement>(null);
 
   const base = `${SERVER}/quotes/${encodeURIComponent(quoteId)}/attachments`;
+
+  /*
+   * Both halves are required: a materials list to price against AND somewhere
+   * for the accepted costs to go. A button that reads a document and then has
+   * nothing to apply it to would be worse than no button.
+   */
+  const canPrice = !!onApplyCosts && !!materials?.length;
 
   const load = useCallback(async () => {
     if (!quoteId) return;
@@ -581,11 +622,53 @@ export function QuoteAttachmentsPanel({
                   {a.name}
                   {a.size ? ` · ${humanSize(a.size)}` : ''}
                 </p>
+
+                {/*
+                  * Offered on documents and photographs, never on video, and
+                  * only when the caller gave us materials to price against.
+                  * A PDF is the usual case and a photograph of one is the
+                  * other — Eric: "yes pdf sometime photos of them".
+                  */}
+                {canPrice && a.kind !== 'video' && (
+                  <button
+                    type="button"
+                    onClick={() => setPricingFrom(pricingFrom === a.id ? null : a.id)}
+                    className="mt-1 flex w-full items-center justify-center gap-1 rounded-md border border-blue-500/40 px-2 py-1 text-[10px] font-semibold text-blue-200 transition hover:bg-blue-500/10 hover:text-white"
+                  >
+                    <FileSearch className="h-3 w-3" />
+                    {pricingFrom === a.id ? 'Hide prices' : 'Read prices'}
+                  </button>
+                )}
               </div>
             </div>
           ))}
         </div>
       )}
+
+      {/*
+        * BELOW THE GRID, NOT INSIDE A TILE.
+        *
+        * The review is a table of three money columns per row and it has to be
+        * readable on a phone. In a 160px tile it would be unusable, and in a
+        * modal it would hide the materials list the person is about to change.
+        */}
+      {canPrice && pricingFrom && (() => {
+        const chosen = items.find((a) => a.id === pricingFrom);
+        if (!chosen) return null;
+        return (
+          <VendorQuotePrices
+            /* Keyed on the attachment: picking a different document starts a
+               fresh reading rather than showing the last one's proposals. */
+            key={chosen.id}
+            quoteId={quoteId}
+            attachmentId={chosen.id}
+            attachmentName={chosen.name}
+            materials={materials || []}
+            onApply={(accepted) => onApplyCosts?.(accepted)}
+            onClose={() => setPricingFrom(null)}
+          />
+        );
+      })()}
     </div>
   );
 }
