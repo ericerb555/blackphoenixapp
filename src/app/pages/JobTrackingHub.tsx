@@ -281,6 +281,14 @@ export default function JobTrackingHub() {
             jobName={jobs.find((j) => j.id === openJobId)?.name || 'Job'}
             status={jobs.find((j) => j.id === openJobId)?.status || ''}
             quotedTotal={jobs.find((j) => j.id === openJobId)?.budget || undefined}
+            /*
+              The other jobs, for splitting one receipt across several — a dump
+              run carries more than one job's rubbish. Passed from the list for
+              the same reason `quotedTotal` is: this screen has already read
+              them, and a second read here would be a second answer to "which
+              jobs are open".
+            */
+            otherJobs={jobs.filter((j) => j.id !== openJobId).map((j) => ({ id: j.id, name: j.name }))}
             onBack={() => { setOpenJobId(''); loadFinancialData(openJobId); }}
           />
         )}
