@@ -61,6 +61,7 @@ import PortalInviteEmailEditor from '../components/PortalInviteEmailEditor';
 import PricingAttentionBanner from '../components/PricingAttentionBanner';
 import OnCallPricingAdmin from '../components/OnCallPricingAdmin';
 import TrashRatesPanel from '../components/owner/TrashRatesPanel';
+import QuoteRatesPanel from '../components/owner/QuoteRatesPanel';
 import JunkLinksPanel from '../components/owner/JunkLinksPanel';
 import JunkEstimatesPanel from '../components/owner/JunkEstimatesPanel';
 import JunkPricerActivityPanel from '../components/owner/JunkPricerActivityPanel';
@@ -83,7 +84,7 @@ interface OwnersDashboardProps {
   onNavigate?: (page: string) => void;
 }
 
-type MainTab = 'overview' | 'companies' | 'roles' | 'alerts' | 'review-queue' | 'notifications' | 'transfers' | 'users' | 'settings' | 'financials' | 'ads' | 'modules' | 'access-control' | 'tier-features' | 'plans' | 'on-call-pricing' | 'trash-rates' | 'tips' | 'insurance' | 'refunds' | 'messages';
+type MainTab = 'overview' | 'companies' | 'roles' | 'alerts' | 'review-queue' | 'notifications' | 'transfers' | 'users' | 'settings' | 'financials' | 'ads' | 'modules' | 'access-control' | 'tier-features' | 'plans' | 'on-call-pricing' | 'trash-rates' | 'quote-rates' | 'tips' | 'insurance' | 'refunds' | 'messages';
 
 export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
   const { user } = useAuth();
@@ -584,6 +585,14 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
     { id: 'plans' as MainTab, label: 'Portal Plans (moved)', icon: CreditCard },
     { id: 'on-call-pricing' as MainTab, label: 'On-Call Pricing', icon: PhoneCall },
     { id: 'trash-rates' as MainTab, label: 'Junk & Demo Rates', icon: Trash2 },
+    /*
+      The same question for everything else we quote. Eric, 2026-12-08: *"all
+      of these quotes need to have priamiters we can set just like junk
+      removal"*. A sibling tab rather than a section inside the junk one,
+      because they are two different price books and filing one under the other
+      is how the second gets forgotten.
+    */
+    { id: 'quote-rates' as MainTab, label: 'Quote Pricing', icon: Percent },
     { id: 'tips' as MainTab, label: 'Crew Tips', icon: Heart },
     { id: 'insurance' as MainTab, label: 'Insurance', icon: ShieldCheck },
     { id: 'refunds' as MainTab, label: 'Refunds', icon: RotateCcw },
@@ -1053,6 +1062,22 @@ export default function OwnersDashboard({ onNavigate }: OwnersDashboardProps) {
           * forget, which for a thing that spends money on every use is the
           * wrong way round.
           */}
+        {activeTab === 'quote-rates' && (
+          <div className="space-y-6">
+            <QuoteRatesPanel />
+            {/*
+              The hourly rates live on their own screen and already did —
+              `labor-rates-config`. Linked rather than duplicated: two places to
+              set a trade's rate is one place to forget.
+            */}
+            <button
+              onClick={() => (onNavigate ? onNavigate('labor-rates-config') : (window.location.href = '/labor-rates-config'))}
+              className="px-4 py-2 rounded-lg bg-[#1A1A1A] border border-[#2A2A2A] hover:border-orange-500 text-white text-sm font-medium"
+            >
+              Open hourly labour rates
+            </button>
+          </div>
+        )}
         {activeTab === 'trash-rates' && (
           <div className="space-y-6">
             {/*
