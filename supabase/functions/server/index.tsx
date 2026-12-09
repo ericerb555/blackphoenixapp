@@ -8323,12 +8323,48 @@ app.post('/make-server-3eae23a6/supplier-rfqs/:id/quote', async (c) => {
       return c.json({ success: false, error: 'Enter a valid quote amount.' }, 400);
     }
 
+    /**
+     * THE LINES, added 2026-12-08.
+     *
+     * Eric, asked whether the vendor-quote reader should feed this comparison:
+     * *"yes"*. Until now a reply was one hand-typed number per supplier, so the
+     * table could say which supplier was cheapest overall and nothing about
+     * WHERE the difference was — which is the question somebody actually has
+     * when two quotes are four percent apart.
+     *
+     * Read off their document by `vendor-quote-reader` and sent here, or absent
+     * when somebody typed the figure by hand. Both stay valid: a supplier who
+     * phones a price in is still a supplier.
+     *
+     * `amount` IS STILL THE AUTHORITY on what they quoted. It is not derived
+     * from these lines and is not checked against them, deliberately — if their
+     * lines do not add up to their own total, that is a fact about their quote
+     * and reconciling it here would quietly replace what they actually said. The
+     * reader records both for the same reason.
+     */
+    const lines = (Array.isArray(body.lines) ? body.lines : [])
+      .slice(0, 200)
+      .map((l: any) => ({
+        description: String(l?.description || '').trim().slice(0, 300),
+        sku: String(l?.sku || '').trim().slice(0, 60),
+        unit: String(l?.unit || '').trim().slice(0, 24),
+        quantity: Number.isFinite(Number(l?.quantity)) && Number(l?.quantity) > 0
+          ? Number(l.quantity) : null,
+        unitCost: Number.isFinite(Number(l?.unitCost)) && Number(l?.unitCost) > 0
+          ? Math.round(Number(l.unitCost) * 100) / 100 : null,
+      }))
+      .filter((l: any) => l.description);
+
     const quote = {
       supplierId,
       supplierName: String(body.supplierName || '').trim(),
       amount,
       leadTime: String(body.leadTime || '').trim(),
       notes: String(body.notes || '').trim(),
+      ...(lines.length ? { lines } : {}),
+      /* Which it was, so the table can say "read from their PDF" rather than
+         leaving somebody to wonder whether a figure was transcribed. */
+      ...(lines.length ? { source: 'document' as const } : {}),
       quotedAt: new Date().toISOString(),
     };
     // One quote per supplier — a resubmission replaces the earlier figure.

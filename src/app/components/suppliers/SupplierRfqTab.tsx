@@ -14,6 +14,10 @@ import {
 import { toast } from 'sonner';
 import { API_BASE_URL } from '../../lib/apiConfig';
 import { authedHeaders } from '../../utils/authHeaders';
+/* Reading a supplier's reply off their own PDF, rather than typing it. */
+import {
+  RfqQuoteFromDocument, RfqReadingSummary, type DocumentReading, type RfqQuoteLine,
+} from './RfqQuoteFromDocument';
 
 const API_BASE = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -25,9 +29,20 @@ export interface RfqSupplierOption {
 interface Quote {
   supplierId: string;
   supplierName: string;
+  /**
+   * What they quoted, and still the authority on it.
+   *
+   * NOT derived from `lines` and not reconciled against them. If a supplier's
+   * own lines do not add up to their own total, that is a fact about their
+   * quote — summing the lines instead would quietly replace what they said.
+   */
   amount: number;
   leadTime: string;
   notes: string;
+  /** Read off their document, when one was attached. Absent when typed. */
+  lines?: RfqQuoteLine[];
+  /** 'document' when the reader filled it in. Absent when somebody typed it. */
+  source?: 'document';
   quotedAt: string;
 }
 
@@ -92,6 +107,17 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
 
   const [quoteFor, setQuoteFor] = useState<Rfq | null>(null);
   const [quoteForm, setQuoteForm] = useState({ supplierId: '', amount: '', leadTime: '', notes: '' });
+  /**
+   * What was read off their document, when one was attached.
+   *
+   * Held beside the form rather than merged into it, because the two answer
+   * different questions: the form is what will be SAVED, and this is what the
+   * document SAID. Keeping them apart is what lets somebody correct the total
+   * the reader filled in without the line items silently following.
+   */
+  const [reading, setReading] = useState<DocumentReading | null>(null);
+  /** Which supplier's line items are expanded in the comparison table. */
+  const [showingLines, setShowingLines] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -178,13 +204,16 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
           amount,
           leadTime: quoteForm.leadTime,
           notes: quoteForm.notes,
+          /* Only when a document was read. A phoned-in price has no lines, and
+             sending an empty array would make the table claim it had some. */
+          ...(reading?.lines?.length ? { lines: reading.lines } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `Server returned ${res.status}`);
       toast.success('Quote recorded');
       setQuoteFor(null);
-      setQuoteForm({ supplierId: '', amount: '', leadTime: '', notes: '' });
+      setQuoteForm({ supplierId: '', amount: '', leadTime: '', notes: '' }); setReading(null);
       load();
     } catch (err: any) {
       console.error('Failed to record quote:', err);
@@ -319,7 +348,7 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
                   <div className="flex items-center gap-2">
                     {rfq.status !== 'awarded' && (
                       <button
-                        onClick={() => { setQuoteFor(rfq); setQuoteForm({ supplierId: '', amount: '', leadTime: '', notes: '' }); }}
+                        onClick={() => { setQuoteFor(rfq); setQuoteForm({ supplierId: '', amount: '', leadTime: '', notes: '' }); setReading(null); }}
                         className="px-3 py-1.5 bg-[#2A2A2A] hover:bg-[#3A3A3A] rounded-lg text-sm"
                       >
                         Record Quote
@@ -348,12 +377,30 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
                         </tr>
                       </thead>
                       <tbody>
-                        {quotes.map((q) => (
+                        {quotes.map((q) => [(
                           <tr key={q.supplierId} className="border-t border-zinc-800/60">
                             <td className="py-2">
                               {q.supplierName || supplierName(q.supplierId)}
                               {rfq.awardedTo === q.supplierId && (
                                 <span className="ml-2 px-2 py-0.5 rounded bg-green-600/20 text-green-400 text-xs">Awarded</span>
+                              )}
+                              {/*
+                                * WHERE the difference is, not just that there is
+                                * one. A reply read off a document carries its
+                                * line items; one phoned in does not, and the
+                                * button is absent rather than empty so the two
+                                * are told apart at a glance.
+                                */}
+                              {!!q.lines?.length && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowingLines(
+                                    showingLines === q.supplierId ? null : q.supplierId,
+                                  )}
+                                  className="ml-2 text-xs text-blue-400 hover:text-blue-300 underline"
+                                >
+                                  {showingLines === q.supplierId ? 'hide' : `${q.lines.length} lines`}
+                                </button>
                               )}
                             </td>
                             <td className="py-2">
@@ -377,7 +424,38 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
                               )}
                             </td>
                           </tr>
-                        ))}
+                        ), (
+                          /*
+                           * One row per supplier, always rendered so the keys in
+                           * this array are stable, and empty unless expanded.
+                           * React needs both entries keyed either way.
+                           */
+                          showingLines === q.supplierId && !!q.lines?.length ? (
+                            <tr key={`${q.supplierId}-lines`} className="border-t border-zinc-800/30 bg-black/20">
+                              <td colSpan={5} className="px-2 py-3">
+                                <p className="mb-1.5 text-xs text-zinc-500">
+                                  Their lines as read from the document. Their own total above is what
+                                  they quoted &mdash; these are not summed to replace it.
+                                </p>
+                                <ul className="space-y-0.5">
+                                  {q.lines!.map((l, i) => (
+                                    <li key={i} className="flex items-baseline justify-between gap-3 text-xs">
+                                      <span className="truncate text-zinc-400">
+                                        {l.description}
+                                        {l.sku ? ` · ${l.sku}` : ''}
+                                        {l.quantity ? ` · ${l.quantity}${l.unit ? ` ${l.unit}` : ''}` : ''}
+                                      </span>
+                                      <span className="shrink-0 text-zinc-200">
+                                        {l.unitCost != null ? money(l.unitCost) : '—'}
+                                        {l.unit ? <span className="text-zinc-500">{` /${l.unit}`}</span> : null}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </td>
+                            </tr>
+                          ) : null
+                        )])}
                       </tbody>
                     </table>
                   </div>
@@ -485,6 +563,37 @@ export function SupplierRfqTab({ suppliers }: { suppliers: RfqSupplierOption[] }
             </div>
             <div className="p-5 space-y-4">
               <p className="text-zinc-400 text-sm">{quoteFor.title}</p>
+
+              {/*
+                * ABOVE THE FIELDS, because it is the thing that fills them in.
+                * Below them it would read as an afterthought and somebody would
+                * have typed the total first.
+                *
+                * The supplier is NOT taken from the reading. A document says the
+                * vendor's trading name; this form needs one of OUR supplier
+                * records, and matching a name by resemblance would file a quote
+                * against the wrong company. So the reader fills the figures and
+                * a person still picks who it came from.
+                */}
+              <RfqQuoteFromDocument
+                rfqId={quoteFor.id}
+                onRead={(r) => {
+                  setReading(r);
+                  setQuoteForm((prev) => ({
+                    ...prev,
+                    /* Only if it is still empty: a figure already typed is a
+                       correction, and a correction outranks the document. The
+                       receipt reader settled this rule and it holds here. */
+                    amount: prev.amount || (r.statedTotal != null ? String(r.statedTotal) : ''),
+                    notes: prev.notes
+                      || [r.quoteNumber ? `Their ref ${r.quoteNumber}` : '', r.vendor]
+                        .filter(Boolean).join(' · '),
+                  }));
+                }}
+              />
+
+              {reading && <RfqReadingSummary reading={reading} />}
+
               <div>
                 <label className="block text-sm text-zinc-400 mb-1">Supplier *</label>
                 <select

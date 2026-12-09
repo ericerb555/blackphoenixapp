@@ -13884,7 +13884,54 @@ Not a leak — the wall held, which is the good half of the news. Both now use
 `authedHeaders()`, which throws on no session rather than falling back to the
 anon key.
 
-## STILL TO DO — question 4, the RFQ comparison
+## DONE — question 4, the RFQ comparison
+
+| piece | where |
+|---|---|
+| Upload + read a supplier's reply | `src/app/components/suppliers/RfqQuoteFromDocument.tsx` |
+| `lines` on the stored reply | the RFQ quote route in `index.tsx` |
+| Line items in the comparison table | `SupplierRfqTab` — a "N lines" control per reply |
+| 8 tests | `tests/rfqReplyFromDocument.test.ts` |
+
+- **No new storage.** It uploads through `POST /quotes/:id/attachments` with the
+  RFQ's id and reads through the route the quote editor already uses. Neither
+  cares what kind of record the id names, so the file lands in the same private
+  bucket with the same administrator guard, byte-sniffing and signed URLs. The
+  cost: an RFQ's reply document is filed under `quote-attachment:<rfqId>:*`,
+  which says "quote" about an RFQ. Cheaper than two attachment stores that drift.
+- **`amount` is still the authority on what they quoted.** Not derived from the
+  lines, not reconciled against them. A supplier whose lines do not add up to
+  their own printed total has handed us a quote with a discrepancy in it, and
+  summing the lines replaces what they said with what we think they meant —
+  then awards them on it.
+- **A total already typed outranks the document**, the receipt reader's rule.
+- **The supplier is picked by a person, never by the reading.** A document
+  prints a trading name; the form needs one of our supplier records, and
+  resembling one would file a quote against the wrong company.
+- **The route's "add the materials first" refusal moved to the screen.** An RFQ
+  has nothing to match against and wants the lines as read, so an empty
+  materials list is legitimate — a route that knows which screen is calling it
+  cannot be reused.
+
+## WHAT IS LEFT, HONESTLY
+
+- **`bid-intake` still cannot take a PDF.** `splitDataUri` is `image/` only,
+  and `vendor-quote-reader` now has the document path working beside it. The
+  two readers should share that; they do not yet.
+- **Nothing has been read in production.** Every rule here is tested against
+  numbers and source text, not against a real supplier's PDF. The first real
+  one is the test that matters, and `ANTHROPIC_API_KEY` needs to be set for the
+  route to answer anything but 503.
+- **The margin notes are written and only readable by URL.**
+  `GET /quotes/:quoteId/cost-variances` returns them; no screen reads it yet,
+  so "take not for future" is recorded and not yet surfaced when the quote is
+  next opened. Wiring it into `attentionItems` is the next step.
+- **The other six field-ops collections are still tier `user`** — job sites,
+  weather alerts, delays, schedule adjustments, waste entries, dump runs. The
+  guard is now available per collection; whether each should have it needs its
+  callers checked first.
+
+## SUPERSEDED — the original "still to do" for question 4
 
 The reader and its rules are reusable as they stand; what the RFQ surface does
 not have is anywhere to put a document. Today a reply is four fields typed by

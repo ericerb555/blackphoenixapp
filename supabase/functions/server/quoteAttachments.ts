@@ -812,12 +812,21 @@ quoteAttachmentsRouter.post(
           supplier: String(m?.supplier || "").slice(0, 160),
         }));
 
-      if (!materials.length) {
-        return c.json({
-          success: false,
-          error: "Add the materials to the quote first — there is nothing to price against.",
-        }, 400);
-      }
+      /**
+       * AN EMPTY MATERIALS LIST IS LEGITIMATE, and this route used to refuse it.
+       *
+       * It refused with "add the materials to the quote first", which is the
+       * right thing to say in the quote editor and the wrong place to say it.
+       * The RFQ comparison has the same document and NOTHING to match it
+       * against — it wants the supplier's lines as read, to compare against
+       * another supplier's. With no materials, `buildProposals` returns every
+       * line unmatched, which is exactly that.
+       *
+       * So the refusal moved to the caller that has the situation:
+       * `QuoteAttachmentsPanel` only offers the button when it has materials
+       * AND somewhere to apply them, and says why when it does not. A route
+       * that knows which screen is calling it is a route that cannot be reused.
+       */
 
       const { data: file, error: downloadError } = await service().storage
         .from(BUCKET_NAME)
