@@ -119,6 +119,35 @@ export interface PurchaseEntry {
    * reads that one field keep working.
    */
   receiptUrls?: string[];
+  /**
+   * Present when this row is one job's SHARE of a receipt covering several — a
+   * dump run carrying three jobs' rubbish.
+   *
+   * `totalCost` above is still this job's own share, so every reader that adds
+   * a job's purchases stays correct without being taught anything. That is why
+   * the shares are separate rows rather than allocations on one record:
+   * purchases live in each job's own bucket and four readers read it directly,
+   * so a share a reader did not understand would be counted whole.
+   * `lib/receiptSplit` holds the rule and the argument.
+   *
+   * Absent means the whole receipt is this job's, which is what every row
+   * written before 2026-12-08 means.
+   */
+  splitOf?: {
+    receiptId: string;
+    receiptTotal: number;
+    jobIds: string[];
+  };
+  /**
+   * Documents on this receipt — a PDF dump ticket, a supplier's emailed
+   * invoice. A `storage://` REF and never a url, because a receipt carries
+   * what this company pays its suppliers: links are minted on the click and
+   * last ten minutes, which is the rule `mediaSigning.ts` exists for.
+   *
+   * Photographs stay in `receiptUrls`. The two are not merged: a photo of a
+   * skip is served from a public bucket and a supplier invoice must not be.
+   */
+  documents?: Array<{ ref: string; name: string }>;
   invoiceNumber?: string;
   paymentMethod: string;
   paidBy: string;

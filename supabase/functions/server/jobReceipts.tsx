@@ -30,6 +30,7 @@ import * as kv from "./kv_store.tsx";
 import { verifiedActor } from "./requireStaff.ts";
 import { splitDataUri } from "./dataUri.ts";
 import { sniffImage } from "./imageSniff.ts";
+import { looksLikePdf } from "./pdfSniff.ts";
 import { mayUseJob, jobRefusalFor, bookedJobIds } from "./jobAccess.ts";
 import { assignedToEmployee, allWorkRequests } from "./time-tracking.tsx";
 import {
@@ -63,6 +64,25 @@ function serviceClient() {
 }
 
 const str = (v: unknown): string => String(v ?? "").trim();
+
+/**
+ * A link to one stored object, good for a few minutes.
+ *
+ * Returns null rather than throwing: a file that cannot be signed is a file
+ * somebody cannot open, which is worth saying — it is not worth failing the
+ * receipt that was recorded alongside it.
+ */
+async function signedUrlFor(path: string, seconds: number): Promise<string | null> {
+  try {
+    const { data, error } = await serviceClient().storage
+      .from(BUCKET)
+      .createSignedUrl(path, seconds);
+    if (error || !data?.signedUrl) return null;
+    return String(data.signedUrl);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Keep the photograph, as a ref.
@@ -179,6 +199,113 @@ async function jobCheck(c: any, jobId: string) {
   }
   return { ok: true, actor, email, job, employee } as const;
 }
+
+/**
+ * POST /jobs/:jobId/receipt-file — a photograph OR a document, kept privately.
+ *
+ * Eric, 2026-12-08: *"can the recipt also have a photo or an attachent pdf to
+ * attach to it"*. Photos already worked and there can be several. A PDF could
+ * not be attached anywhere near a receipt, and an emailed dump ticket is a PDF
+ * far more often than it is a photograph.
+ *
+ * WHY NOT `/images/upload`, WHICH THE RECEIPT FORM ALREADY USES
+ *
+ * Two reasons, and either alone would do. It is the shared image route, so
+ * teaching it about PDFs would quietly change what every other screen accepts
+ * — the objection `pdfSniff.ts` records. And it returns a PUBLIC url: a
+ * supplier's invoice carries what this company pays its suppliers, which has
+ * no business in a bucket anybody can read. This writes to the same private
+ * bucket the receipt photographs go to and hands back a `storage://` ref.
+ *
+ * THE BYTES DECIDE, as everywhere else here. A PDF by its signature, an image
+ * by `sniffImage`, and anything else refused by name so "you sent a
+ * spreadsheet" reads differently from "that photo is damaged".
+ */
+jobReceiptsRouter.post(`${PREFIX}/jobs/:jobId/receipt-file`, async (c) => {
+  try {
+    const jobId = str(c.req.param("jobId"));
+    const check = await jobCheck(c, jobId);
+    if (!check.ok) return c.json({ success: false, error: check.error }, check.status);
+
+    const body = await c.req.json().catch(() => ({}));
+    const split = splitDataUri(str((body as any)?.dataUrl));
+    if (!split) return c.json({ success: false, error: "That file could not be read." }, 400);
+
+    let bytes: Uint8Array;
+    try {
+      bytes = Uint8Array.from(atob(split.base64), (ch) => ch.charCodeAt(0));
+    } catch {
+      return c.json({ success: false, error: "That file could not be decoded." }, 400);
+    }
+
+    const pdf = looksLikePdf(bytes);
+    const image = pdf ? null : sniffImage(bytes);
+    if (!pdf && !image) {
+      return c.json({
+        success: false,
+        error: `That is not a PDF or an image we can read${split.mediaType ? ` — it looks like ${split.mediaType}` : ""}.`
+          + " If it came from an iPhone, take the photo again in the app rather than attaching a HEIC file.",
+      }, 400);
+    }
+
+    const id = `file_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const ext = pdf ? "pdf" : image!.ext;
+    const path = `${jobId}/receipts/${id}.${ext}`;
+    const { error } = await serviceClient().storage
+      .from(BUCKET)
+      .upload(path, bytes, { contentType: pdf ? "application/pdf" : image!.mime, upsert: false });
+    if (error) {
+      console.log(`[receipts] file not stored for ${jobId}: ${error.message}`);
+      return c.json({ success: false, error: "That file could not be saved." }, 500);
+    }
+
+    console.log(`[receipts] ${check.email} attached a ${pdf ? "document" : "photo"} to ${jobId}`);
+    return c.json({
+      success: true,
+      ref: `storage://${BUCKET}/${path}`,
+      kind: pdf ? "document" : "image",
+      /* A link to look at it with, right now, without waiting for a reload.
+         Short-lived on purpose — see the GET below for the lasting way in. */
+      url: await signedUrlFor(path, 60 * 10),
+    });
+  } catch (err: any) {
+    console.log("[receipts] could not attach:", err?.message || err);
+    return c.json({ success: false, error: "That file could not be saved." }, 500);
+  }
+});
+
+/**
+ * GET /jobs/:jobId/receipt-file?ref=… — a fresh link to one we already hold.
+ *
+ * The record keeps a `storage://` ref and NEVER a usable url, which is the
+ * rule `mediaSigning.ts` exists to enforce: a link that lasts is a link that
+ * leaks, and a receipt is a supplier invoice. So opening one asks for a link
+ * at the moment somebody clicks, and that link is good for ten minutes.
+ *
+ * The ref is checked against this job's own folder before anything is signed.
+ * Without that, a ref in the query string is a way to ask for a signed link to
+ * any object in the bucket — including another job's.
+ */
+jobReceiptsRouter.get(`${PREFIX}/jobs/:jobId/receipt-file`, async (c) => {
+  try {
+    const jobId = str(c.req.param("jobId"));
+    const check = await jobCheck(c, jobId);
+    if (!check.ok) return c.json({ success: false, error: check.error }, check.status);
+
+    const ref = str(c.req.query("ref"));
+    const prefix = `storage://${BUCKET}/${jobId}/receipts/`;
+    if (!ref.startsWith(prefix) || ref.includes("..")) {
+      return c.json({ success: false, error: "That file is not on this job." }, 400);
+    }
+
+    const url = await signedUrlFor(ref.slice(`storage://${BUCKET}/`.length), 60 * 10);
+    if (!url) return c.json({ success: false, error: "That file could not be opened." }, 404);
+    return c.json({ success: true, url });
+  } catch (err: any) {
+    console.log("[receipts] could not sign:", err?.message || err);
+    return c.json({ success: false, error: "That file could not be opened." }, 500);
+  }
+});
 
 /**
  * POST /jobs/:jobId/receipts — one receipt, appended.

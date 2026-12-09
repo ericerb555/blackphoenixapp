@@ -42,6 +42,7 @@ import {
   type JobNote,
 } from '../lib/services/jobFinancialService';
 import { splitByKind, isCredit, type MoneyKind } from '../lib/creditKind';
+import { parseSplit, splitStamp, remainderFor } from '../lib/receiptSplit';
 
 const API = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -58,6 +59,15 @@ export interface JobDetailProps {
    * of one source, and no third copy of the agreed figure.
    */
   quotedTotal?: number;
+  /**
+   * The other open jobs, so one receipt can be split across several.
+   *
+   * Eric, 2026-12-08: *"i want to be able to add mutiple jobs to a dump
+   * reciept it should allow me to spilt up the cost between the jobs to keep
+   * accountability"*. Passed in from the list for the same reason
+   * `quotedTotal` is — that screen has already read them.
+   */
+  otherJobs?: Array<{ id: string; name: string }>;
   onBack: () => void;
 }
 
@@ -108,7 +118,7 @@ async function uploadPhoto(dataUrl: string, folder: string): Promise<string | nu
   return String(data.url);
 }
 
-export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack }: JobDetailProps) {
+export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJobs = [], onBack }: JobDetailProps) {
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const [purchases, setPurchases] = useState<PurchaseEntry[]>([]);
   const [notes, setNotes] = useState<JobNote[]>([]);
@@ -355,6 +365,94 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
     } finally { setBusy(false); }
   };
 
+  /**
+   * ONE TICKET, SEVERAL JOBS.
+   *
+   * Eric, 2026-12-08: *"i want to be able to add mutiple jobs to a dump
+   * reciept it should allow me to spilt up the cost between the jobs to keep
+   * accountability"*.
+   *
+   * The rows are the OTHER jobs and this one keeps the remainder, which is
+   * both less typing and the reason the shares always add up: see
+   * `remainderFor`. Giving every job a box and hoping they sum is how $359.99
+   * happens.
+   */
+  /**
+   * DOCUMENTS ON A RECEIPT — a PDF, which a dump ticket usually is.
+   *
+   * Eric, 2026-12-08: *"can the recipt also have a photo or an attachent pdf
+   * to attach to it"*. Photos go through `/images/upload` and come back as a
+   * url anybody can load, which is fine for a photo of a skip and wrong for a
+   * supplier invoice. So a document goes to the receipts' PRIVATE bucket
+   * through `/jobs/:jobId/receipt-file` and the record keeps a `storage://`
+   * ref — never a link, because a link that lasts is a link that leaks.
+   *
+   * Opening one asks the server for a ten-minute url at the moment it is
+   * clicked.
+   */
+  const [docs, setDocs] = useState<Array<{ ref: string; name: string }>>([]);
+
+  const addReceiptDocs = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setBusy(true);
+    try {
+      for (const file of Array.from(files)) {
+        const dataUrl = await toDataUrl(file);
+        const res = await fetch(`${API}/jobs/${encodeURIComponent(jobId)}/receipt-file`, {
+          method: 'POST',
+          headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dataUrl }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success || !data?.ref) {
+          toast.error(data?.error || 'That file could not be attached.');
+          continue;
+        }
+        const ref = String(data.ref);
+        setDocs((d) => (d.some((x) => x.ref === ref) ? d : [...d, { ref, name: file.name || 'document.pdf' }]));
+      }
+      toast.success('Attached.');
+    } catch (err: any) {
+      toast.error(err?.message || 'That file could not be attached.');
+    } finally { setBusy(false); }
+  };
+
+  /** A fresh link, at the moment somebody clicks. */
+  const openReceiptDoc = async (forJobId: string, ref: string) => {
+    try {
+      const res = await fetch(
+        `${API}/jobs/${encodeURIComponent(forJobId)}/receipt-file?ref=${encodeURIComponent(ref)}`,
+        { headers: await authedHeaders() },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.url) {
+        toast.error(data?.error || 'That file could not be opened.');
+        return;
+      }
+      window.open(String(data.url), '_blank', 'noopener');
+    } catch (err: any) {
+      toast.error(err?.message || 'That file could not be opened.');
+    }
+  };
+
+  const [splitRows, setSplitRows] = useState<Array<{ jobId: string; amount: string }>>([]);
+  const setSplitRow = (i: number, patch: Partial<{ jobId: string; amount: string }>) =>
+    setSplitRows((rows) => rows.map((r, n) => (n === i ? { ...r, ...patch } : r)));
+
+  const splitTicket = Math.abs(Number(receipt.totalCost) || 0);
+  const splitLeftForThisJob = remainderFor(splitTicket, splitRows.map((r) => r.amount));
+
+  /*
+   * An even share each, computed as a FLOOR so the pennies fall to this job's
+   * remainder rather than having to be distributed. Three jobs on $100 gives
+   * the other two $33.33 and leaves $33.34 here, which adds up exactly.
+   */
+  const splitEvenly = () => {
+    if (!(splitTicket > 0) || splitRows.length === 0) return;
+    const each = Math.floor((splitTicket * 100) / (splitRows.length + 1)) / 100;
+    setSplitRows((rows) => rows.map((r) => ({ ...r, amount: each.toFixed(2) })));
+  };
+
   const saveReceipt = () => {
     /*
      * The amount is a MAGNITUDE and `kind` carries the direction.
@@ -373,6 +471,80 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
     const cost = Math.abs(Number(receipt.totalCost) || 0);
     if (!receipt.vendor.trim()) { toast.error('Say who it was bought from.'); return; }
     if (cost <= 0) { toast.error('A receipt needs an amount.'); return; }
+
+    /*
+     * SPLIT ACROSS JOBS, when rows have been added.
+     *
+     * Every leg is the same receipt — same vendor, same day, same photographs,
+     * same ticket number — differing only in `totalCost`, which is that job's
+     * share, and in `splitOf`, which names the group. Written through the same
+     * `addPurchase` as an ordinary receipt so each job's costs are built the
+     * one way, and the whole thing is checked before any of it is written: a
+     * half-written split leaves a ticket whose parts do not add up to it.
+     */
+    if (splitRows.length > 0) {
+      if (receipt.kind === 'credit') {
+        toast.error('A credit cannot be split yet. Record it against the one job it came off.');
+        return;
+      }
+      const legs = [
+        ...splitRows.map((r) => ({ jobId: r.jobId, amount: r.amount })),
+        /* This job's share is the remainder, and it is allowed to be nothing —
+           a ticket entered from here can belong entirely to other jobs. */
+        ...(splitLeftForThisJob > 0 ? [{ jobId, amount: splitLeftForThisJob }] : []),
+      ];
+      const checked = parseSplit(legs, cost);
+      if (!checked.ok || !checked.legs) {
+        toast.error(checked.error || 'That split could not be read.');
+        return;
+      }
+
+      const receiptId = `split_${Date.now()}`;
+      const stamp = splitStamp(receiptId, cost, checked.legs);
+      for (const leg of checked.legs) {
+        jobFinancialService.addPurchase({
+          jobId: leg.jobId,
+          date: receipt.date,
+          vendor: receipt.vendor.trim(),
+          kind: receipt.kind,
+          category: 'Materials',
+          description: receipt.description.trim(),
+          quantity: 1,
+          unitCost: leg.amount,
+          totalCost: leg.amount,
+          receiptUrl: receipt.photos[0] || undefined,
+          receiptUrls: receipt.photos.length ? receipt.photos : undefined,
+          paymentMethod: receipt.paymentType,
+          paidBy: receipt.paidBy.trim(),
+          splitOf: stamp,
+          ...(docs.length ? { documents: docs } : {}),
+          ...(receipt.time ? { time: receipt.time } : {}),
+          ...(receipt.storeNumber.trim() ? { storeNumber: receipt.storeNumber.trim() } : {}),
+          ...(receipt.invoiceNumber.trim() ? { invoiceNumber: receipt.invoiceNumber.trim() } : {}),
+          /*
+           * The subtotal, the tax and the read lines describe the WHOLE ticket
+           * and not this job's share, so they are deliberately left off a leg.
+           * A $12.40 tax line against a $120 share of a $360 ticket would be
+           * read as that share's tax by anything that adds them up. The
+           * photograph carries the detail, and `splitOf.receiptTotal` carries
+           * the ticket.
+           */
+        } as Omit<PurchaseEntry, 'id'>);
+      }
+
+      setReceipt({ ...EMPTY_RECEIPT });
+      setTouchedKind(false);
+      setSplitRows([]);
+      setDocs([]);
+      setShowReceipt(false);
+      reload();
+      toast.success(
+        `${money(cost)} split across ${checked.legs.length} jobs.`,
+        { description: checked.legs.map((l) => money(l.amount)).join(' · ') },
+      );
+      return;
+    }
+
     jobFinancialService.addPurchase({
       jobId,
       date: receipt.date,
@@ -388,6 +560,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
          ever had one. `receiptUrls` carries the rest. */
       receiptUrl: receipt.photos[0] || undefined,
       receiptUrls: receipt.photos.length ? receipt.photos : undefined,
+      ...(docs.length ? { documents: docs } : {}),
       paymentMethod: receipt.paymentType,
       paidBy: receipt.paidBy.trim(),
       /* What the photograph said, kept beside what was typed. Blank stays
@@ -401,6 +574,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
     } as Omit<PurchaseEntry, 'id'>);
     setReceipt({ ...EMPTY_RECEIPT });
     setTouchedKind(false);
+    setDocs([]);
     setShowReceipt(false);
     reload();
     toast.success('Receipt recorded.');
@@ -685,6 +859,42 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
             </label>
 
             {/*
+              AND A DOCUMENT, which an emailed dump ticket usually is.
+
+              Eric, 2026-12-08: *"can the recipt also have a photo or an
+              attachent pdf to attach to it"*. Its own control rather than
+              widening the photo one, because the two do different things: a
+              photo goes to the shared image route and comes back as a url
+              anybody can load, and a supplier invoice goes to the private
+              bucket and is only ever opened through a signed link.
+
+              `application/pdf` is what the picker offers; the server decides
+              from the bytes regardless.
+            */}
+            <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer">
+              <Plus className="w-4 h-4" />
+              {busy ? 'Attaching…' : 'Attach a PDF'}
+              <input type="file" accept="application/pdf" multiple className="hidden"
+                onChange={(e) => { void addReceiptDocs(e.target.files); e.target.value = ''; }} />
+            </label>
+
+            {docs.length > 0 && (
+              <div className="sm:col-span-2 flex flex-wrap gap-2">
+                {docs.map((d) => (
+                  <span key={d.ref} className="flex items-center gap-2 rounded-lg border border-zinc-700 bg-[#0A0A0A] px-2 py-1 text-xs text-zinc-200">
+                    <button onClick={() => void openReceiptDoc(jobId, d.ref)} className="underline decoration-dotted">
+                      {d.name}
+                    </button>
+                    <button onClick={() => setDocs((all) => all.filter((x) => x.ref !== d.ref))}
+                      className="text-zinc-500 hover:text-zinc-300" aria-label="Remove">
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/*
               THE PHOTOS, VISIBLE. Attaching one used to change the button's
               label to "Photo attached" and show nothing — so there was no way
               to check that the picture was in focus, or that the one you meant
@@ -728,10 +938,94 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
                 </ul>
               </div>
             )}
+            {/*
+              ONE TICKET, SEVERAL JOBS.
+
+              Eric, 2026-12-08: *"i want to be able to add mutiple jobs to a
+              dump reciept it should allow me to spilt up the cost between the
+              jobs to keep accountability"*. A dump run is one ticket and one
+              truck carrying three jobs' rubbish.
+
+              The remaining figure is shown live because that is the question
+              somebody actually has while typing — but it is not the authority.
+              The server re-checks that the shares account for the ticket and
+              refuses them if they do not: see `receiptSplit.ts`.
+            */}
+            <div className="sm:col-span-2 rounded-lg border border-zinc-800 bg-[#0A0A0A] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-zinc-300">Split across jobs</p>
+                {otherJobs.length === 0 ? (
+                  <p className="text-xs text-zinc-500">No other open jobs to split with.</p>
+                ) : (
+                  <button
+                    onClick={() => setSplitRows((rows) => (rows.length ? [] : [{ jobId: '', amount: '' }]))}
+                    className="text-xs font-semibold text-emerald-400 hover:text-emerald-300"
+                  >
+                    {splitRows.length ? 'Cancel split' : 'Split this receipt'}
+                  </button>
+                )}
+              </div>
+
+              {splitRows.length > 0 && (
+                <div className="mt-3 space-y-2">
+                  <p className="text-[11px] text-zinc-500">
+                    {jobName} keeps whatever is left. Add a row for each other job and say what its share is.
+                  </p>
+
+                  {splitRows.map((row, i) => (
+                    <div key={i} className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={row.jobId}
+                        onChange={(e) => setSplitRow(i, { jobId: e.target.value })}
+                        className="flex-1 min-w-[12rem] bg-[#111] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white"
+                      >
+                        <option value="">Which job…</option>
+                        {otherJobs.map((j) => (
+                          <option key={j.id} value={j.id} className="bg-[#1A1A1A]">{j.name}</option>
+                        ))}
+                      </select>
+                      <input
+                        inputMode="decimal"
+                        value={row.amount}
+                        onChange={(e) => setSplitRow(i, { amount: e.target.value })}
+                        placeholder="Its share"
+                        className="w-28 bg-[#111] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white"
+                      />
+                      <button
+                        onClick={() => setSplitRows((rows) => rows.filter((_, n) => n !== i))}
+                        className="text-xs text-zinc-500 hover:text-zinc-300"
+                      >
+                        remove
+                      </button>
+                    </div>
+                  ))}
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    {splitRows.length < otherJobs.length && (
+                      <button
+                        onClick={() => setSplitRows((rows) => [...rows, { jobId: '', amount: '' }])}
+                        className="text-xs font-semibold text-emerald-400 hover:text-emerald-300"
+                      >
+                        Add another job
+                      </button>
+                    )}
+                    <button onClick={splitEvenly} className="text-xs font-semibold text-zinc-300 hover:text-white">
+                      Split evenly
+                    </button>
+                    <span className={`text-xs ${Math.abs(splitLeftForThisJob) < 0.005 ? 'text-amber-300' : 'text-zinc-400'}`}>
+                      {splitLeftForThisJob < 0
+                        ? `${money(Math.abs(splitLeftForThisJob))} more than the receipt`
+                        : `${money(splitLeftForThisJob)} stays on ${jobName}`}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="sm:col-span-2 flex justify-end">
               <button onClick={saveReceipt} disabled={busy}
                 className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold">
-                Save receipt
+                {splitRows.length ? `Save across ${splitRows.length + 1} jobs` : 'Save receipt'}
               </button>
             </div>
           </div>
@@ -754,6 +1048,30 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, onBack 
                   )}
                 </p>
                 <p className="text-xs text-zinc-500">{p.date}{p.description ? ` · ${p.description}` : ''}{p.paidBy ? ` · paid by ${p.paidBy}` : ''}</p>
+                {/*
+                  SAID ON THE ROW, because the figure beside it is a share and
+                  not the ticket. Without this the line reads as a $120 dump
+                  run, and the next person to compare it against the paper
+                  finds $360 and no explanation.
+                */}
+                {p.splitOf && (
+                  <p className="text-xs text-amber-300/90">
+                    {money(p.totalCost)} of a {money(p.splitOf.receiptTotal)} receipt
+                    {' '}split across {p.splitOf.jobIds.length} jobs
+                  </p>
+                )}
+                {/* The documents, opened through a link minted on the click —
+                    the record holds a ref and never a url. */}
+                {p.documents?.length ? (
+                  <div className="flex flex-wrap gap-2 mt-1">
+                    {p.documents.map((d) => (
+                      <button key={d.ref} onClick={() => void openReceiptDoc(p.jobId || jobId, d.ref)}
+                        className="text-xs text-sky-300 underline decoration-dotted">
+                        {d.name}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
                 {/* `receiptUrls` when it is there, falling back to the single
                     `receiptUrl` every row written before today has. */}
                 {(() => {

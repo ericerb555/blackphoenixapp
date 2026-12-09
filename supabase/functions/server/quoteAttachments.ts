@@ -45,6 +45,7 @@ import { Hono } from "npm:hono@4.13.19";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { sniffPhoto } from "./photoSniff.ts";
+import { looksLikePdf } from "./pdfSniff.ts";
 
 const quoteAttachmentsRouter = new Hono();
 
@@ -88,6 +89,13 @@ const SIGNED_URL_TTL_SECONDS = 86400; // 24h, as media-library does
  * nothing real. Nothing below can return one, so it cannot arrive by accident
  * either.
  */
+/*
+ * The PDF check moved to `pdfSniff.ts` when the receipt form needed documents
+ * too — see that file, which carries the original reasoning for why it is NOT
+ * folded into `sniffPhoto` or `mediaSniff`. Imported rather than copied: two
+ * copies of a file signature is how one of them learns about a version digit.
+ */
+
 const VIDEO_TYPES = new Set([
   "video/mp4",
   "video/quicktime", // MOV — what an iPhone produces
@@ -209,7 +217,15 @@ function bucketReady(): Promise<void> {
 interface QuoteAttachment {
   id: string;
   quoteId: string;
-  kind: "image" | "video";
+  /**
+   * `document` added 2026-12-08, for plans and PDFs.
+   *
+   * Eric: "how do i add pdfs and plans to the create a quote?" — the answer
+   * was that you could not, and this route refused them by name. Plans could
+   * only arrive on a customer's work request or in the design centre, neither
+   * of which is where a quote gets priced.
+   */
+  kind: "image" | "video" | "document";
   name: string;
   caption: string;
   mimeType: string;
@@ -299,11 +315,16 @@ quoteAttachmentsRouter.post(
        * `<video>` element, which does not execute what it cannot decode.
        */
       const isVideo = VIDEO_TYPES.has(declared);
+      const isPdf = looksLikePdf(bytes);
 
       let mimeType: string;
       let ext: string;
 
-      if (isVideo) {
+      if (isPdf) {
+        /* The bytes said so, whatever the label claimed. */
+        mimeType = "application/pdf";
+        ext = "pdf";
+      } else if (isVideo) {
         mimeType = declared;
         ext = safeExt(file.name, "mp4");
       } else {
@@ -318,12 +339,19 @@ quoteAttachmentsRouter.post(
            * "you sent us a document" from "that photo is damaged" without
            * reading the server log.
            */
+          /*
+           * A PDF no longer lands here — `looksLikePdf` takes it above — so
+           * this message no longer claims documents are unwelcome. What it
+           * still catches is a file that is none of the three, and naming the
+           * declared type tells "you sent us a spreadsheet" apart from "that
+           * photo is damaged" without reading the server log.
+           */
           const looksLikeAFile = declared && !declared.startsWith("image/");
           return c.json({
             success: false,
             error: looksLikeAFile
-              ? `"${file.name}" is a ${declared} — only photos and video can be attached to a quote.`
-              : `"${file.name}" could not be read as a photo or a video. Photos: JPG, PNG, HEIC, WebP, GIF. Video: MP4, MOV, WebM, AVI, MKV.`,
+              ? `"${file.name}" is a ${declared} — a quote takes photos, video and PDF plans.`
+              : `"${file.name}" could not be read as a photo, a video or a PDF. Photos: JPG, PNG, HEIC, WebP, GIF. Video: MP4, MOV, WebM, AVI, MKV. Plans: PDF.`,
           }, 400);
         }
         mimeType = sniffed.mime;
@@ -347,7 +375,7 @@ quoteAttachmentsRouter.post(
       const record: QuoteAttachment = {
         id,
         quoteId,
-        kind: isVideo ? "video" : "image",
+        kind: isPdf ? "document" : isVideo ? "video" : "image",
         name: String(file.name || "attachment").slice(0, 200),
         caption: String(formData.get("caption") || "").slice(0, 500),
         mimeType,

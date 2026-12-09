@@ -28,7 +28,7 @@
  * quote — see `quoteAttachments.ts`.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Loader2, Trash2, Video as VideoIcon, Image as ImageIcon, AlertCircle } from 'lucide-react';
+import { Camera, Loader2, Trash2, Video as VideoIcon, Image as ImageIcon, AlertCircle, FileText } from 'lucide-react';
 import { toast } from 'sonner';
 import { authedHeaders } from '../../utils/authHeaders';
 import { supabase } from '../../lib/supabase';
@@ -38,7 +38,7 @@ const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
 export interface QuoteAttachment {
   id: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'document';
   name: string;
   caption: string;
   mimeType: string;
@@ -56,8 +56,17 @@ export interface QuoteAttachment {
  * `image/*,video/*` rather than an extension list, because on a phone this is
  * what makes the camera itself one of the options — which is the entire point
  * of putting the control on the quote form.
+ *
+ * PDF ADDED 2026-12-08, with `.pdf` beside the MIME type on purpose: some
+ * Android file pickers match on extension and offer nothing for a bare
+ * `application/pdf`, so a plan would be greyed out in the chooser. Both costs
+ * nothing and fails in neither direction.
+ *
+ * The device re-encode below leaves it alone — `toUploadableImage` returns any
+ * non-image untouched, which matters more than it looks: re-encoding a PDF
+ * through a canvas would upload a picture of its first page, or nothing.
  */
-const ACCEPT = 'image/*,video/*';
+const ACCEPT = 'image/*,video/*,application/pdf,.pdf';
 
 /** Matches the server's cap, so an oversized file is refused before the upload. */
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
@@ -161,7 +170,7 @@ export function QuoteAttachmentsPanel({
    * photos once there are some, and keeps suggesting a walkthrough video on a
    * big job regardless. A single total could not answer either question.
    */
-  onCountChange?: (counts: { photos: number; videos: number; total: number }) => void;
+  onCountChange?: (counts: { photos: number; videos: number; documents: number; total: number }) => void;
 }) {
   const [items, setItems] = useState<QuoteAttachment[]>([]);
   const [loading, setLoading] = useState(true);
@@ -199,6 +208,8 @@ export function QuoteAttachmentsPanel({
     onCountChange?.({
       photos: items.filter((a) => a.kind === 'image').length,
       videos: items.filter((a) => a.kind === 'video').length,
+      /* Additive: a caller that only reads photos and videos keeps working. */
+      documents: items.filter((a) => a.kind === 'document').length,
       total: items.length,
     });
   }, [items, onCountChange]);
@@ -388,9 +399,34 @@ export function QuoteAttachmentsPanel({
                   // whole clip down for every quote anybody opens.
                   <video src={a.url} controls preload="metadata" className="h-full w-full object-cover" />
                 )}
+                {a.url && a.kind === 'document' && (
+                  /*
+                   * A LINK, NOT AN EMBED. A plan is read at full size on a
+                   * desktop or pinched on a phone, and an <iframe> of a PDF in
+                   * a 160px tile is unreadable on both while costing the whole
+                   * file on every quote anybody opens.
+                   *
+                   * `rel="noreferrer"` because the href is a signed storage
+                   * URL: without it the token travels in the Referer header to
+                   * wherever the PDF viewer sends it.
+                   */
+                  <a
+                    href={a.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex h-full w-full flex-col items-center justify-center gap-2 text-gray-300 transition hover:bg-white/5 hover:text-white"
+                  >
+                    <FileText className="h-7 w-7 text-[#ea580c]" />
+                    <span className="px-2 text-center text-[11px] font-medium">Open plan</span>
+                  </a>
+                )}
                 {!a.url && (
                   <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-gray-500">
-                    {a.kind === 'video' ? <VideoIcon className="h-5 w-5" /> : <ImageIcon className="h-5 w-5" />}
+                    {a.kind === 'video'
+                      ? <VideoIcon className="h-5 w-5" />
+                      : a.kind === 'document'
+                        ? <FileText className="h-5 w-5" />
+                        : <ImageIcon className="h-5 w-5" />}
                     <span className="px-2 text-center text-[10px]">Link expired — reload to view</span>
                   </div>
                 )}
