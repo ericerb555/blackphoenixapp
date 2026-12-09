@@ -1,5 +1,5 @@
 /**
- * The junk estimates waiting on us, and booking one in.
+ * The estimates waiting on us: booking a junk job in, and approving a project.
  *
  * Eric, 2026-11-17: *"can we add a scheduling feature to the junk removal once
  * a price is submitted for review by us?"*
@@ -72,6 +72,17 @@ interface Estimate {
   slotOffer?: { offeredAt?: string; slots?: Array<{ id: string; date: string; time: string; employeeName?: string }> };
   slotRequest?: { date?: string; time?: string | null; note?: string | null; requestedAt?: string };
   createdAt?: string;
+  /**
+   * 'construction' for a project priced through `/project-estimate`. Absent
+   * means junk, which is every estimate written before 2026-12-08.
+   */
+  kind?: string;
+  serviceType?: string;
+  /** What they typed about the job, for a construction estimate. */
+  customerScope?: string;
+  /** Ours to give. Nothing is bookable until it says approved. */
+  officeApproval?: { status?: string; at?: string; by?: string };
+  validUntil?: string;
   /** The job this estimate opened, once one has been opened. */
   workRequestId?: string | null;
   /** Written by `/settled` once it has been billed, and paid. */
@@ -173,7 +184,20 @@ export default function JunkEstimatesPanel({ onNavigate }: {
    * longer waiting on anybody, and a finished job sitting in a queue called
    * "waiting on us" is how a real one gets missed.
    */
-  const waiting = estimates.filter((e) => e.confirmationRequestedAt && !e.scheduledFor && !e.settledAt);
+  /**
+   * A construction estimate is waiting on us the moment it exists.
+   *
+   * Eric, 2026-12-08: *"estimates will need approval by us"*. A junk estimate
+   * joins this queue when the customer asks us to confirm it; a construction
+   * one has not been agreed by anybody until somebody here has looked at it,
+   * so it arrives here on its own.
+   */
+  const isConstruction = (e: Estimate) => String(e.kind || '') === 'construction';
+  const needsApproval = (e: Estimate) =>
+    isConstruction(e) && String(e.officeApproval?.status || 'pending').toLowerCase() !== 'approved';
+
+  const waiting = estimates.filter((e) =>
+    (e.confirmationRequestedAt || needsApproval(e)) && !e.scheduledFor && !e.settledAt);
   const booked = estimates.filter((e) => e.scheduledFor || e.settledAt);
 
   /**
@@ -296,6 +320,32 @@ export default function JunkEstimatesPanel({ onNavigate }: {
     void load();
   };
 
+  /**
+   * SOMEBODY HERE AGREES THE FIGURE.
+   *
+   * It does not change the price — that is the quote editor's job, and the
+   * button beside this one opens it. Approving says we have read this and it
+   * covers the work, which is the thing the customer's page is waiting to be
+   * told.
+   */
+  const approve = async (e: Estimate) => {
+    setOpening(e.id);
+    try {
+      const res = await fetch(`${SERVER}/project-estimate/${encodeURIComponent(e.id)}/approve`, {
+        method: 'POST',
+        headers: await authedHeaders(),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || 'It could not be approved.');
+      toast.success(json.already ? 'That one was already approved.' : 'Approved. The customer can see it is confirmed.');
+      void load();
+    } catch (err: any) {
+      toast.error(err?.message || 'It could not be approved.');
+    } finally {
+      setOpening('');
+    }
+  };
+
   /** The two ways out of a priced job, on every card. */
   const jobActions = (e: Estimate) => (
     <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[#1F1F1F] pt-3">
@@ -307,6 +357,17 @@ export default function JunkEstimatesPanel({ onNavigate }: {
         {opening === e.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PencilLine className="h-3.5 w-3.5" />}
         Open in quote editor
       </button>
+      {needsApproval(e) && (
+        <button
+          onClick={() => void approve(e)}
+          disabled={opening === e.id}
+          className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-black text-black disabled:opacity-60"
+          style={{ background: 'linear-gradient(135deg,#f97316,#ea580c)' }}
+        >
+          {opening === e.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+          Approve this estimate
+        </button>
+      )}
       <button
         onClick={() => void startInvoice(e)}
         disabled={opening === e.id}
@@ -440,7 +501,7 @@ export default function JunkEstimatesPanel({ onNavigate }: {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <CalendarClock className="h-5 w-5 text-orange-500" />
-          <h3 className="text-lg font-black text-white">Junk estimates waiting on us</h3>
+          <h3 className="text-lg font-black text-white">Estimates waiting on us</h3>
           {!loading && <span className="text-sm text-gray-500">{waiting.length}</span>}
         </div>
         <button onClick={() => void load()} className="text-xs text-gray-400 hover:text-white">Refresh</button>
@@ -460,7 +521,9 @@ export default function JunkEstimatesPanel({ onNavigate }: {
 
       {!loading && !error && waiting.length === 0 && (
         <p className="text-sm text-gray-400">
-          Nothing waiting. A customer who prices a job and asks us to confirm it appears here.
+          Nothing waiting. A junk price somebody asks us to confirm appears here, and so does
+          every construction estimate the moment it is produced — those need your approval
+          before they are firm.
         </p>
       )}
 
@@ -479,10 +542,19 @@ export default function JunkEstimatesPanel({ onNavigate }: {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="text-base font-black text-white">{money(e.cost?.likely)}</p>
-                <p className="text-xs text-gray-500">
-                  {money(e.cost?.low)}–{money(e.cost?.high)} · about {e.volumeCuYd?.likely ?? '?'} cu yd
-                  {e.loads ? ` in ${e.loads} load(s)` : ''}
-                </p>
+                {/* A volume and a load count describe a skip, not a kitchen —
+                    so a construction estimate says what it is instead, and a
+                    single figure is not drawn as a range of itself. */}
+                {isConstruction(e) ? (
+                  <p className="text-xs text-gray-500">
+                    {e.serviceType || 'construction'} · estimated, not yet seen
+                  </p>
+                ) : (
+                  <p className="text-xs text-gray-500">
+                    {money(e.cost?.low)}–{money(e.cost?.high)} · about {e.volumeCuYd?.likely ?? '?'} cu yd
+                    {e.loads ? ` in ${e.loads} load(s)` : ''}
+                  </p>
+                )}
               </div>
               <div className="text-right text-xs text-gray-400">
                 {/*
@@ -532,6 +604,32 @@ export default function JunkEstimatesPanel({ onNavigate }: {
               <p className="mt-2 rounded-lg bg-[#111] p-2 text-xs text-gray-300">“{e.customerMessage}”</p>
             )}
 
+            {/*
+              NOTHING HERE IS BOOKABLE ON A CONSTRUCTION ESTIMATE.
+
+              Eric, 2026-12-08: *"estimates will need approval by us"*. The
+              junk flow earns its booking form by being a firm price with a
+              deposit against it. A construction figure has not been seen, let
+              alone agreed, so this card offers the review and the editor
+              instead of a crew and a day.
+            */}
+            {isConstruction(e) ? (
+              <div className="mt-4 rounded-xl border border-[#2A2A2A] bg-[#0a0a0a] p-3 space-y-2">
+                <p className="text-xs font-black uppercase tracking-wide text-gray-400">
+                  {e.serviceType || 'Construction project'}
+                </p>
+                {e.customerScope && (
+                  <p className="text-xs text-gray-300">“{e.customerScope}”</p>
+                )}
+                <p className="text-[11px] text-gray-500">
+                  {String(e.officeApproval?.status || 'pending').toLowerCase() === 'approved'
+                    ? `Approved${e.officeApproval?.by ? ` by ${e.officeApproval.by}` : ''}${e.officeApproval?.at ? ` on ${shortDate(e.officeApproval.at)}` : ''}.`
+                    : 'Waiting on your approval. The customer has been told the price is not firm until we have seen the job.'}
+                  {e.validUntil ? ` Good until ${shortDate(e.validUntil)}.` : ''}
+                </p>
+              </div>
+            ) : (
+            <>
             <div className="mt-4 grid gap-2 sm:grid-cols-5">
               <label className="sm:col-span-1">
                 <span className="text-[10px] uppercase tracking-wide text-gray-500">Day</span>
@@ -673,6 +771,9 @@ export default function JunkEstimatesPanel({ onNavigate }: {
                 </div>
               )}
             </div>
+
+            </>
+            )}
 
             {jobActions(e)}
           </div>

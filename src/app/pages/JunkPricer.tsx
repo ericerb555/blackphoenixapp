@@ -34,6 +34,7 @@
 import { useEffect } from 'react';
 import { Trash2, Camera, UserPlus, BadgePercent } from 'lucide-react';
 import TrashEstimatePanel from '../components/portals/TrashEstimatePanel';
+import ProjectEstimatePanel from '../components/portals/ProjectEstimatePanel';
 
 interface JunkPricerProps {
   onNavigate?: (page: string) => void;
@@ -161,6 +162,16 @@ export default function JunkPricer({ onNavigate }: JunkPricerProps) {
           * code on a van.
           */}
         <TrashEstimatePanel onNavigate={go} />
+
+        {/*
+          The rest of the work, under the junk pricer on the same page. It
+          needs an account and tells the visitor so itself rather than being
+          hidden from them — somebody who came for a price on an addition
+          should see that we do them, not an empty page.
+        */}
+        <div className="mt-6">
+          <ProjectEstimatePanel onNavigate={go} />
+        </div>
       </div>
     </div>
   );

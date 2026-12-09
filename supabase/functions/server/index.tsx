@@ -100,6 +100,7 @@ import shippingLabelsRouter from "./shipping-labels.tsx";
 import townPermitsRouter from "./town-permits.tsx";
 import houseCaptureRouter from "./house-capture.tsx";
 import { trashEstimatorRouter } from "./trash-estimator.tsx";
+import { projectEstimateRouter } from "./projectEstimate.tsx";
 /*
  * The service radius, shared rather than private.
  *
@@ -2317,6 +2318,14 @@ app.route("/make-server-3eae23a6/bid-intake", bidIntakeRouter);
 // Meters itself, in its own bucket, per image and per pass. Deliberately kept
 // out of AI_METERED_PREFIXES for the reason that list already gives.
 app.route("/make-server-3eae23a6/trash-estimator", trashEstimatorRouter);
+/*
+ * The same pricer for work that is not junk. Its own prefix rather than a
+ * branch inside `/trash-estimator/`, because that router's auth wall is an
+ * exact-match public list built around the junk flow's three open paths, and
+ * construction is account-only — see `projectEstimate.tsx`. Both write
+ * `estimate:<id>`, so every screen downstream reads one record type.
+ */
+app.route("/make-server-3eae23a6/project-estimate", projectEstimateRouter);
 app.route("/make-server-3eae23a6/architect-review", architectReviewRouter);
 app.route("/make-server-3eae23a6/jurisdictions", jurisdictionsRouter);
 // Never mounted, so Company Payment Routing has been calling /stripe/health and

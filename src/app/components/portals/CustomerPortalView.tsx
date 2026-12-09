@@ -56,6 +56,7 @@ import ClientWorkRequestForm from '../forms/ClientWorkRequestForm';
 import { PortalDocumentVault } from './PortalDocumentVault';
 import FloorVisualiser from './FloorVisualiser';
 import TrashEstimatePanel from './TrashEstimatePanel';
+import ProjectEstimatePanel from './ProjectEstimatePanel';
 import TipControl from './TipControl';
 import TipCrewCard from './TipCrewCard';
 import HomeVisualiser from './HomeVisualiser';
@@ -1129,6 +1130,19 @@ export default function CustomerPortalView() {
             customerName={session ? customerInfo.name : undefined}
             onNavigate={(page) => (window as any).__navigateApp?.(page)}
           />
+        )}
+        {/*
+          AND THE SAME TAB PRICES THE REST OF THE WORK.
+
+          Eric, 2026-12-08: *"lets upgrade the junk pricer to also to all
+          construction projects"*. Beside the junk pricer rather than inside
+          it: junk is priced FROM the photographs and construction from the
+          description, so they are two intakes for one idea — tell us about the
+          job and get a number. The construction one asks for an account and
+          says so itself.
+        */}
+        {activeTab === 'trash-estimate' && (
+          <ProjectEstimatePanel onNavigate={(page) => (window as any).__navigateApp?.(page)} />
         )}
         {/*
           A homeowner has one property and no site office, which is exactly the
