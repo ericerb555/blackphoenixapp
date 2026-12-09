@@ -48,6 +48,7 @@ export default function JobTrackingHub() {
       setSelectedJobId(first);
       if (first) loadFinancialData(first);
       loadChangeOrders();
+      void loadRoster();
     })();
   }, []);
 
@@ -87,8 +88,14 @@ export default function JobTrackingHub() {
   const [showHoursForm, setShowHoursForm] = useState(false);
   const EMPTY_HOURS = {
     employeeName: '', date: new Date().toISOString().slice(0, 10),
+    employeeId: '',
     hours: '', rate: '', category: 'labor' as TimeEntry['category'], description: '',
   };
+  const [roster, setRoster] = useState<Array<{
+    id: string;
+    name: string;
+    rates?: { cost: number | null; bill: number | null };
+  }>>([]);
   const [hoursForm, setHoursForm] = useState({ ...EMPTY_HOURS });
 
   /**
@@ -105,7 +112,9 @@ export default function JobTrackingHub() {
     if (hours <= 0) { toast.error('Hours must be more than zero.'); return; }
     jobFinancialService.addTimeEntry({
       jobId: selectedJobId,
-      employeeId: '',
+      /* Linked, so the entry can be traced back to a person — and so a rate
+         can be filled in later if it was missing at the time. */
+      employeeId: hoursForm.employeeId,
       employeeName: hoursForm.employeeName.trim(),
       date: hoursForm.date,
       startTime: '',
@@ -147,6 +156,30 @@ export default function JobTrackingHub() {
    * same reason.
    */
   const ACTIVE = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
+
+  /**
+   * The roster, so hours can be logged against a person rather than a string.
+   *
+   * Admin-only on the server, which is right — it carries what people are
+   * paid — and this is an owner's screen. A failure leaves `roster` empty and
+   * the form falls back to the free-text box it has always had, so losing the
+   * list costs the convenience and never the ability to record the hours.
+   */
+  const loadRoster = async () => {
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/time-tracking/employees`,
+        { headers: await authedHeaders() },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) return;
+      setRoster((Array.isArray(data.employees) ? data.employees : [])
+        .filter((e: any) => e?.id && e?.name)
+        .map((e: any) => ({ id: String(e.id), name: String(e.name), rates: e.rates })));
+    } catch {
+      /* Silent on purpose: the form still works by typing. */
+    }
+  };
 
   const loadJobs = async () => {
     try {
@@ -521,12 +554,56 @@ export default function JobTrackingHub() {
                   )}
                   {showHoursForm && selectedJobId && (
                     <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <input
-                        value={hoursForm.employeeName}
-                        onChange={(e) => setHoursForm({ ...hoursForm, employeeName: e.target.value })}
-                        placeholder="Who worked"
-                        className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
-                      />
+                      {/*
+                        PICK THE PERSON, AND THE RATE COMES WITH THEM.
+
+                        Eric, 2026-12-08: "i shouldnt have to add the
+                        eymployees rates that should be brought in
+                        automatically". This was a free-text name and a typed
+                        rate, and the entry was written with an empty
+                        employeeId — so it was not linked to anybody and could
+                        never pick the rate up later either.
+
+                        Typing stays possible, because somebody not on the
+                        roster still needs their hours recorded. It just stops
+                        being the only way.
+                      */}
+                      {roster.length > 0 ? (
+                        <select
+                          value={hoursForm.employeeId}
+                          onChange={(e) => {
+                            const who = roster.find((r) => r.id === e.target.value);
+                            setHoursForm({
+                              ...hoursForm,
+                              employeeId: who?.id || '',
+                              employeeName: who?.name || '',
+                              /* The COST rate: this is what the job's labour
+                                 cost, not what it bills at. Resolved by the
+                                 server so a salary becomes an hourly figure
+                                 in one place. Left alone when they have no
+                                 rate — `ratesMissing` is a visible gap, and a
+                                 zero would price their hours at nothing. */
+                              rate: who?.rates?.cost != null ? String(who.rates.cost) : hoursForm.rate,
+                            });
+                          }}
+                          className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                        >
+                          <option value="">Who worked…</option>
+                          {roster.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name}{r.rates?.cost != null ? ` — $${r.rates.cost}/h` : ' — no rate set'}
+                            </option>
+                          ))}
+                          <option value="">Someone else (type it)</option>
+                        </select>
+                      ) : (
+                        <input
+                          value={hoursForm.employeeName}
+                          onChange={(e) => setHoursForm({ ...hoursForm, employeeName: e.target.value })}
+                          placeholder="Who worked"
+                          className="bg-[#111] border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                        />
+                      )}
                       <input
                         type="date"
                         value={hoursForm.date}

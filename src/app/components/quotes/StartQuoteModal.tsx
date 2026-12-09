@@ -38,9 +38,23 @@ interface StartQuoteModalProps {
   onClose: () => void;
 }
 
+/*
+ * The order is the order they are offered in, so the two biggest jobs sit with
+ * the other rooms rather than at the bottom under the trades.
+ *
+ * `categoryForServiceType` already files both correctly and was not touched:
+ * "Addition" matches its `addition|adu|extension` rule and asks the
+ * new-construction intake questions, and "Basement Renovation" matches
+ * `renovation` and asks the full-renovation ones. Checked by running the
+ * function rather than by reading the regex — the order of those two tests
+ * matters, and "full renovation" appearing in the earlier one is exactly the
+ * sort of thing that reads as a match and is not.
+ */
 const SERVICE_TYPES = [
   'Kitchen Remodel',
   'Bathroom Remodel',
+  'Basement Renovation',
+  'Addition',
   'Roofing',
   'Flooring',
   'Painting',

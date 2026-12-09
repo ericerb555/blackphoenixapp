@@ -157,3 +157,57 @@ test('a reading never overwrites a direction somebody chose', () => {
   assert.match(screen, /setTouchedKind\(true\)/, 'choosing marks it chosen');
   assert.match(screen, /setTouchedKind\(false\)/, 'a fresh form forgets the choice');
 });
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE RATE COMES FROM THE PERSON
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * Eric, 2026-12-08: *"i shouldnt have to add the eymployees rates that should
+ * be brought in automatically"*. The rates were already on the records — all
+ * three of his people carry a pay and a bill rate — but logging hours wrote
+ * `employeeId: ''` and took the name as free text, so the entry was not linked
+ * to anybody and the rate had to be typed.
+ *
+ * Two properties are worth holding still. The entry has to carry the person's
+ * id, or it can never pick a rate up later either. And the hourly figure must
+ * be resolved on the SERVER: `employeeRates` knows a salary is divided by
+ * 2,080, and a browser working that out again is a second copy of a payroll
+ * rule — the copy that misses a fix is the one that costs a job wrongly.
+ */
+test('AN HOURS ENTRY IS LINKED TO THE PERSON, not just named', () => {
+  const hub = readSrc('src/app/pages/JobTrackingHub.tsx', 'utf8');
+  assert.match(hub, /employeeId: hoursForm\.employeeId/, 'the entry must carry the id');
+  assert.ok(
+    !/employeeId: '',\s*\n\s*employeeName: hoursForm/.test(hub),
+    'the empty employeeId is what made the rate untraceable',
+  );
+});
+
+test('the COST rate is taken, and it is resolved server-side', () => {
+  const hub = readSrc('src/app/pages/JobTrackingHub.tsx', 'utf8');
+  /* cost, not bill: a job's labour is what it cost us. */
+  assert.match(hub, /who\?\.rates\?\.cost/);
+  assert.ok(!/who\?\.rates\?\.bill/.test(hub), 'the bill rate belongs where a customer is charged');
+
+  const server = readSrc('supabase/functions/server/time-tracking.tsx', 'utf8');
+  assert.match(server, /rates: \{ cost: hourlyCostRate\(emp\), bill: hourlyBillRate\(emp\) \}/);
+  /* The browser must not re-derive the salary rule. */
+  assert.ok(!/2080|2,080/.test(hub), 'the salary-to-hourly rule stays on the server');
+});
+
+test('somebody with no rate is offered, and does not get a zero', () => {
+  /*
+   * A rate of zero costs their labour at nothing, which understates the job
+   * and overstates its margin — the fault `jobOutcome` exists to prevent. The
+   * roster says "no rate set" and leaves the box alone.
+   */
+  const hub = readSrc('src/app/pages/JobTrackingHub.tsx', 'utf8');
+  assert.match(hub, /no rate set/);
+  assert.match(hub, /rates\?\.cost != null \? String\(who\.rates\.cost\) : hoursForm\.rate/);
+});
+
+test('losing the roster costs convenience, never the ability to log hours', () => {
+  const hub = readSrc('src/app/pages/JobTrackingHub.tsx', 'utf8');
+  assert.match(hub, /roster\.length > 0 \?/, 'the typed box is still there when the list is empty');
+});
