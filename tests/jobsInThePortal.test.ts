@@ -41,6 +41,8 @@ const allocations = section('timeTrackingRouter.patch("/entries/:id/allocations"
    split, a hand-entered day and an employee correcting their own clock-in all
    get the same answer. The rule is asserted where it lives now. */
 const permitted = section('async function permittedJobsFor(', 'async function overlappingShift(');
+/* And the cleaner both doors into a split go through. */
+const cleaner = section('async function cleanAllocations(', 'timeTrackingRouter.use("*"');
 
 /* ── 1. an appointment is an assignment ──────────────────────────────────── */
 
@@ -80,12 +82,18 @@ test('today is the local day, not the UTC one', () => {
 /* ── 2. and the hours can go on it ───────────────────────────────────────── */
 
 test('hours can be billed to a job somebody was booked on', () => {
-  assert.match(allocations, /permittedJobsFor\(c, String\(entry\.employeeId\)\)/,
-    'the allocations route no longer works out the job list itself');
+  /* The route cleans the split through one shared function, and that is what
+     asks which jobs this person may bill to. Asserted as the chain it is, so
+     neither half can quietly stop calling the other. */
+  assert.match(allocations, /await cleanAllocations\(c, String\(entry\.employeeId\), incoming, total\)/,
+    'the allocations route no longer cleans the split itself');
+  assert.match(cleaner, /await permittedJobsFor\(c, employeeId\)/,
+    'the cleaner has to be the thing that decides which jobs are allowed');
   assert.match(permitted, /appointmentsForEmployee\(String\(employeeId\)\)/);
   assert.match(permitted, /bookedJobIds\.has\(String\(r\.id\)\)/);
-  /* The refusal still exists for a job that is nobody's. */
-  assert.match(allocations, /is not assigned to you, so time cannot be billed to it/);
+  /* The refusal still exists for a job that is nobody's — in the cleaner,
+     which is where the decision moved. */
+  assert.match(cleaner, /is not assigned to you, so time cannot be billed to it/);
 });
 
 test('clocking on can name the job, and is refused if it is not theirs', () => {

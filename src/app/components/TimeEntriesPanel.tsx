@@ -46,11 +46,23 @@ interface Entry {
   punchOut?: string;
   totalHours?: number | string;
   status?: string;
+  /** True when the day was typed as a number of hours and never clocked. */
+  hoursOnly?: boolean;
   allocations?: Allocation[];
 }
 interface WorkOrder { id: string; title?: string; customer?: string }
 
 const hoursOf = (e: Entry) => Number(e.totalHours || 0);
+
+/**
+ * A day somebody typed as hours rather than clocking.
+ *
+ * It has no finish time and never had one, so without this the row below read
+ * "still on the clock" — about a day that was entered last Tuesday. The same
+ * question `WeekTimesheet` asks, kept identical here rather than inferred from
+ * the missing time alone.
+ */
+const enteredAsHours = (e: Entry) => Boolean(e.hoursOnly) || (!e.punchOut && String(e.status || '').toLowerCase() === 'completed');
 
 /** A shift nobody has put against a job yet. The thing this panel exists for. */
 const isUntagged = (e: Entry) => !(Array.isArray(e.allocations) && e.allocations.length > 0);
@@ -222,7 +234,9 @@ export default function TimeEntriesPanel() {
                 <div className="min-w-0">
                   <p className="truncate text-sm font-bold text-white">{entry.employeeName || 'Unnamed'}</p>
                   <p className="text-[11px] text-gray-500">
-                    {when(entry.punchIn)} → {entry.punchOut ? when(entry.punchOut) : 'still on the clock'}
+                    {enteredAsHours(entry)
+                      ? `${when(entry.punchIn).split(',')[0]} · entered as hours, not clocked`
+                      : <>{when(entry.punchIn)} → {entry.punchOut ? when(entry.punchOut) : 'still on the clock'}</>}
                   </p>
                 </div>
                 <span className="shrink-0 rounded-full border border-[#2A2A2A] px-2 py-0.5 text-[11px] font-bold tabular-nums text-gray-300">

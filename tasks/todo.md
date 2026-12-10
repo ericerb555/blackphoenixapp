@@ -14117,3 +14117,143 @@ of going on it.
 Two other rows on that job have dates the reader got wrong — one reading
 2012-08-26 and one 2020-12-08 ($45,493.14 at Pelham) — which the same pencil
 now fixes. Also his call.
+
+---
+
+# PLAN — a week of hours an employee can fill in, and split across jobs
+
+Eric, 2026-12-09: *"i can do it but can we make it easier and show the week
+calander and then allow them to enter how many hours and then if they need to
+split time on muliple job on a single day that can do that to"*.
+
+## What is already there, checked before planning any of this
+
+**No week grid for entering hours exists anywhere.** What exists:
+
+| what | where | what it is |
+|---|---|---|
+| week grids, read-only | `MasterScheduling.tsx:1716-1838`, `CalendarScheduleView.tsx:509-560` | employees × 7 days of **scheduled shift blocks**. No inputs. Both get Monday wrong on a Sunday (`getDate() - getDay() + 1`). |
+| the correct week maths | `EmployeePortalView.tsx:519-537` | `- ((getDay() + 6) % 7)`, already used for this portal's own weekly-hours chart |
+| four single-day hour forms | `HREmployeeHub.tsx:1058`, `EmployeePortalView.tsx:1694` (today's "Add a day"), `JobTrackerPanel.tsx:107`, `JobTrackingHub.tsx:609` | all take **date + start + finish + break**; the last one takes a bare hours number but writes to `jobFinancialService`, a different store from the timesheet |
+| splitting a day across jobs | `/entries/:id/allocations` + the Timesheet tab's split editor | **already built and enforced server-side**: `sum(allocations) === totalHours`, and only jobs that person is on |
+
+So: the splitting half of the ask exists and gets reused as-is. The week view
+is new. Nothing gets rebuilt.
+
+## The one real mismatch
+
+`POST /entries/manual` wants **start and finish**, not a number of hours. A
+week grid asking for "8" has nothing to put in those fields, and inventing
+`07:00–15:00` would print a clock time on a shift nobody clocked — the exact
+thing `needsReview` exists to prevent.
+
+So an hours-only entry stores **the day and the total, and no invented clock
+times** (`hoursOnly: true`, `punchOut: null`). That means auditing every reader
+of `punchOut` — the shift list, `submit`, `payroll-report`, `hours-summary`,
+and the correction route — so each prints "8h entered" rather than a blank or a
+lie. That audit is most of the server work and it is why this is not a
+two-hour job.
+
+Payroll is unaffected in substance: it pays `totalHours` and only uses
+`punchIn` to place the entry in a date range.
+
+## The todo
+
+- [ ] 1. Server: `/entries/manual` accepts **either** `{start, finish}` as
+      today **or** `{hours}`. Hours-only writes `hoursOnly: true`,
+      `punchOut: null`, `totalHours`, and the day. The interval overlap check
+      cannot apply to a day with no times, so an hours-only day is held to a
+      **per-day ceiling** instead: what is already on that day plus what is
+      being added must not exceed 16 hours. A clocked shift on the same day
+      still blocks a second clocked one exactly as now.
+- [ ] 2. Server: accept `allocations: [{workOrderId, hours}, …]` on the create,
+      so a day split across two jobs is one write rather than a create and a
+      patch. Same validation the allocations route already does — summing to
+      the day's total, and only jobs that person is on.
+- [ ] 3. Server: audit every reader of `punchOut` for the hours-only shape.
+- [ ] 4. `WeekTimesheet`, a component in `components/portals/`, on the
+      Timesheet tab above the shift list. Seven day rows — phone first, because
+      seven columns of input boxes cannot be used on an iPhone — with ‹ › to
+      move week, the week's total, and the 40-hour line. Each row: the day, the
+      hours on it, which jobs, and what is still unassigned.
+- [ ] 5. Tapping a day opens one hours box and a job picker. **+ another job**
+      adds a row; the rows have to add up to the day's hours, shown live, which
+      is the rule the existing split editor already enforces.
+- [ ] 6. A day that was **clocked** shows its real times and offers only
+      *Split* and *Fix times* — never "enter hours" over the top of hours the
+      clock already recorded. Entering a second stint on that day is a separate,
+      explicit act.
+- [ ] 7. It reads the entries the tab has already loaded, grouped by local day.
+      No second fetch and no second source of truth.
+- [ ] 8. `tests/weekTimesheet.test.ts` — the week boundary on a Sunday, the
+      day ceiling, a split that does not add up, a clocked day not being
+      overwritten, and hours-only never printing a clock time.
+
+## Noted, not in scope unless you say so
+
+- `/hours-summary` is a **rolling 7 days**, not a payroll week, so its "hours
+  this week" will disagree with a Monday-anchored grid. Worth aligning, in its
+  own change.
+- The two read-only week grids get Monday wrong on a Sunday. Same fix in both,
+  but they are the scheduling screens, not this one.
+- The office's own single-day form (`HREmployeeHub`) could use this same
+  component later; the component is written so it can, but wiring it there is
+  not part of this.
+
+## Decided, 2026-12-09 — Eric: "go ahead"
+
+He asked for hours, so hours it is. Week starts **Monday**, which is the
+convention this portal already uses for its own weekly-hours and overtime
+line. The grid goes **above** the shift list and the list stays — it is where
+the punch times, the review state and the payroll state live.
+
+- [x] 1. `/entries/manual` takes `{hours}` as well as `{start, finish}`.
+- [x] 2. `allocations[]` accepted on the create, through `cleanAllocations` —
+      extracted from the allocations route so both doors clean a split the
+      same way.
+- [x] 3. Every reader of `punchOut` audited: the portal's shift list, the
+      office punch-clock panel, the correction route. `payroll-report` pays
+      `totalHours` and `hours-summary` already falls back, so neither changed.
+      `HREmployeeHub`'s "set finish time" only ever sees `needsReview` shifts,
+      which an hours day never is.
+- [x] 4–7. `WeekTimesheet`, above the shift list on the Timesheet tab.
+- [x] 8. `tests/weekTimesheet.test.ts`, with the Monday arithmetic tested on
+      its own in `src/app/lib/weekDays.ts`.
+
+### Review — the week timesheet
+
+**The week.** Seven day rows, Monday first, ‹ › to move week, the week's total
+and the hours over forty. Each row shows the day's hours, which jobs they are
+on, and what is still unassigned; a day with nothing says so. Rows rather than
+columns because it is used on a phone.
+
+**Entering a day.** Tap **Hours** on a day → one hours box → a job → Save. **+
+another job** adds a line; the lines have to add up to the day, shown live in
+the same words the split editor uses. A new day goes in as ONE write, the
+split included, so a split day cannot end up half-created.
+
+**A clocked day is not overwritten.** Its hours box is disabled and it says the
+hours were clocked; the control on it is *Split*, and the times are corrected
+with **Fix times** below. A day payroll has approved reads "With payroll" and
+offers nothing.
+
+**Hours with no invented clock times.** An hours-only day stores the day, the
+total, `punchOut: null` and `hoursOnly: true`. `punchIn` is noon on that day —
+an anchor for filing it under the right local day, and never shown as a time.
+Three screens were taught to read the flag; the office punch clock used to say
+"still on the clock" about a day typed last week.
+
+**Not paid twice.** Clock times still cannot overlap. An hours day has no
+interval, so every hand-entered day is also held to a ceiling on the day — what
+is already on it plus what is being added, capped at 16. That is what stops "8"
+being typed into the same Tuesday twice.
+
+**Extractions, not copies.** `cleanAllocations` (the split rule, now shared by
+the allocations route and the hand-entered day) and `src/app/lib/weekDays.ts`
+(the local day and the Monday). The Monday arithmetic is wrong in
+`MasterScheduling` and `CalendarScheduleView` — `- getDay() + 1` lands on next
+Monday every Sunday — and when those are fixed they should point here. Noted,
+not done: they are read-only scheduling screens.
+
+**Untested in the running app.** Typecheck, 5665 tests and the smoke pass;
+nothing has been through the live portal with a signed-in employee yet.

@@ -490,6 +490,145 @@ function readShiftWindow(
   return { punchIn, punchOut, totalHours, crossedMidnight };
 }
 
+/**
+ * HOW MANY HOURS ARE ALREADY ON ONE DAY.
+ *
+ * Entries are filed under the LOCAL day of their punch-in, which is what makes
+ * this one read rather than a scan of the whole history.
+ *
+ * It exists because of hours-only days. A day with clock times is protected by
+ * `overlappingShift` — two shifts cannot cover the same minutes. A day entered
+ * as a bare number of hours has no minutes to compare, so "8" typed twice into
+ * the same Tuesday would be sixteen hours nobody worked and no interval test
+ * would ever see it. Every hand-entered day is held to a ceiling on the day as
+ * well, which catches that.
+ */
+async function hoursAlreadyOnDay(
+  employeeId: string,
+  dateKey: string,
+  excludeEntryId = "",
+): Promise<number> {
+  const rows = (await kv.getByPrefix(`time_entry_history:${employeeId}:${dateKey}`).catch(() => [])) as any[];
+  const sum = oneRowPerEntry(rows.filter(Boolean))
+    .filter((e: any) => !excludeEntryId || String(e?.id || "") !== excludeEntryId)
+    .reduce((n: number, e: any) => n + (Number(e?.totalHours) || 0), 0);
+  return Math.round(sum * 100) / 100;
+}
+
+/** A split that was refused, and why, in the shape a route can return. */
+interface SplitRefusal {
+  error: string;
+  status: 400 | 403;
+  figures?: Record<string, number>;
+}
+
+/** A split that stands up: cleaned lines, and what they come to. */
+interface CleanedSplit {
+  cleaned: any[];
+  allocated: number;
+  remaining: number;
+  /* No optional `error` here on purpose: declaring one would stop
+     `"error" in split` from narrowing, because the property would be allowed
+     to exist on both halves of the union. */
+}
+
+/**
+ * ONE SHIFT'S HOURS ACROSS SEVERAL JOBS — CLEANED, CHECKED AND RECONCILED.
+ *
+ * Extracted from the allocations route 2026-12-09, when the week grid needed
+ * to write a split day in a single call: Eric asked that *"if they need to
+ * split time on muliple job on a single day that can do that to"*, and a grid
+ * that creates a day and then patches it twice is two ways for a day to end up
+ * half-written. Copying this instead would have been two answers to "does this
+ * split add up", which is the question a customer's invoice and somebody's
+ * wage both depend on.
+ *
+ * WHAT IT ENFORCES, all of it already argued where it came from:
+ *   • every line names a job, with a usable number of hours on it
+ *   • the job is one this person is actually on (`permittedJobsFor`)
+ *   • the same job does not appear twice — merging it silently would hide it
+ *   • the lines do not add to MORE than the shift: over-allocation is not a
+ *     work-in-progress state, it is simply wrong
+ *   • a sub-hundredth rounding gap on a COMPLETE split is absorbed onto the
+ *     largest line, so what is stored reconciles exactly
+ *
+ * A PARTIAL split is allowed through, because somebody halfway through
+ * assigning a day should not lose the rows they have filled in. Reconciliation
+ * is the gate at `/entries/:id/submit`, which is where the hours become money.
+ */
+async function cleanAllocations(
+  c: any,
+  employeeId: string,
+  incoming: any[],
+  total: number,
+): Promise<CleanedSplit | SplitRefusal> {
+  if (incoming.length > 40) {
+    return { error: "That is more splits than a single shift can sensibly carry.", status: 400 };
+  }
+
+  const permitted = await permittedJobsFor(c, employeeId);
+
+  const cleaned: any[] = [];
+  for (const a of incoming) {
+    const workOrderId = String(a?.workOrderId || "").trim();
+    const hours = Number(a?.hours);
+    if (!workOrderId) return { error: "Every line needs a work order.", status: 400 };
+    if (!Number.isFinite(hours) || hours <= 0) {
+      return { error: `"${workOrderId}" has no usable number of hours.`, status: 400 };
+    }
+    const wo = permitted.get(workOrderId);
+    if (!wo) {
+      return {
+        error: `Work order ${workOrderId} is not assigned to you, so time cannot be billed to it.`,
+        status: 403,
+      };
+    }
+    cleaned.push({
+      workOrderId,
+      workOrderTitle: workRequestTitle(wo),
+      hours: Math.round(hours * 100) / 100,
+      note: String(a?.note || "").slice(0, 300),
+    });
+  }
+
+  const ids = cleaned.map((a) => a.workOrderId);
+  if (new Set(ids).size !== ids.length) {
+    return { error: "The same work order appears more than once — combine those lines.", status: 400 };
+  }
+
+  const allocated = Math.round(cleaned.reduce((sum, a) => sum + a.hours, 0) * 100) / 100;
+  const drift = Math.round((allocated - total) * 100) / 100;
+
+  if (drift > 0.01) {
+    return {
+      error: `Allocated ${allocated}h but only ${total}h were worked — ${Math.abs(drift)}h too many.`,
+      status: 400,
+      figures: {
+        totalHours: total,
+        allocatedHours: allocated,
+        unallocatedHours: Math.round((total - allocated) * 100) / 100,
+      },
+    };
+  }
+
+  /* One hundredth of an hour — 36 seconds — of slack, because 8.5 hours across
+     three jobs is 2.8333 each and no set of hundredths adds back exactly. Only
+     a split that is MEANT to be complete gets its rounding absorbed; nudging a
+     deliberately partial one would invent hours nobody had assigned. */
+  if (Math.abs(drift) <= 0.01 && drift !== 0 && cleaned.length) {
+    let biggest = 0;
+    for (let i = 1; i < cleaned.length; i++) if (cleaned[i].hours > cleaned[biggest].hours) biggest = i;
+    cleaned[biggest].hours = Math.round((cleaned[biggest].hours - drift) * 100) / 100;
+  }
+
+  const finalAllocated = Math.round(cleaned.reduce((sum, a) => sum + a.hours, 0) * 100) / 100;
+  return {
+    cleaned,
+    allocated: finalAllocated,
+    remaining: Math.round((total - finalAllocated) * 100) / 100,
+  };
+}
+
 timeTrackingRouter.use("*", async (c, next) => {
   const actor = await authenticatedActor(c);
   if (!actor?.id) return c.json({ success: false, error: "Sign in is required for time tracking." }, 401);
@@ -1278,79 +1417,16 @@ timeTrackingRouter.patch("/entries/:id/allocations", async (c) => {
     }
 
     const incoming = Array.isArray(body.allocations) ? body.allocations : [];
-    if (incoming.length > 40) {
-      return c.json({ success: false, error: "That is more splits than a single shift can sensibly carry." }, 400);
-    }
-
-    const permitted = await permittedJobsFor(c, String(entry.employeeId));
-
-    const cleaned: any[] = [];
-    for (const a of incoming) {
-      const workOrderId = String(a?.workOrderId || "").trim();
-      const hours = Number(a?.hours);
-      if (!workOrderId) return c.json({ success: false, error: "Every line needs a work order." }, 400);
-      if (!Number.isFinite(hours) || hours <= 0) {
-        return c.json({ success: false, error: `"${workOrderId}" has no usable number of hours.` }, 400);
-      }
-      const wo = permitted.get(workOrderId);
-      if (!wo) {
-        return c.json({ success: false, error: `Work order ${workOrderId} is not assigned to you, so time cannot be billed to it.` }, 403);
-      }
-      cleaned.push({
-        workOrderId,
-        workOrderTitle: workRequestTitle(wo),
-        hours: Math.round(hours * 100) / 100,
-        note: String(a?.note || "").slice(0, 300),
-      });
-    }
-
-    // One work order twice in the same shift is almost certainly a mistake, and
-    // silently merging it would hide it.
-    const ids = cleaned.map((a) => a.workOrderId);
-    if (new Set(ids).size !== ids.length) {
-      return c.json({ success: false, error: "The same work order appears more than once — combine those lines." }, 400);
-    }
-
-    const allocated = Math.round(cleaned.reduce((sum, a) => sum + a.hours, 0) * 100) / 100;
     const total = Math.round(Number(entry.totalHours || 0) * 100) / 100;
-    const drift = Math.round((allocated - total) * 100) / 100;
 
-    // A partial split saves. Somebody halfway through assigning a day's hours
-    // should not be refused and lose the rows they have already filled in — the
-    // reconciliation is checked when the timesheet is SENT TO PAYROLL, which is
-    // the gate that actually matters. See /entries/:id/submit below.
-    //
-    // Over-allocation is still refused here, because billing more hours than
-    // were worked is never a work-in-progress state; it is simply wrong, and it
-    // is cheaper to say so while the person is still looking at the form.
-    if (drift > 0.01) {
-      return c.json({
-        success: false,
-        error: `Allocated ${allocated}h but only ${total}h were worked — ${Math.abs(drift)}h too many.`,
-        totalHours: total, allocatedHours: allocated, unallocatedHours: Math.round((total - allocated) * 100) / 100,
-      }, 400);
+    /* Cleaned, checked against the jobs this person is on, and reconciled —
+       by the same function the week grid writes a split day through, so a
+       split cannot pass one door and be refused at the other. */
+    const split = await cleanAllocations(c, String(entry.employeeId), incoming, total);
+    if ("error" in split) {
+      return c.json({ success: false, error: split.error, ...(split.figures || {}) }, split.status);
     }
-
-    // One hundredth of an hour — 36 seconds — of slack, because 8.5 hours across
-    // three jobs is 2.8333 each and no set of hundredths adds back exactly. The
-    // slack is for the person typing, not for the record: a near-miss is
-    // absorbed below so a *complete* split stores an exact total.
-    const nearlyBalanced = Math.abs(drift) <= 0.01;
-
-    // Absorb any sub-tolerance rounding onto the largest line, so what gets
-    // stored reconciles to the penny rather than merely to within 36 seconds.
-    // The largest line is chosen because a hundredth of an hour is proportionally
-    // least visible there.
-    // Only a split that is meant to be complete gets its rounding absorbed.
-    // Nudging a deliberately partial split would silently invent hours the
-    // person had not assigned yet.
-    if (nearlyBalanced && drift !== 0 && cleaned.length) {
-      let biggest = 0;
-      for (let i = 1; i < cleaned.length; i++) if (cleaned[i].hours > cleaned[biggest].hours) biggest = i;
-      cleaned[biggest].hours = Math.round((cleaned[biggest].hours - drift) * 100) / 100;
-    }
-    const finalAllocated = Math.round(cleaned.reduce((sum, a) => sum + a.hours, 0) * 100) / 100;
-    const remaining = Math.round((total - finalAllocated) * 100) / 100;
+    const { cleaned, allocated: finalAllocated, remaining } = split;
 
     const now = new Date().toISOString();
     // Changing the split withdraws it from payroll. Otherwise payroll could be
@@ -1484,28 +1560,140 @@ timeTrackingRouter.post("/entries/manual", async (c) => {
       }
     }
 
-    /* The date, both ends of the day and the hours they come to — read by
-       `readShiftWindow`, which the employee's own correction route reads them
-       with too, so neither screen can be stricter than the other. */
-    const shift = readShiftWindow(date, start, finish, breakMinutes);
-    if ("error" in shift) {
-      return c.json({ success: false, error: shift.error }, 400);
+    /*
+     * HOURS, OR CLOCK TIMES — and never both.
+     *
+     * Eric, 2026-12-09: *"allow them to enter how many hours"*. A week grid
+     * asking for "8" has nothing to put in a start and a finish, and inventing
+     * 07:00–15:00 would print a clock time on a shift nobody clocked. That is
+     * precisely the fault `needsReview` exists to flag, and it would be worse
+     * here because nothing would mark it.
+     *
+     * So an hours-only day carries THE DAY AND THE TOTAL AND NO TIMES:
+     * `punchOut: null`, `hoursOnly: true`. `punchIn` is noon on that day — an
+     * ANCHOR, not a claim. It is what files the entry under the right local day
+     * (the history key is built from it) and orders it within the day, and noon
+     * is far enough from both ends that no daylight-saving hour can move it to
+     * the day before. Every screen that shows a shift reads `hoursOnly` and
+     * prints the hours instead of a time.
+     *
+     * Payroll is unaffected in substance: it pays `totalHours` and only uses
+     * `punchIn` to place the shift in a date range.
+     */
+    const askedHours = (body as any)?.hours;
+    const wantsHoursOnly = !start && !finish
+      && askedHours !== undefined && askedHours !== null && String(askedHours).trim() !== "";
+
+    let punchIn: Date;
+    let punchOut: Date | null;
+    let totalHours: number;
+    let crossedMidnight = false;
+
+    if (wantsHoursOnly) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return c.json({ success: false, error: "A date is required, as YYYY-MM-DD." }, 400);
+      }
+      const hours = Math.round(Number(String(askedHours).trim()) * 100) / 100;
+      if (!Number.isFinite(hours) || hours <= 0) {
+        return c.json({ success: false, error: "How many hours?" }, 400);
+      }
+      if (hours > AUTO_CLOSE_AFTER_HOURS) {
+        return c.json({
+          success: false,
+          error: `${hours} hours in one day is more than ${AUTO_CLOSE_AFTER_HOURS} — that has to go in as separate days.`,
+        }, 400);
+      }
+      /* The DAY is compared, not the instant. Comparing the noon anchor to
+         `Date.now()` would refuse today's hours all morning. */
+      if (date > localDayStamp()) {
+        return c.json({
+          success: false,
+          error: "That day has not happened yet. Book a crew for it instead of entering hours.",
+        }, 400);
+      }
+      punchIn = new Date(`${date}T12:00:00`);
+      if (Number.isNaN(punchIn.getTime())) {
+        return c.json({ success: false, error: "That date did not read as a real date." }, 400);
+      }
+      punchOut = null;
+      totalHours = hours;
+    } else {
+      /* The date, both ends of the day and the hours they come to — read by
+         `readShiftWindow`, which the employee's own correction route reads them
+         with too, so neither screen can be stricter than the other. */
+      const shift = readShiftWindow(date, start, finish, breakMinutes);
+      if ("error" in shift) {
+        return c.json({ success: false, error: shift.error }, 400);
+      }
+      punchIn = shift.punchIn;
+      punchOut = shift.punchOut;
+      totalHours = shift.totalHours;
+      crossedMidnight = shift.crossedMidnight;
     }
-    const { punchIn, punchOut, totalHours, crossedMidnight } = shift;
+
     const dateKey = localDayStamp(punchIn);
 
     /*
-     * THE OVERLAP CHECK, which is the one that costs money.
+     * PAID TWICE — the check that costs money, now in two halves.
      *
-     * A day already clocked, or already hand-entered, must not be paid twice.
+     * A day with clock times is held to the interval check as it always was:
+     * two shifts must not cover the same minutes. An hours-only day has no
+     * minutes to compare, so EVERY hand-entered day is also held to a ceiling
+     * on the day — what is already on it plus what is being added. Without
+     * that second half, "8" typed twice into the same Tuesday is sixteen hours
+     * nobody worked and no interval test would see it.
      */
-    const clash = await overlappingShift(employeeId, punchIn, punchOut);
-    if (clash) {
+    if (punchOut) {
+      const clash = await overlappingShift(employeeId, punchIn, punchOut);
+      if (clash) {
+        return c.json({
+          success: false,
+          error: "Those hours overlap a shift already on this timesheet. Edit that one instead of adding another.",
+          clashesWith: clash.id,
+        }, 409);
+      }
+    }
+
+    const already = await hoursAlreadyOnDay(employeeId, dateKey);
+    if (Math.round((already + totalHours) * 100) / 100 > AUTO_CLOSE_AFTER_HOURS) {
       return c.json({
         success: false,
-        error: "Those hours overlap a shift already on this timesheet. Edit that one instead of adding another.",
-        clashesWith: clash.id,
+        error: `That day already has ${already}h on it. Another ${totalHours}h would put it over `
+          + `${AUTO_CLOSE_AFTER_HOURS} hours for one day — correct the hours that are there instead.`,
+        hoursAlreadyOnDay: already,
       }, 409);
+    }
+
+    /*
+     * THE SPLIT, WHEN ONE DAY WENT TO MORE THAN ONE JOB.
+     *
+     * Eric: *"if they need to split time on muliple job on a single day that
+     * can do that to"*. Taken on the way IN, so a split day is one write — a
+     * grid that creates the day and then patches it is two ways for a day to
+     * end up half-written. Same cleaning, same sum check and same "only a job
+     * you are on" rule as the allocations route, because it is the same
+     * function.
+     */
+    let allocations: any[] = [];
+    const askedSplit = (body as any)?.allocations;
+    if (Array.isArray(askedSplit) && askedSplit.length) {
+      const split = await cleanAllocations(c, employeeId, askedSplit, totalHours);
+      if ("error" in split) {
+        return c.json({ success: false, error: split.error, ...(split.figures || {}) }, split.status);
+      }
+      allocations = split.cleaned;
+    } else if (workRequestId) {
+      /*
+       * `workOrderId` — the shape `punch-out` writes and the allocations route
+       * validates. Named anything else, the hours would sit on the entry and
+       * reach no job cost at all.
+       */
+      allocations = [{
+        workOrderId: workRequestId,
+        workOrderTitle: job ? workRequestTitle(job) : "",
+        hours: totalHours,
+        note: "Entered by hand with the shift.",
+      }];
     }
 
     const now = new Date().toISOString();
@@ -1515,12 +1703,18 @@ timeTrackingRouter.post("/entries/manual", async (c) => {
       employeeId,
       employeeName: employee.name,
       punchIn: punchIn.toISOString(),
-      punchOut: punchOut.toISOString(),
+      /* Null on an hours-only day, and read as "no clock times" rather than
+         "still on the clock" by everything that shows a shift. */
+      punchOut: punchOut ? punchOut.toISOString() : null,
       totalHours,
       breakMinutes,
+      /* Whether this day is a number of hours or a pair of clock times. The
+         flag is the record; nothing should infer it from a missing punchOut. */
+      hoursOnly: wantsHoursOnly,
       status: "completed",
-      /* Not flagged for review: nothing about it is a placeholder. The office
-         typed both ends deliberately, which is the opposite of an auto-close. */
+      /* Not flagged for review: nothing about it is a placeholder. Both ends
+         were typed deliberately, or the hours were — which is the opposite of
+         an auto-close, where the finish time is a guess. */
       needsReview: false,
       autoClosed: false,
       /* The part that must never be lost. */
@@ -1532,19 +1726,7 @@ timeTrackingRouter.post("/entries/manual", async (c) => {
       enteredBySelf: selfEntered,
       crossedMidnight,
       workRequestId: workRequestId || null,
-      /*
-       * `workOrderId` — the shape `punch-out` writes and the allocations route
-       * validates. Named anything else, the hours would sit on the entry and
-       * reach no job cost at all.
-       */
-      allocations: workRequestId
-        ? [{
-            workOrderId: workRequestId,
-            workOrderTitle: job ? workRequestTitle(job) : "",
-            hours: totalHours,
-            note: "Entered by hand with the shift.",
-          }]
-        : [],
+      allocations,
       notes: [
         note,
         `Entered by hand by ${actor || (selfEntered ? "the employee" : "an administrator")}.`,
@@ -1783,18 +1965,81 @@ timeTrackingRouter.post("/entries/:id/times", async (c) => {
     );
     const reason = String((body as any)?.reason || "").slice(0, 300);
 
-    const shift = readShiftWindow(date, start, finish, breakMinutes);
-    if ("error" in shift) {
-      return c.json({ success: false, error: shift.error }, 400);
-    }
-    const { punchIn, punchOut, totalHours, crossedMidnight } = shift;
+    /*
+     * A DAY ENTERED AS HOURS IS CORRECTED AS HOURS.
+     *
+     * Otherwise an hours-only day would be uncorrectable — there is no delete
+     * route for a shift, and the only editor took a start and a finish, so
+     * typing "8" when you meant "6" would have been permanent. Records stay
+     * correctable; agreements are the things that lock.
+     *
+     * Clock times given on an hours-only day deliberately CONVERT it: somebody
+     * who remembers they worked 07:00–15:30 is giving a better record than the
+     * number they typed, so the flag clears with it.
+     */
+    const askedHours = (body as any)?.hours;
+    const wantsHoursOnly = !start && !finish
+      && askedHours !== undefined && askedHours !== null && String(askedHours).trim() !== "";
 
-    const clash = await overlappingShift(employeeId, punchIn, punchOut, entryId);
-    if (clash) {
+    let punchIn: Date;
+    let punchOut: Date | null;
+    let totalHours: number;
+    let crossedMidnight = false;
+
+    if (wantsHoursOnly) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return c.json({ success: false, error: "A date is required, as YYYY-MM-DD." }, 400);
+      }
+      const hours = Math.round(Number(String(askedHours).trim()) * 100) / 100;
+      if (!Number.isFinite(hours) || hours <= 0) {
+        return c.json({ success: false, error: "How many hours?" }, 400);
+      }
+      if (hours > AUTO_CLOSE_AFTER_HOURS) {
+        return c.json({
+          success: false,
+          error: `${hours} hours in one day is more than ${AUTO_CLOSE_AFTER_HOURS} — that has to go in as separate days.`,
+        }, 400);
+      }
+      if (date > localDayStamp()) {
+        return c.json({ success: false, error: "That day has not happened yet." }, 400);
+      }
+      punchIn = new Date(`${date}T12:00:00`);
+      if (Number.isNaN(punchIn.getTime())) {
+        return c.json({ success: false, error: "That date did not read as a real date." }, 400);
+      }
+      punchOut = null;
+      totalHours = hours;
+    } else {
+      const shift = readShiftWindow(date, start, finish, breakMinutes);
+      if ("error" in shift) {
+        return c.json({ success: false, error: shift.error }, 400);
+      }
+      punchIn = shift.punchIn;
+      punchOut = shift.punchOut;
+      totalHours = shift.totalHours;
+      crossedMidnight = shift.crossedMidnight;
+    }
+
+    /* Clock times still cannot cover minutes another shift already covers, and
+       the day as a whole still cannot exceed the ceiling — this shift's own
+       hours excluded from the count, or it would always clash with itself. */
+    if (punchOut) {
+      const clash = await overlappingShift(employeeId, punchIn, punchOut, entryId);
+      if (clash) {
+        return c.json({
+          success: false,
+          error: "Those hours overlap another shift on this timesheet. Correct that one instead.",
+          clashesWith: clash.id,
+        }, 409);
+      }
+    }
+    const already = await hoursAlreadyOnDay(employeeId, localDayStamp(punchIn), entryId);
+    if (Math.round((already + totalHours) * 100) / 100 > AUTO_CLOSE_AFTER_HOURS) {
       return c.json({
         success: false,
-        error: "Those hours overlap another shift on this timesheet. Correct that one instead.",
-        clashesWith: clash.id,
+        error: `That day already has ${already}h on it from other shifts. ${totalHours}h here would put it `
+          + `over ${AUTO_CLOSE_AFTER_HOURS} hours for one day.`,
+        hoursAlreadyOnDay: already,
       }, 409);
     }
 
@@ -1821,7 +2066,7 @@ timeTrackingRouter.post("/entries/:id/times", async (c) => {
         },
         became: {
           punchIn: punchIn.toISOString(),
-          punchOut: punchOut.toISOString(),
+          punchOut: punchOut ? punchOut.toISOString() : null,
           breakMinutes,
           totalHours,
         },
@@ -1831,10 +2076,13 @@ timeTrackingRouter.post("/entries/:id/times", async (c) => {
     const updated = {
       ...entry,
       punchIn: punchIn.toISOString(),
-      punchOut: punchOut.toISOString(),
+      punchOut: punchOut ? punchOut.toISOString() : null,
       breakMinutes,
       totalHours,
       crossedMidnight,
+      /* Set either way, so a day corrected from hours into real clock times
+         stops being an hours-only day and starts printing them. */
+      hoursOnly: wantsHoursOnly,
       /* The placeholder finish time is gone, whoever replaced it. `autoClosed`
          stays as it was — it is a fact about how the shift ended, not a state
          waiting to be cleared. */

@@ -1,4 +1,5 @@
 import EmployeeReceipts from './EmployeeReceipts';
+import WeekTimesheet, { isHoursOnly } from './WeekTimesheet';
 import PortalFeatureGuide from './PortalFeatureGuide';
 import { MessagesTab, MessagesBell, MessagesTabBadge, usePortalMessages } from './PortalMessagesSystem';
 import MaintenancePlanTracker from './MaintenancePlanTracker';
@@ -406,7 +407,7 @@ export default function EmployeePortalView() {
    * puts a New Hampshire evening on the wrong day.
    */
   const [editingTimesId, setEditingTimesId] = useState<string | null>(null);
-  const [timesDraft, setTimesDraft] = useState({ date: '', start: '', finish: '', breakMinutes: '0', reason: '' });
+  const [timesDraft, setTimesDraft] = useState({ date: '', start: '', finish: '', breakMinutes: '0', hours: '', reason: '' });
   const [savingTimes, setSavingTimes] = useState(false);
   const [addingDay, setAddingDay] = useState(false);
   const [dayDraft, setDayDraft] = useState({ date: '', start: '', finish: '', breakMinutes: '0', workRequestId: '', note: '' });
@@ -434,6 +435,10 @@ export default function EmployeePortalView() {
          rather than offered as a number that looks like a record. */
       finish: entry.needsReview ? '' : timeInputValue(entry.punchOut),
       breakMinutes: String(Number(entry.breakMinutes || 0)),
+      /* A day entered as hours is corrected as hours — the server takes
+         either, and offering two empty time boxes for a day that never had
+         any is asking somebody to invent them. */
+      hours: isHoursOnly(entry) ? String(Number(entry.totalHours || 0)) : '',
       reason: '',
     });
   };
@@ -444,12 +449,18 @@ export default function EmployeePortalView() {
     try {
       const res = await fetch(`${TIME_API}/entries/${encodeURIComponent(editingTimesId)}/times`, {
         method: 'POST', headers: authHeaders(),
+        /* Hours OR times, never both — the server reads whichever came and
+           keeps the record honest about which kind of day it is. */
         body: JSON.stringify({
           date: timesDraft.date,
-          start: timesDraft.start,
-          finish: timesDraft.finish,
-          breakMinutes: Number(timesDraft.breakMinutes) || 0,
           reason: timesDraft.reason,
+          ...(timesDraft.hours
+            ? { hours: Number(timesDraft.hours) }
+            : {
+              start: timesDraft.start,
+              finish: timesDraft.finish,
+              breakMinutes: Number(timesDraft.breakMinutes) || 0,
+            }),
         }),
       });
       const j = await res.json().catch(() => ({}));
@@ -494,7 +505,9 @@ export default function EmployeePortalView() {
     } finally { setSavingTimes(false); }
   };
 
-  const timesComplete = Boolean(timesDraft.date && timesDraft.start && timesDraft.finish);
+  const timesComplete = Boolean(
+    timesDraft.date && (Number(timesDraft.hours) > 0 || (timesDraft.start && timesDraft.finish)),
+  );
   const dayComplete = Boolean(dayDraft.date && dayDraft.start && dayDraft.finish);
 
   // One field style for both forms, and tall enough to hit on a phone.
@@ -1396,6 +1409,25 @@ export default function EmployeePortalView() {
               </PrimaryButton>
             </div>
 
+            {/*
+              THE WEEK, BEFORE THE LIST OF SHIFTS.
+              Eric, 2026-12-09: *"can we make it easier and show the week
+              calander and then allow them to enter how many hours"*. This is
+              the thing somebody opens the tab to do; the list below it is the
+              record — punch times, review state, what payroll has taken — and
+              stays where it is. Both read the same entries, and the grid holds
+              no copy of its own: it writes and then asks the tab to reload.
+            */}
+            <WeekTimesheet
+              entries={entries}
+              workOrders={myWorkOrders}
+              employeeId={employeeId}
+              api={TIME_API}
+              headers={authHeaders}
+              onChanged={loadTime}
+              loading={timeLoading}
+            />
+
             {/* Shifts and how their hours are billed out. */}
             <div className="bg-[#1a1a1a] border border-gray-800 rounded-xl p-6">
               <h3 className="text-lg font-bold text-white">Shifts &amp; work-order split</h3>
@@ -1426,6 +1458,7 @@ export default function EmployeePortalView() {
                     const gap = Math.round((Number(entry.totalHours || 0) - allocated) * 100) / 100;
                     const isEditing = editingEntryId === entry.id;
                     const editingTimes = editingTimesId === entry.id;
+                    const hoursEntered = isHoursOnly(entry);
                     return (
                       <div key={entry.id} className={`rounded-lg border bg-[#0f0f0f] p-4 ${entry.needsReview ? 'border-amber-500/40' : 'border-gray-800'}`}>
                         {/* A shift that ran past sixteen hours was closed for us
@@ -1445,9 +1478,18 @@ export default function EmployeePortalView() {
                           <div>
                             <p className="font-semibold text-white">
                               {new Date(entry.punchIn).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}
+                              {/* A day typed as a number of hours has no clock
+                                  times, and must not be shown with the anchor
+                                  the server files it under — that would be a
+                                  time nobody worked, printed as if it were a
+                                  record. */}
                               <span className="ml-2 text-sm font-normal text-gray-400">
-                                {new Date(entry.punchIn).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-                                {entry.punchOut ? ` – ${new Date(entry.punchOut).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}
+                                {hoursEntered ? 'hours entered' : (
+                                  <>
+                                    {new Date(entry.punchIn).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                                    {entry.punchOut ? ` – ${new Date(entry.punchOut).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}
+                                  </>
+                                )}
                               </span>
                             </p>
                             <p className="mt-0.5 text-sm text-gray-400 tabular-nums">
@@ -1535,6 +1577,17 @@ export default function EmployeePortalView() {
                                   className={timeField}
                                 />
                               </label>
+                              {hoursEntered ? (
+                                <label className="block">
+                                  <span className={timeLabel}>Hours</span>
+                                  <input
+                                    type="number" min="0" max="16" step="0.25" inputMode="decimal"
+                                    value={timesDraft.hours}
+                                    onChange={(e) => setTimesDraft((d) => ({ ...d, hours: e.target.value }))}
+                                    className={`${timeField} text-right tabular-nums`}
+                                  />
+                                </label>
+                              ) : (<>
                               <label className="block">
                                 <span className={timeLabel}>Started</span>
                                 <input
@@ -1560,6 +1613,7 @@ export default function EmployeePortalView() {
                                   className={`${timeField} text-right tabular-nums`}
                                 />
                               </label>
+                              </>)}
                             </div>
                             <label className="block">
                               <span className={timeLabel}>Why (optional)</span>
@@ -1572,7 +1626,7 @@ export default function EmployeePortalView() {
                             </label>
                             {/* A finish earlier than the start is an overnight shift on the
                                 server, not an error — said here so it is not a surprise. */}
-                            {timesComplete && timesDraft.finish <= timesDraft.start && (
+                            {!hoursEntered && timesComplete && timesDraft.finish <= timesDraft.start && (
                               <p className="text-xs text-yellow-400">
                                 That finish is before the start, so this will be recorded as an overnight
                                 shift ending the next morning.

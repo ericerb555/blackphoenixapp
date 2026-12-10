@@ -122,13 +122,20 @@ test('an employee cannot bill their own day to a job they are not on', () => {
    */
   assert.match(manual, /permittedJobsFor\(c, employeeId\)\)\.get\(workRequestId\)/);
   assert.match(manual, /You are not on that job/);
-  /* And the shared list is the same one the hours split bills through. */
+  /* And a day that arrives with its hours already split across jobs is held to
+     the same list, through the cleaner the allocations route also uses — two
+     copies of "which jobs may this person bill to" is how one of them drifts. */
+  assert.match(manual, /await cleanAllocations\(c, employeeId, askedSplit, totalHours\)/);
+  const cleaner = time.slice(
+    time.indexOf('async function cleanAllocations('),
+    time.indexOf('timeTrackingRouter.use("*"'),
+  );
+  assert.match(cleaner, /await permittedJobsFor\(c, employeeId\)/);
   const allocations = time.slice(
     time.indexOf('timeTrackingRouter.patch("/entries/:id/allocations"'),
     time.indexOf('timeTrackingRouter.post("/entries/manual"'),
   );
-  assert.match(allocations, /permittedJobsFor\(c, String\(entry\.employeeId\)\)/,
-    'two copies of "which jobs may this person bill to" is how one of them drifts');
+  assert.match(allocations, /await cleanAllocations\(c, String\(entry\.employeeId\), incoming, total\)/);
 });
 
 /* ── what it refuses ────────────────────────────────────────────────────── */
