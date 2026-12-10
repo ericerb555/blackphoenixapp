@@ -110,12 +110,13 @@ test('THE RECEIPTS TAB IS REACHABLE — union, nav and content', () => {
   const portal = readFileSync('src/app/components/portals/EmployeePortalView.tsx', 'utf8')
     .split('\r\n').join('\n');
 
-  /* The union has to ALLOW it — not end with it. This read
-     /'messages' \| 'guide' \| 'receipts'>/, which pinned `receipts` to the last
-     position, so adding the administrator's two tabs after it failed a test
-     about receipts. The question is membership. */
-  assert.match(portal, /const \[activeTab, setActiveTab\] = useState<[^>]*\| 'receipts'/,
-    'the activeTab union has to allow it');
+  /* The ids the state may hold. This read the inline union in the useState
+     call until 2026-12-09, when the tabs became linkable and the union moved
+     into TAB_IDS so that ?tab= and the row could be held to one list. The
+     question is the same one: is receipts a value this screen may be on. */
+  const ids = portal.slice(portal.indexOf('const TAB_IDS = ['), portal.indexOf('] as const;'));
+  assert.match(ids, /'receipts'/, 'the tab ids have to allow it');
+  assert.match(portal, /useState<TabId>/, 'and the state has to be typed by that list');
   assert.match(portal, /\{ id: 'receipts', label: 'Receipts', icon: ReceiptIcon \},/,
     'the nav has to offer it');
   assert.match(portal, /\{activeTab === 'receipts' && <EmployeeReceipts /,

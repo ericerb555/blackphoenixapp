@@ -68,11 +68,55 @@ const SECTION_ICONS: Record<string, typeof Home> = {
   'time-tracking': Clock,
 };
 
+/**
+ * WHICH TAB, IN THE URL.
+ *
+ * Eric, 2026-12-09: *"yes make the timesheet tab linkable"*. The portal always
+ * opened on Dashboard, so "go to your timesheet and fix Tuesday" was four
+ * sentences of directions and a sideways swipe on a phone. Now
+ * `/employee-portal?tab=timesheet` opens on it, and it can be bookmarked or
+ * texted to somebody.
+ *
+ * WHY THESE IDS LIVE HERE AND NOT ONLY IN THE ROW
+ *
+ * The row below carries labels, icons and the order they are shown in, which is
+ * a different question from "what may `?tab=` say". An unknown value falls back
+ * to Dashboard rather than rendering a portal with no body —
+ * `tests/portalTabLinks` holds this list and the row to the same set of ids, so
+ * a tab added to one and not the other is caught rather than quietly
+ * unreachable by link.
+ */
+const TAB_IDS = [
+  'dashboard', 'admin-alerts', 'admin-sections', 'schedule', 'tasks', 'timesheet',
+  'receipts', 'documents', 'plan-tracker', 'plan-builder', 'performance',
+  'messages', 'referrals', 'investments', 'guide',
+] as const;
+type TabId = typeof TAB_IDS[number];
+
+/** The two an ordinary employee does not have, so a link cannot hand them one. */
+const ADMIN_ONLY_TABS = new Set<TabId>(['admin-alerts', 'admin-sections']);
+
+/**
+ * The tab asked for by the address bar, or null.
+ *
+ * Wrapped because this runs on first render: a `window.location` that cannot be
+ * read — a server render, a sandboxed frame — must cost the portal nothing more
+ * than its default tab.
+ */
+function tabFromUrl(): TabId | null {
+  try {
+    const asked = new URLSearchParams(window.location.search).get('tab');
+    return asked && (TAB_IDS as readonly string[]).includes(asked) ? asked as TabId : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function EmployeePortalView() {
   
   // Messages system
   const { unread: unreadMessages, clearUnread } = usePortalMessages('', '');
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'tasks' | 'timesheet' | 'documents' | 'plan-tracker' | 'plan-builder' | 'performance' | 'referrals' | 'investments' | 'messages' | 'guide' | 'receipts' | 'admin-alerts' | 'admin-sections'>('dashboard');
+  const [activeTab, setActiveTab] = useState<TabId>(() => tabFromUrl() ?? 'dashboard');
   const [showPortalSettings, setShowPortalSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'account' | 'notifications'>('account');
 
@@ -90,6 +134,47 @@ export default function EmployeePortalView() {
   // screen's job is to make the gap visible while it is being corrected.
   // ---------------------------------------------------------------------------
   const { user, session, isAdmin } = useAuth();
+
+  /*
+   * THE URL FOLLOWS THE TAB.
+   *
+   * `replaceState` rather than `pushState`: somebody reading four tabs should
+   * not have to press Back four times to leave the portal, and the only thing
+   * this has to get right is that the address bar matches what is on screen
+   * when they copy it. Dashboard drops the parameter instead of writing
+   * `?tab=dashboard`, so the plain portal link stays the plain portal link.
+   *
+   * The pathname is left exactly as it is. `App.tsx` routes on pathname alone,
+   * so rewriting it here would be navigating.
+   */
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (activeTab === 'dashboard') url.searchParams.delete('tab');
+      else url.searchParams.set('tab', activeTab);
+      if (url.toString() !== window.location.href) {
+        window.history.replaceState(window.history.state, '', url.toString());
+      }
+    } catch {
+      /* An address bar we cannot write is not worth a broken portal. */
+    }
+  }, [activeTab]);
+
+  /* Back and forward move between tabs, because the URL said they would.
+     `App.tsx` listens for this too and re-reads the PATHNAME; a query-only
+     change leaves it on this page, which is why the tab has to read it here. */
+  useEffect(() => {
+    const onPop = () => setActiveTab(tabFromUrl() ?? 'dashboard');
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  /* A link to an administrator's tab, opened by somebody who is not one, lands
+     on their dashboard. The tab bodies are already guarded on `isAdmin` — this
+     is so the answer is a portal rather than a blank panel. */
+  useEffect(() => {
+    if (!isAdmin && ADMIN_ONLY_TABS.has(activeTab)) setActiveTab('dashboard');
+  }, [isAdmin, activeTab]);
   /**
    * THE ADMIN BADGE ON AN EMPLOYEE'S DASHBOARD.
    *
@@ -708,7 +793,7 @@ export default function EmployeePortalView() {
               return (
                 <button
                   key={tab.id}
-                  onClick={() => setActiveTab(tab.id as any)}
+                  onClick={() => setActiveTab(tab.id as TabId)}
                   className={`shrink-0 whitespace-nowrap flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
                     activeTab === tab.id
                       ? 'border-[#ea580c] text-[#ea580c]'
