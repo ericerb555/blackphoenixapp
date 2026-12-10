@@ -202,3 +202,32 @@ test('payroll is still the gate it was', () => {
   assert.match(grid, /const isFrozen = \(e: any\) => Boolean\(e\?\.approved\);/);
   assert.match(grid, /With payroll/, 'a frozen day should say so rather than offering a control that 409s');
 });
+
+/* ── 6. and the two screens that had the bug ────────────────────────────── */
+
+test('the scheduling grids read the shared Monday, not their own', () => {
+  /*
+   * Eric, 2026-12-09: *"yes fix the monday bug in those two screens too"*.
+   * Both carried `getDate() - getDay() + 1`, which on a Sunday lands on NEXT
+   * Monday, and both compared dates with `toISOString().split('T')[0]` — the
+   * UTC day, which is tomorrow from seven in the evening here. That is why
+   * `CalendarScheduleView`'s "today" column stopped being today after dinner.
+   */
+  for (const path of ['src/app/pages/MasterScheduling.tsx', 'src/app/components/CalendarScheduleView.tsx']) {
+    const screen = read(path);
+    assert.match(screen, /from '\.\.\/lib\/weekDays'/, `${path} is not reading the shared week`);
+    assert.match(screen, /sevenDaysFrom\(mondayOf\(currentDate\)\)/, `${path} still builds its own week`);
+    assert.match(screen, /const formatDate = \(date: Date\): string => localDay\(date\)/,
+      `${path} still formats a date as the UTC day`);
+
+    const code = screen.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.ok(
+      !/getDay\(\) \+ 1/.test(code),
+      `${path} still has the Monday that lands on next Monday every Sunday`,
+    );
+    assert.ok(
+      !/toISOString\(\)\.split\('T'\)\[0\]/.test(code),
+      `${path} still compares days in UTC`,
+    );
+  }
+});

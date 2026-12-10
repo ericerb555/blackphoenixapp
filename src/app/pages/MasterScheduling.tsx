@@ -35,6 +35,12 @@ import CalendarScheduleView, { type CalendarEvent } from '../components/Calendar
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { API_BASE_URL } from '../lib/apiConfig';
+/*
+ * The week's Monday and the local day, from `lib/weekDays`. Both used to be
+ * written out here and both were wrong — see the notes on the two functions
+ * below.
+ */
+import { localDay, mondayOf, weekDays as sevenDaysFrom } from '../lib/weekDays';
 
 interface Employee {
   id: string;
@@ -492,22 +498,25 @@ export default function MasterScheduling() {
     return 'none';
   };
 
-  const getWeekDays = () => {
-    const days = [];
-    const startOfWeek = new Date(currentDate);
-    startOfWeek.setDate(currentDate.getDate() - currentDate.getDay() + 1); // Start on Monday
-    
-    for (let i = 0; i < 7; i++) {
-      const day = new Date(startOfWeek);
-      day.setDate(startOfWeek.getDate() + i);
-      days.push(day);
-    }
-    return days;
-  };
+  /*
+   * MONDAY, INCLUDING ON A SUNDAY.
+   *
+   * This read `currentDate.getDate() - currentDate.getDay() + 1`, which is
+   * right six days a week: on a SUNDAY `getDay()` is 0, so it ADDED a day and
+   * the screen showed the week AFTER. Eric, 2026-12-09: *"yes fix the monday
+   * bug in those two screens too"*.
+   */
+  const getWeekDays = () => sevenDaysFrom(mondayOf(currentDate)).map((d) => d.date);
 
-  const formatDate = (date: Date): string => {
-    return date.toISOString().split('T')[0];
-  };
+  /*
+   * THE LOCAL DAY, which is the day a schedule means.
+   *
+   * This was `toISOString().split('T')[0]` — the UTC day. In New Hampshire
+   * that is already tomorrow from seven in the evening, so every comparison
+   * made with it was against the wrong date for the last five hours of every
+   * day. It is why the "today" column stopped being today after dinner.
+   */
+  const formatDate = (date: Date): string => localDay(date);
 
   const getShiftsForEmployeeAndDate = (employeeId: string, date: Date) => {
     const dateStr = formatDate(date);
@@ -1723,7 +1732,7 @@ function EmployeeScheduleView({ weekDays, employees, shifts, jobs, getShiftsForE
             <span className="text-sm font-medium text-gray-400">EMPLOYEE</span>
           </div>
           {weekDays.map((day: Date, i: number) => {
-            const dateStr = day.toISOString().split('T')[0];
+            const dateStr = localDay(day);
             const weather = weatherData?.get(dateStr);
             const WeatherIconComponent = weather ? getWeatherIcon(weather.condition) : Cloud;
             
@@ -1846,7 +1855,7 @@ function JobScheduleView({ weekDays, jobs, employees, getJobsForDate, showWeathe
             <span className="text-sm font-medium text-gray-400">JOB / PROJECT</span>
           </div>
           {weekDays.map((day: Date, i: number) => {
-            const dateStr = day.toISOString().split('T')[0];
+            const dateStr = localDay(day);
             const weather = weatherData?.get(dateStr);
             const WeatherIconComponent = weather ? getWeatherIcon(weather.condition) : Cloud;
             
@@ -1916,7 +1925,7 @@ function JobScheduleView({ weekDays, jobs, employees, getJobsForDate, showWeathe
 
             {/* Day Cells */}
             {weekDays.map((day: Date, i: number) => {
-              const dateStr = day.toISOString().split('T')[0];
+              const dateStr = localDay(day);
               const isJobDay = dateStr >= job.startDate && dateStr <= job.endDate;
               
               return (
@@ -1957,7 +1966,7 @@ function CombinedScheduleView({ weekDays, employees, jobs, shifts, getShiftsForE
           </h2>
           <div className="grid grid-cols-7 gap-2">
             {weekDays.map((day: Date, i: number) => {
-              const dateStr = day.toISOString().split('T')[0];
+              const dateStr = localDay(day);
               const weather = weatherData?.get(dateStr);
               const WeatherIconComponent = weather ? getWeatherIcon(weather.condition) : Cloud;
               

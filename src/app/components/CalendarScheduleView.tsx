@@ -34,6 +34,12 @@ import {
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
 import { API_BASE_URL } from '../lib/apiConfig';
+/*
+ * The week's Monday and the local day, from `lib/weekDays`. Both used to be
+ * written out here and both were wrong — see the notes on the two functions
+ * below.
+ */
+import { localDay, mondayOf, weekDays as sevenDaysFrom } from '../lib/weekDays';
 
 interface CalendarEvent {
   id: string;
@@ -175,22 +181,25 @@ export default function CalendarScheduleView({
 
   const events = providedEvents ?? loadedEvents ?? [];
 
-  const getWeekDays = () => {
-    const days = [];
-    const startOfWeek = new Date(currentDate);
-    startOfWeek.setDate(currentDate.getDate() - currentDate.getDay() + 1);
-    
-    for (let i = 0; i < 7; i++) {
-      const day = new Date(startOfWeek);
-      day.setDate(startOfWeek.getDate() + i);
-      days.push(day);
-    }
-    return days;
-  };
+  /*
+   * MONDAY, INCLUDING ON A SUNDAY.
+   *
+   * This read `currentDate.getDate() - currentDate.getDay() + 1`, which is
+   * right six days a week: on a SUNDAY `getDay()` is 0, so it ADDED a day and
+   * the screen showed the week AFTER. Eric, 2026-12-09: *"yes fix the monday
+   * bug in those two screens too"*.
+   */
+  const getWeekDays = () => sevenDaysFrom(mondayOf(currentDate)).map((d) => d.date);
 
-  const formatDate = (date: Date): string => {
-    return date.toISOString().split('T')[0];
-  };
+  /*
+   * THE LOCAL DAY, which is the day a schedule means.
+   *
+   * This was `toISOString().split('T')[0]` — the UTC day. In New Hampshire
+   * that is already tomorrow from seven in the evening, so every comparison
+   * made with it was against the wrong date for the last five hours of every
+   * day. It is why the "today" column stopped being today after dinner.
+   */
+  const formatDate = (date: Date): string => localDay(date);
 
   const getEventsForDate = (date: Date) => {
     const dateStr = formatDate(date);
