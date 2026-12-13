@@ -2601,7 +2601,21 @@ reference that would have to change with it.
 
 ---
 
-## 25 pages throw on unexpected data — 2026-12-07
+## ~~25 pages throw on unexpected data~~ — FIXED 2026-12-13
+
+> **All 25 render under the fixture now.** `npm run smoke -- --mobile --only
+> <the 25>` reports **25 rendered, 0 threw**, where it reported 25 threw on
+> 2026-12-07. The entry is kept because the shape of the bug is worth reading:
+> every one of them was a page trusting that a payload carries a field, and the
+> throws came in LAYERS — guarding the first read revealed the second, and two
+> pages took five rounds. Where the rows come through one door the fix is
+> there (`asInvoice`, the CRM's `setContacts`, the board's `setJobs` and
+> `setPeople`); where a lookup table was indexed by a server value the fix is a
+> fallback that renders the word as it came.
+>
+> The layout half below is unchanged and still open.
+
+## The original entry, kept — 2026-12-07
 
 > **CORRECTED THE SAME DAY. The original heading read "25 PAGES CRASH AT PHONE
 > WIDTH" and that was wrong.** It is left described here rather than quietly

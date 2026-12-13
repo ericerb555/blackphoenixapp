@@ -43,6 +43,22 @@ interface FinancialReconciliationProps {
   onNavigate: (path: string) => void;
 }
 
+/**
+ * The reconciliation figures, as numbers.
+ *
+ * `stats.reconciliationRate.toFixed(1)` is printed in two places and throws on
+ * `undefined`, so a payload without that field — or with it as a string — took
+ * the page down instead of reading 0%. `data.stats || null` passed any object
+ * straight through, which is how it got here.
+ */
+function asStats(raw: any): any | null {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    ...raw,
+    reconciliationRate: Number(raw.reconciliationRate) || 0,
+  };
+}
+
 export default function FinancialReconciliation({ onNavigate }: FinancialReconciliationProps) {
   const companyContext = useCompany();
   const companyId = companyContext?.activeCompany?.id || 'default';
@@ -77,7 +93,7 @@ export default function FinancialReconciliation({ onNavigate }: FinancialReconci
       if (!session?.access_token) throw new Error('Sign in as the platform owner to view financial reconciliation.');
       const response = await fetch(`${SERVER}/financial-reconciliation?companyId=${encodeURIComponent(companyId)}`, { headers: { Authorization: `Bearer ${session.access_token}` } });
       const data = await response.json(); if (!response.ok || !data.success) throw new Error(data.error || 'Unable to load reconciliation data.');
-      setTransactions(data.transactions || []); setMatches(data.matches || []); setPeriods(data.periods || []); setDiscrepancies(data.discrepancies || []); setStats(data.stats || null);
+      setTransactions(data.transactions || []); setMatches(data.matches || []); setPeriods(data.periods || []); setDiscrepancies(data.discrepancies || []); setStats(asStats(data.stats));
     } catch (error: any) { console.error('[Financial Reconciliation]', error); setTransactions([]); setMatches([]); setPeriods([]); setDiscrepancies([]); setStats(null); }
   };
 

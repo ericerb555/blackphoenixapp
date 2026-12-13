@@ -487,7 +487,7 @@ export default function AutopilotCampaigns() {
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium truncate">{c.product?.name || c.goal.slice(0, 40)}</span>
+                    <span className="font-medium truncate">{c.product?.name || String(c.goal || 'Campaign').slice(0, 40)}</span>
                     <Badge className={STATUS_STYLE[c.status] || ''}>{c.status}</Badge>
                   </div>
                   <div className="mt-2 h-1.5 bg-gray-100 rounded-full overflow-hidden">
@@ -496,7 +496,7 @@ export default function AutopilotCampaigns() {
                   <div className="flex items-center justify-between mt-1 text-xs text-gray-500">
                     <span>{p.done}/{p.total} posted</span>
                     <span className="flex items-center gap-1">
-                      {c.channels.map((ch) => <ChannelIcon key={ch} channel={ch} />)}
+                      {(c.channels ?? []).map((ch) => <ChannelIcon key={ch} channel={ch} />)}
                     </span>
                   </div>
                 </button>
@@ -539,7 +539,7 @@ export default function AutopilotCampaigns() {
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            {selected.items.map((item) => (
+            {(selected.items ?? []).map((item) => (
               <div key={item.id} className="flex gap-3 border rounded-lg p-3">
                 {item.assetUrl ? (
                   <img src={item.assetUrl} alt={item.title} className="w-20 h-20 rounded-md object-cover shrink-0 bg-gray-100" />
@@ -575,7 +575,7 @@ export default function AutopilotCampaigns() {
                     <>
                       {item.caption && <p className="text-xs text-gray-600 mt-1 line-clamp-3">{item.caption}</p>}
                       {item.hashtags?.length > 0 && (
-                        <p className="text-[11px] text-indigo-500 mt-1 truncate">{item.hashtags.map((h) => (h.startsWith('#') ? h : `#${h}`)).join(' ')}</p>
+                        <p className="text-[11px] text-indigo-500 mt-1 truncate">{(item.hashtags ?? []).map((h) => (h.startsWith('#') ? h : `#${h}`)).join(' ')}</p>
                       )}
                     </>
                   )}

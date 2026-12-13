@@ -130,8 +130,31 @@ export default function WorkBoard({ onNavigate }: { onNavigate?: (page: string) 
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json?.success) throw new Error(json?.error || `The board responded ${res.status}`);
-      setJobs(Array.isArray(json.jobs) ? json.jobs : []);
-      setPeople(Array.isArray(json.employees) ? json.employees : []);
+      /*
+       * A ROW THAT CANNOT SAY WHICH JOB IT IS, IS NOT A ROW.
+       *
+       * Every reader here starts `row.job.` — `jobs.filter(r => r.job.active)`
+       * is the first one — so a row arriving without its job object took the
+       * whole board down with `reading 'active'`. Dropping it shows a board
+       * one job short, which is the failure a person can see and act on;
+       * defaulting it would invent a job with no id.
+       */
+      setJobs(Array.isArray(json.jobs)
+        ? json.jobs
+          .filter((r: any) => r && typeof r.job === 'object' && r.job)
+          /* And its appointments are a list even when the row carries none —
+             `row.appointments.length` is read on every card. */
+          .map((r: any) => ({ ...r, appointments: Array.isArray(r.appointments) ? r.appointments : [] }))
+        : []);
+      /* And each person's bookings are a list — `p.booked.length` is read
+         on every crew row, so a person with none took the board down. */
+      setPeople(Array.isArray(json.employees)
+        ? json.employees.map((p: any) => ({
+          ...p,
+          trades: Array.isArray(p?.trades) ? p.trades : [],
+          booked: Array.isArray(p?.booked) ? p.booked : [],
+        }))
+        : []);
       setCounts(json.counts || null);
     } catch (err: any) {
       /*
@@ -482,7 +505,7 @@ export default function WorkBoard({ onNavigate }: { onNavigate?: (page: string) 
                     <div className="min-w-0">
                       <p className="truncate text-sm font-bold text-white">{p.name}</p>
                       <p className="truncate text-[11px] text-gray-500">
-                        {[p.role, p.trades.slice(0, 3).join(', ')].filter(Boolean).join(' · ')}
+                        {[p.role, (p.trades ?? []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')}
                       </p>
                     </div>
                     <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-bold ${

@@ -41,7 +41,10 @@ export default function CheckMyCompanies() {
         console.error('Companies query error:', companiesError);
         setError(`Companies table error: ${companiesError.message}`);
       } else {
-        setCompanies(companiesData || []);
+        /* A list, or nothing — `companiesData || []` still hands `.map` an
+           object when the API answers with one, and the page then throws
+           `companies.map is not a function` instead of showing none. */
+        setCompanies(Array.isArray(companiesData) ? companiesData : []);
         console.log('📊 Companies found:', companiesData?.length || 0);
       }
 

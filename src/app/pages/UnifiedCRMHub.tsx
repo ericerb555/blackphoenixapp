@@ -170,7 +170,18 @@ export default function UnifiedCRMHub({ onNavigate }: { onNavigate?: (page: stri
 
       // Server is the source of truth. When there are no saved contacts we show a
       // genuine empty state rather than fabricated demo contacts.
-      setContacts(finalContacts);
+      /*
+       * SHAPED ONCE, HERE, because four sources feed this list — the server,
+       * the local save, the company records and the signed-in accounts — and
+       * the screen reads `contact.tags.length`, `contact.name.split(' ')` and
+       * `contact.type.replace(...)` straight through. A contact saved without
+       * tags took the whole CRM down with `reading 'length'`.
+       */
+      setContacts(finalContacts.map((c: any) => ({
+        ...c,
+        name: String(c?.name || 'Unnamed'),
+        tags: Array.isArray(c?.tags) ? c.tags : [],
+      })));
       console.log(`[CRM Hub] Total contacts loaded: ${finalContacts.length}`);
       setSyncing(false);
     };
@@ -875,7 +886,12 @@ function ContactCard({
     employee: { color: 'yellow', icon: Users },
     supplier: { color: 'yellow', icon: Briefcase },
     territory: { color: 'teal', icon: Map },
-  }[contact.type];
+    /* A CONTACT TYPE THIS SCREEN DOES NOT KNOW still gets an avatar.
+       The lookup was indexed straight into `.color`, so a contact whose
+       type is spelled differently — or absent on a half-written record —
+       took the whole CRM down with `reading 'color'`. Grey and a generic
+       person is the honest rendering of a type we do not model. */
+  }[contact.type] ?? { color: 'gray', icon: Users };
 
   return (
     <div className={`p-4 hover:bg-[#1A1A1A] transition-colors ${isSelected ? 'bg-orange-600/10' : ''}`}>
@@ -904,7 +920,7 @@ function ContactCard({
           <div className="flex items-center gap-2 mb-1">
             <h4 className="text-white font-semibold">{contact.name}</h4>
             <span className={`px-2 py-0.5 rounded-full text-xs font-bold bg-${typeConfig.color}-600/20 border border-${typeConfig.color}-500/30 text-${typeConfig.color}-400`}>
-              {contact.type.replace('_', ' ')}
+              {String(contact.type || 'contact').replace('_', ' ')}
             </span>
             {contact.status === 'active' && (
               <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-green-600/20 border border-green-500/30 text-green-400">
@@ -1193,7 +1209,12 @@ function ViewContactModal({
     employee: { color: 'yellow', icon: Users },
     supplier: { color: 'yellow', icon: Briefcase },
     territory: { color: 'teal', icon: Map },
-  }[contact.type];
+    /* A CONTACT TYPE THIS SCREEN DOES NOT KNOW still gets an avatar.
+       The lookup was indexed straight into `.color`, so a contact whose
+       type is spelled differently — or absent on a half-written record —
+       took the whole CRM down with `reading 'color'`. Grey and a generic
+       person is the honest rendering of a type we do not model. */
+  }[contact.type] ?? { color: 'gray', icon: Users };
 
   return (
     <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
@@ -1223,7 +1244,7 @@ function ViewContactModal({
               <h3 className="text-2xl font-bold text-white mb-2">{contact.name}</h3>
               <div className="flex items-center gap-2">
                 <span className={`px-3 py-1 rounded-full text-sm font-bold bg-${typeConfig.color}-600/20 border border-${typeConfig.color}-500/30 text-${typeConfig.color}-400`}>
-                  {contact.type.replace('_', ' ')}
+                  {String(contact.type || 'contact').replace('_', ' ')}
                 </span>
                 <span className={`px-3 py-1 rounded-full text-sm font-bold ${
                   contact.status === 'active'

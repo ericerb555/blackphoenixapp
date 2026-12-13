@@ -268,7 +268,9 @@ export default function CodeTracker() {
       if (response.ok) {
         const data = await response.json();
         console.log('✅ Business profiles data:', data);
-        setBusinessProfiles(data || []);
+        /* An array, or none. `data || []` passes an object straight through
+           to `.map`, which is the throw this page died of. */
+        setBusinessProfiles(Array.isArray(data) ? data : []);
       } else {
         console.warn('⚠️ Business profiles response not ok:', response.status, response.statusText);
         // Set empty array if no profiles found

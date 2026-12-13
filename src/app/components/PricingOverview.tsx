@@ -171,7 +171,34 @@ export default function PricingOverview() {
         });
         if (!res.ok) return;
         const body = await res.json().catch(() => null);
-        if (!cancelled && body?.success) setFulfilment(body as Fulfilment);
+        /*
+         * READ AS A READINESS REPORT, not cast as one.
+         *
+         * `found-not-fixed` 2026-12-07: `pricing-and-packages` threw
+         * `Cannot read properties of undefined (reading 'fulfils')` whenever
+         * this endpoint answered with anything but the expected body — the
+         * code took `success: true` as proof of the whole shape and then read
+         * `fulfilment.live.fulfils` three lines later. A renamed field or a
+         * generic success body took the price catalogue off the screen.
+         *
+         * Silent when the answer is not a readiness report, which is the rule
+         * this effect already follows for a failed request: a check that
+         * cannot run must not claim the money path is broken.
+         */
+        const verdict = (v: any): { fulfils: boolean; reasons: string[] } | null =>
+          v && typeof v === 'object'
+            ? { fulfils: v.fulfils === true, reasons: Array.isArray(v.reasons) ? v.reasons.map(String) : [] }
+            : null;
+        const live = verdict(body?.live);
+        const test = verdict(body?.test);
+        if (!cancelled && body?.success && live && test) {
+          setFulfilment({
+            live,
+            test,
+            nothingWouldFulfil: body.nothingWouldFulfil === true,
+            summary: String(body.summary || 'Checkout would not place a grant.'),
+          });
+        }
       } catch {
         /* Silent by design. See above. */
       }
