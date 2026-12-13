@@ -32,6 +32,7 @@ import assert from 'node:assert/strict';
 import {
   trustedRole, isTrustedStaff, isTrustedAdmin, STAFF_ROLE_SET, ADMIN_ROLE_SET,
 } from '../supabase/functions/server/trustedRole.ts';
+import { kvAccessAllowed } from '../supabase/functions/server/kvAccess.ts';
 
 const as = (role: string) => ({ app_metadata: { role } });
 
@@ -154,4 +155,39 @@ test('management is the one judgement call, and it is deliberate', () => {
    * visible rather than incidental.
    */
   assert.equal(ADMIN_ROLE_SET.has('management'), true);
+});
+
+/* ── the generic kv store answers to the same tier ───────────────────────── */
+
+test('THE KV ROUTES FOLLOW ADMIN, NOT STAFF', () => {
+  /*
+   * `/kv/get`, `/kv/set`, `/kv/get-by-prefix` and `/kv/delete` take a
+   * free-text key and reach every record in the store. Their guards used to
+   * admit `STAFF_VIEW_ROLES` — `employee` included — so a crew login could
+   * read the whole quote ledger and every pay rate. Fixed 2026-12-12.
+   *
+   * This asserts the COMPOSITION the route performs: resolve the actor's tier
+   * with `isTrustedAdmin`, then ask `kvAccessAllowed`. Testing the two halves
+   * separately is what let them disagree, which is the same failure this file
+   * exists to prevent one tier down.
+   */
+  const asksFor = (role: string, scope: 'key' | 'scan') => kvAccessAllowed({
+    admin: isTrustedAdmin(as(role)),
+    scope,
+    key: 'hr_employees_somebody-elses-id',
+    userId: 'my-id',
+    email: 'me@theblackphoenixcompany.com',
+  });
+
+  for (const role of STAFF_ROLE_SET) {
+    const mayRead = ADMIN_ROLE_SET.has(role);
+    assert.equal(asksFor(role, 'key'), mayRead,
+      `${role} is ${mayRead ? 'refused' : 'allowed'} another account's kv record`);
+    assert.equal(asksFor(role, 'scan'), mayRead,
+      `${role} is ${mayRead ? 'refused' : 'allowed'} a kv prefix scan`);
+  }
+
+  // And the rule stated plainly, for the role this went wrong for.
+  assert.equal(asksFor('employee', 'key'), false);
+  assert.equal(asksFor('owner', 'key'), true);
 });

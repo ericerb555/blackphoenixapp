@@ -423,6 +423,7 @@ import {
   INTAKE_ADMIN_ROLES, PLATFORM_OWNER_EMAILS, STAFF_VIEW_ROLES,
 } from "./identity.ts";
 import { effectivePortalGrants } from "./portalGrants.ts";
+import { kvAccessAllowed, type KvScope } from "./kvAccess.ts";
 import { isUrl, stripBase64 } from "./payloadLimits.ts";
 import { fence, UNTRUSTED_PREAMBLE } from "./untrustedContent.ts";
 import {
@@ -4850,64 +4851,42 @@ app.post('/make-server-3eae23a6/doba/disconnect', async (c) => {
  *
  * WHAT REPLACES THE FREE-FOR-ALL
  *
- * Staff keep the general capability — plenty of admin screens lean on it.
- * Everybody else may touch only the handful of key shapes the app actually
- * asks them to, and only their own: `kvOwnKey` decides that, and it is an
- * allowlist rather than a list of things to block, because a denylist is a
- * guess about what matters and this store gains new prefixes every week.
+ * ADMINISTRATORS keep the general capability — plenty of admin screens lean on
+ * it. Everybody else may touch only their own records.
  *
- * `get-by-prefix` and `delete` are staff-only outright. Nothing in the app has
- * ever called either from a portal, so nothing is lost — a bulk scan and a
- * destructive write are not things a portal guest needs.
+ * It said STAFF here until 2026-12-12, and `STAFF_VIEW_ROLES` contains
+ * `employee`, so a crew login could still read, write and scan the whole
+ * store — every pay rate under `?prefix=hr_employees_`, the quote ledger under
+ * `?prefix=quote:`. The decision, the reason, and the reason it had no test
+ * are all in `kvAccess.ts` now; these two functions are its wrappers.
  */
-const KV_GUEST_PREFIXES: string[] = [
-  // `pipeline:` and `pipeline_` USED to be here, for the work-request handoff:
-  // ClientWorkRequestForm wrote one as a customer submitted, and AdminAlertsPanel
-  // read it back.
-  //
-  // They are gone because that allowance was not scoped to the caller's own row.
-  // A prefix match lets a guest write ANY `pipeline:*` key, so one customer could
-  // overwrite another customer's pipeline item — its stage, its contact details,
-  // its quote total. Nothing in the app did that; nothing had to.
-  //
-  // `/auto-generate-quote` writes the record on the server now, which is where it
-  // belonged: the number the business works from should not pass through the
-  // browser of the party being quoted. Staff are unaffected — they never went
-  // through this list.
-  //
-  // If a server write fails, the pipeline record is not written at all rather
-  // than falling back to the browser. The work request itself is already saved
-  // by then, so the cost is that staff generate the quote themselves instead of
-  // finding one waiting — recoverable, and a better trade than a writable key.
-];
-
-function kvOwnKey(key: string, userId: string, email: string): boolean {
-  const k = String(key || '');
-  if (!k) return false;
-  if (KV_GUEST_PREFIXES.some((p) => k.startsWith(p))) return true;
-  // Per-user records: `${something}_${userId}` from database.ts, and
-  // `customer_membership:${email}` from subscriptionDiscount.ts. The identity
-  // has to be in the key, and it has to be theirs.
-  if (userId && k.endsWith(`_${userId}`)) return true;
-  if (email && k.toLowerCase().endsWith(`:${email.toLowerCase()}`)) return true;
-  return false;
-}
-
-/** Staff, or the owner of this specific key. Returns a response when refused. */
-async function requireKvAccess(c: any, key: string): Promise<Response | null> {
+/**
+ * Admin, or the owner of this specific key. Returns a response when refused.
+ *
+ * `KV_GUEST_PREFIXES` and `kvOwnKey` moved to `kvAccess.ts` with the decision
+ * they serve, so there is one copy of each and a test can reach them.
+ */
+async function requireKvAccess(c: any, key: string, scope: KvScope = 'key'): Promise<Response | null> {
   const user = await intakeActor(c);
   if (!user?.email) return c.json({ error: 'Sign in required.' }, 401);
-  if (await intakeIsAdmin(user) || STAFF_VIEW_ROLES.has(trustedRole(user))) return null;
-  if (kvOwnKey(key, String(user.id || ''), String(user.email || ''))) return null;
-  return c.json({ error: 'You may not read or change that record.' }, 403);
+  const allowed = kvAccessAllowed({
+    admin: await intakeIsAdmin(user),
+    scope,
+    key,
+    userId: String(user.id || ''),
+    email: String(user.email || ''),
+  });
+  if (allowed) return null;
+  return c.json({
+    error: scope === 'scan'
+      ? 'Administrator access is required.'
+      : 'You may not read or change that record.',
+  }, 403);
 }
 
-/** Staff only — no portal user needs a bulk scan or a destructive write. */
+/** A bulk scan or a free-text delete: administrators only. */
 async function requireKvStaff(c: any): Promise<Response | null> {
-  const user = await intakeActor(c);
-  if (!user?.email) return c.json({ error: 'Sign in required.' }, 401);
-  if (await intakeIsAdmin(user) || STAFF_VIEW_ROLES.has(trustedRole(user))) return null;
-  return c.json({ error: 'Internal access is required.' }, 403);
+  return await requireKvAccess(c, '', 'scan');
 }
 
 app.post('/make-server-3eae23a6/kv/set', async (c) => {
