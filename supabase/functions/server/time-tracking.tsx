@@ -17,6 +17,11 @@ import {
   localDay, payPeriodOf, shiftPayPeriod, payPeriodLabel, isInPayPeriod,
   type PayPeriod,
 } from "./payPeriod.ts";
+/* A payroll run is a server record now, not a figure in a browser. */
+import {
+  runKeyFor, canAdvance, isRunStatus, buildRunLines, PAYROLL_STAGES,
+  type PayrollRunRecord, type PayrollRunStatus,
+} from "./payrollRuns.ts";
 /* The board's own definition of a job somebody is expected to turn up to.
    Imported rather than restated: it is exported, it is asserted in
    tests/workBoard.test.ts, and a second copy here would drift from it. */
@@ -2477,6 +2482,11 @@ timeTrackingRouter.post("/pay-periods/:start/approve", async (c) => {
       + (failed.length ? ", " + failed.length + " refused" : ""),
     );
 
+    /* The money record for the fortnight, in the same act. Eric should not
+       have to approve the hours and then separately tell the system that the
+       fortnight he just approved was approved. */
+    await markRunApproved(period, String(c.get("actor")?.email || ""));
+
     /* Re-read, so the screen is told what IS rather than what was asked for. */
     const after = summarisePayPeriod(period, await entriesInPayPeriod(period));
     return c.json({
@@ -2484,10 +2494,166 @@ timeTrackingRouter.post("/pay-periods/:start/approve", async (c) => {
       approvedCount: approved,
       approvedHours: hours,
       failed,
+      run: await kv.get(runKeyFor(period.startKey)).catch(() => null),
       ...after,
     }, failed.length === 0 ? 200 : 207);
   } catch (error) {
     console.error("Error approving pay period:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * -- THE RUN -----------------------------------------------------------------
+ *
+ * The fortnight above decides which HOURS are agreed. A run is the money that
+ * follows from them: one record per period, a status that only moves forward,
+ * and a gross computed here from approved hours and the stored rates.
+ *
+ * It replaces `saveDual('hr_payroll', ...)` and the `SEED_PAYROLL` array the
+ * screen fell back on, because Approve and Mark Paid used to call `setPayroll`
+ * and nothing else -- the status of a payment run lived in whichever browser
+ * pressed the button. Production holds that key as an empty array, so there is
+ * nothing to carry over.
+ */
+
+/** The roster that actually holds pay rates. */
+async function timeEmployees(): Promise<any[]> {
+  return ((await kv.getByPrefix("time_employee:")) as any[]) || [];
+}
+
+/**
+ * Build the run for a period from what is approved in it right now.
+ *
+ * Recomputed rather than incremented, so a correction to a shift that is later
+ * re-approved cannot leave the run holding a number nothing adds up to.
+ */
+async function runForPeriod(period: PayPeriod, existing?: any): Promise<PayrollRunRecord> {
+  /* Whole, because `buildRunLines` is what decides that only approved hours
+     are paid for — one place, so no caller can forget. */
+  const entries = await entriesInPayPeriod(period);
+  const { lines, totalGross, employeeCount } = buildRunLines(await timeEmployees(), entries);
+  return {
+    ...(existing || {}),
+    periodStart: period.startKey,
+    periodEnd: period.endKey,
+    status: (existing?.status as PayrollRunStatus) || "draft",
+    totalGross,
+    employeeCount,
+    lines,
+    createdAt: existing?.createdAt || new Date().toISOString(),
+  };
+}
+
+/**
+ * Mark the period's run approved, as part of approving the fortnight.
+ *
+ * The run is created here if nobody pressed "new run" first -- the approval is
+ * the thing that matters, and making Eric create a record before he is allowed
+ * to approve one would be a step that exists only to satisfy the data model.
+ *
+ * Never moves a run BACKWARDS: a period that was already paid stays paid. A
+ * failure is logged and swallowed, because the hours are already approved by
+ * the time this runs and refusing the whole request would tell Eric his
+ * approval failed when it did not.
+ */
+async function markRunApproved(period: PayPeriod, actorEmail: string): Promise<void> {
+  try {
+    const key = runKeyFor(period.startKey);
+    const existing = await kv.get(key).catch(() => null);
+    if (existing && !canAdvance(existing.status, "approved")) return;
+    const run = await runForPeriod(period, existing);
+    await kv.set(key, {
+      ...run,
+      status: "approved",
+      approvedAt: new Date().toISOString(),
+      lastMovedBy: actorEmail || null,
+    });
+  } catch (error) {
+    console.error(`[time] pay period ${period.startKey}: hours approved but the run was not written`, error);
+  }
+}
+
+/** The recent runs, newest first. */
+timeTrackingRouter.get("/payroll-runs", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    const rows = ((await kv.getByPrefix("payroll_run:")) as any[]) || [];
+    const runs = rows
+      .filter(Boolean)
+      .sort((a, b) => String(b?.periodStart || "").localeCompare(String(a?.periodStart || "")))
+      .slice(0, 26);
+    return c.json({ success: true, runs, stages: PAYROLL_STAGES });
+  } catch (error) {
+    console.error("Error listing payroll runs:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * Create the period's run, or move its status one rung.
+ *
+ * With no `status` in the body this is "show me the run for this fortnight",
+ * created as a draft from what is approved. With one, it is a move -- and the
+ * move is refused unless it is exactly one rung forward, so a stale screen
+ * cannot drag a paid run back to draft and `draft -> paid` cannot skip the
+ * approval that is the whole point.
+ */
+timeTrackingRouter.post("/payroll-runs/:start", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    const period = payPeriodOf(String(c.req.param("start") || ""));
+    const key = runKeyFor(period.startKey);
+    const existing = await kv.get(key).catch(() => null);
+    const body = await c.req.json().catch(() => ({}));
+    const wanted = body?.status;
+
+    if (wanted === undefined || wanted === null || wanted === "") {
+      const run = await runForPeriod(period, existing);
+      await kv.set(key, run);
+      return c.json({ success: true, run, created: !existing });
+    }
+
+    if (!isRunStatus(wanted)) {
+      return c.json({ success: false, error: `"${wanted}" is not a payroll run status.` }, 400);
+    }
+    if (!existing) {
+      return c.json({
+        success: false,
+        error: "There is no run for this fortnight yet. Create it before moving it.",
+      }, 404);
+    }
+    if (!canAdvance(existing.status, wanted)) {
+      return c.json({
+        success: false,
+        error: `This run is ${existing.status}. It can only move forward, one step at a time —`
+          + ` ${PAYROLL_STAGES.join(" then ")}.`,
+      }, 409);
+    }
+
+    /* Recomputed on the way to `approved`, so the recorded gross is what was
+       actually approved rather than what the fortnight looked like earlier.
+       On the way to `paid` the figures are left exactly as approved: what was
+       paid is what was agreed, not a fresh calculation. */
+    const base = wanted === "approved" ? await runForPeriod(period, existing) : { ...existing };
+    const actor = String(c.get("actor")?.email || "");
+    const moved = {
+      ...base,
+      status: wanted,
+      ...(wanted === "approved" ? { approvedAt: new Date().toISOString() } : {}),
+      ...(wanted === "paid" ? { paidAt: new Date().toISOString() } : {}),
+      lastMovedBy: actor || null,
+    };
+    await kv.set(key, moved);
+    console.log(
+      `[time] payroll run ${period.startKey}: ${existing.status} -> ${wanted}`
+      + ` ($${moved.totalGross}, ${moved.employeeCount} on it) by ${actor || "unknown"}`,
+    );
+    return c.json({ success: true, run: moved });
+  } catch (error) {
+    console.error("Error moving payroll run:", error);
     return c.json({ success: false, error: String(error) }, 500);
   }
 });

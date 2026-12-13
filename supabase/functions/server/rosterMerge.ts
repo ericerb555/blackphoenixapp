@@ -77,9 +77,16 @@ export const MERGED_LISTS = [
  * is why this is a per-list rule and not something the merge does to
  * everything.
  */
-const PAYROLL_STAGES = ['draft', 'approved', 'paid'];
+export const PAYROLL_STAGES = ['draft', 'approved', 'paid'];
 
-function payrollStage(row: any): number {
+/*
+ * Exported since 2026-12-12, when payroll runs became server records with a
+ * route that moves their status. The ladder was written here to stop a stale
+ * browser dragging a paid run back to draft through a merge; a route that can
+ * move a status needs the same ordering, and two copies of "which way is
+ * forward" is how a paid run becomes editable again.
+ */
+export function payrollStage(row: any): number {
   return PAYROLL_STAGES.indexOf(str(row?.status).toLowerCase());
 }
 

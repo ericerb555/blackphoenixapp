@@ -169,9 +169,17 @@ test('the payroll screen reads the fortnight from the server and can approve it'
 test('the payroll run spans the real fortnight, and the July 2026 dates are gone', () => {
   assert.doesNotMatch(hub, /periodStart: '2026-07-26'/);
   assert.doesNotMatch(hub, /periodEnd: '2026-08-08'/);
-  assert.match(hub, /const span = payPeriodOf\(periodKey\);/);
-  assert.match(hub, /periodStart: span\.startKey/);
-  assert.match(hub, /periodEnd: span\.endKey/);
+  /*
+   * This asserted `const span = payPeriodOf(periodKey)` in the screen, which
+   * was right for about an hour: the run became a SERVER record the same day
+   * (`payroll_run:<periodStart>`), so the screen no longer builds a period for
+   * one at all -- it names the fortnight and renders what comes back. That is
+   * the stronger version of the same thing, so it is what is asserted.
+   */
+  assert.doesNotMatch(hub, /PAY-\$\{Date\.now\(\)\}/);
+  assert.doesNotMatch(hub, /totalGross: Math\.round\(periodPay\)/);
+  assert.match(hub, /void moveRun\(periodKey\)/);
+  assert.match(hub, /\{run\.periodStart\}/);
 });
 
 test('the Payroll tile lands on the payroll tab', () => {

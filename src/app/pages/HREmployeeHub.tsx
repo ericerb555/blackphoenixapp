@@ -76,9 +76,20 @@ const hourlyBill = (e: Partial<Employee>): number | null => {
   return Number.isFinite(rate) && rate > 0 ? rate : null;
 };
 
+/**
+ * A payroll run, as the server keeps it.
+ *
+ * `periodStart` IS the identity -- one run per fortnight, filed under
+ * `payroll_run:<periodStart>`. The old `id: PAY-<timestamp>` is gone with the
+ * browser state it belonged to: it let the same fortnight hold two runs, which
+ * is not a thing a payment period can do.
+ */
 interface PayrollRun {
-  id: string; periodStart: string; periodEnd: string;
-  status: 'draft' | 'approved' | 'paid'; totalGross: number; employeeCount: number;
+  periodStart: string; periodEnd: string;
+  status: 'draft' | 'approved' | 'paid';
+  totalGross: number; employeeCount: number;
+  lines?: { employeeId: string; employeeName: string; payType: string; approvedHours: number; gross: number; note?: string }[];
+  approvedAt?: string; paidAt?: string; lastMovedBy?: string;
 }
 
 /** A shift the clock closed by itself, waiting on a real finish time. */
@@ -135,7 +146,11 @@ const SEED: Employee[] = [];
  * check to find out whether it had been. One marked "paid" is a record of a
  * transaction that never happened.
  */
-const SEED_PAYROLL: PayrollRun[] = [];
+/*
+ * `SEED_PAYROLL` is gone. It was an empty array that `useState` fell back on
+ * whenever the stored list was empty -- which was every load, because every
+ * `loadDual` read 404s. Runs come from `GET /payroll-runs` now.
+ */
 
 function load<T>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback; } catch { return fallback; }
@@ -186,10 +201,8 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
   const [employers, setEmployers] = useState<{ id: string; name: string; type: string; laborBurdenPercent: number | null }[]>([]);
   const [employerFilter, setEmployerFilter] = useState<string>('all');
 
-  const [payroll, setPayroll] = useState<PayrollRun[]>(() => {
-    const s = load<PayrollRun[]>('hr_payroll', []);
-    return s.length ? s : SEED_PAYROLL;
-  });
+  const [payroll, setPayroll] = useState<PayrollRun[]>([]);
+  const [runBusy, setRunBusy] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [editing, setEditing] = useState<Partial<Employee> | null>(null);
@@ -300,17 +313,16 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
        * what job costing, the timeclock and payroll hours all read, so a rate
        * edited here now reaches them.
        */
-      const [serverEmployees, emp, pay] = await Promise.all([
+      const [serverEmployees, emp] = await Promise.all([
         loadTimeEmployees(),
         loadDual('hr_employees'),
-        loadDual('hr_payroll'),
       ]);
       const local: Employee[] = (Array.isArray(emp) && emp.length) ? emp : [];
       const byId = new Map<string, Employee>();
       for (const e of local) if (e?.id) byId.set(String(e.id), e);
       for (const e of serverEmployees) if (e?.id) byId.set(String(e.id), { ...byId.get(String(e.id)), ...e });
       const base: Employee[] = [...byId.values()];
-      if (Array.isArray(pay) && pay.length) setPayroll(pay);
+
 
       // Overlay real logged hours from the time-tracking system (matched by full name).
       try {
@@ -533,6 +545,60 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
 
   useEffect(() => { if (tab === 'payroll') void loadPeriod(periodKey); }, [tab, periodKey]);
 
+  /** The runs, from the server. One per fortnight, newest first. */
+  async function loadRuns() {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) return;
+      const res = await fetch(`${TIME_API(projectId)}/payroll-runs`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || `Time tracking responded ${res.status}`);
+      setPayroll(Array.isArray(json.runs) ? json.runs : []);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not read the payroll runs.');
+    }
+  }
+
+  useEffect(() => { if (tab === 'payroll') void loadRuns(); }, [tab]);
+
+  /**
+   * Create the fortnight's run, or move it one rung.
+   *
+   * The server owns the ladder — draft, approved, paid, forward only — so a
+   * refusal here is the route refusing, not this screen guessing. With no
+   * `status` it means "build the run for this fortnight from what is
+   * approved".
+   */
+  async function moveRun(startKey: string, status?: 'approved' | 'paid') {
+    setRunBusy(`${startKey}:${status || 'create'}`);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Sign in again to do this.');
+      const res = await fetch(`${TIME_API(projectId)}/payroll-runs/${encodeURIComponent(startKey)}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(status ? { status } : {}),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || `Time tracking responded ${res.status}`);
+      toast.success(
+        status === 'paid' ? 'Marked paid.'
+          : status === 'approved' ? 'Run approved.'
+            : 'Run created for this fortnight.',
+      );
+      await loadRuns();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not move that payroll run.');
+    } finally {
+      setRunBusy(null);
+    }
+  }
+
   /**
    * Approve the fortnight.
    *
@@ -586,7 +652,12 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
     removedIds.current = [];
     void saveDual('hr_employees', employees, removed.length ? { removedIds: removed } : undefined);
   }, [employees]);
-  useEffect(() => { saveDual('hr_payroll', payroll); }, [payroll]);
+  /*
+   * `saveDual('hr_payroll', payroll)` used to run on every state change. It is
+   * gone: a run is a server record, and the only thing that may move its
+   * status is the route that knows the ladder. A browser writing the whole
+   * list back on every render is how a paid run became a draft again.
+   */
 
   const active = employees.filter(e => e.status === 'active');
   const totalHours = active.reduce((s, e) => s + e.hoursThisWeek, 0);
@@ -1461,47 +1532,87 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
               </div>
             </div>
 
-            <button onClick={() => {
-              /* The fortnight on screen, not the two dates in July 2026 that
-                 were typed in here and never moved. */
-              const span = payPeriodOf(periodKey);
-              const run: PayrollRun = {
-                id: `PAY-${Date.now()}`,
-                periodStart: span.startKey,
-                periodEnd: span.endKey,
-                status: 'draft',
-                totalGross: Math.round(periodPay),
-                employeeCount: active.length,
-              };
-              setPayroll(prev => [run, ...prev]);
-              toast.success('Payroll run created');
-            }} className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-black text-white" style={{ background: 'linear-gradient(135deg,#ea580c,#c2410c)' }}>
-              <Plus className="w-4 h-4" /> New Payroll Run
+            {/* The run for the fortnight on screen. One per period, created
+                from what is approved in it — so the figure is what was agreed,
+                not the estimate above it. */}
+            <button
+              onClick={() => void moveRun(periodKey)}
+              disabled={runBusy !== null || payroll.some(r => r.periodStart === periodKey)}
+              title={
+                payroll.some(r => r.periodStart === periodKey)
+                  ? 'This fortnight already has a run.'
+                  : 'Create the run for the fortnight shown above'
+              }
+              className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-black text-white disabled:opacity-40"
+              style={{ background: 'linear-gradient(135deg,#ea580c,#c2410c)' }}
+            >
+              <Plus className="w-4 h-4" />
+              {runBusy === `${periodKey}:create` ? 'Creating…' : 'Create run for this fortnight'}
             </button>
+
+            {payroll.length === 0 && (
+              <p className="text-xs text-gray-500">
+                No payroll runs yet. Approving a fortnight creates one, or make this one now.
+              </p>
+            )}
+
             {payroll.map(run => (
-              <div key={run.id} className="rounded-2xl p-4" style={{ background: '#111', border: '1px solid rgba(255,255,255,0.07)' }}>
+              <div key={run.periodStart} className="rounded-2xl p-4" style={{ background: '#111', border: '1px solid rgba(255,255,255,0.07)' }}>
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div>
                     <p className="font-bold text-white text-sm">{run.periodStart} → {run.periodEnd}</p>
-                    <p className="text-xs text-gray-500">{run.id} · {run.employeeCount} employees</p>
+                    <p className="text-xs text-gray-500">
+                      {run.employeeCount} on this run
+                      {run.paidAt ? ` · paid ${run.paidAt.slice(0, 10)}`
+                        : run.approvedAt ? ` · approved ${run.approvedAt.slice(0, 10)}` : ''}
+                      {run.lastMovedBy ? ` · ${run.lastMovedBy}` : ''}
+                    </p>
                   </div>
                   <div className="text-right">
                     <p className="font-black text-white">${run.totalGross.toLocaleString()}</p>
                     <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${run.status === 'paid' ? 'text-green-400 bg-green-500/10 border-green-500/20' : run.status === 'approved' ? 'text-blue-400 bg-blue-500/10 border-blue-500/20' : 'text-yellow-400 bg-yellow-500/10 border-yellow-500/20'}`}>{run.status.toUpperCase()}</span>
                   </div>
                 </div>
+
+                {/* What the gross is made of. A total nobody can take apart is
+                    a number to be argued with later. */}
+                {(run.lines?.length || 0) > 0 && (
+                  <div className="mt-3 space-y-1">
+                    {run.lines!.map(line => (
+                      <div key={line.employeeId} className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                        <span className="text-gray-300">
+                          {line.employeeName}
+                          <span className="text-gray-600"> · {line.payType === 'salary' ? 'salary' : `${line.approvedHours}h`}</span>
+                        </span>
+                        <span className="tabular-nums text-gray-400">${line.gross.toLocaleString()}</span>
+                        {line.note && (
+                          <span className="w-full text-[11px] text-amber-400/80">{line.note}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {run.status !== 'paid' && (
                   <div className="flex gap-2 mt-3">
                     {run.status === 'draft' && (
-                      <button onClick={() => setPayroll(prev => prev.map(r => r.id === run.id ? { ...r, status: 'approved' } : r))}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-blue-400 bg-blue-500/10 border border-blue-500/20">
-                        <CheckCircle className="w-3.5 h-3.5" /> Approve
+                      <button
+                        onClick={() => void moveRun(run.periodStart, 'approved')}
+                        disabled={runBusy !== null}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-blue-400 bg-blue-500/10 border border-blue-500/20 disabled:opacity-40"
+                      >
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        {runBusy === `${run.periodStart}:approved` ? 'Approving…' : 'Approve'}
                       </button>
                     )}
                     {run.status === 'approved' && (
-                      <button onClick={() => setPayroll(prev => prev.map(r => r.id === run.id ? { ...r, status: 'paid' } : r))}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-green-400 bg-green-500/10 border border-green-500/20">
-                        <DollarSign className="w-3.5 h-3.5" /> Mark Paid
+                      <button
+                        onClick={() => void moveRun(run.periodStart, 'paid')}
+                        disabled={runBusy !== null}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-green-400 bg-green-500/10 border border-green-500/20 disabled:opacity-40"
+                      >
+                        <DollarSign className="w-3.5 h-3.5" />
+                        {runBusy === `${run.periodStart}:paid` ? 'Marking…' : 'Mark Paid'}
                       </button>
                     )}
                   </div>
