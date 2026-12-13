@@ -129,7 +129,7 @@ localStorage — so an unknown caller degrades rather than breaks.
 - [x] 0c. `HREmployeeHub` refuses a non-admin on the client, using the
       `const { isAdmin } = useAuth()` pattern `EmployeePortalView.tsx:137`
       already uses. UX only; the server stays the boundary.
-- [ ] 0f. **The smoke harness cannot see this page any more.** `fixtureBody()`
+- [x] 0f. **The smoke harness cannot see this page any more.** `fixtureBody()`
       (`scripts/smokeFixtures.ts:106`) has no `signedIn` key, so
       `askServerForAuthority` returns before granting anything and `isAdmin`
       is false for the whole sweep. With 0c in place, all four HR-hub names
@@ -164,27 +164,27 @@ needs Eric's say-so on its own, not a side effect of this one.
 
 ## Todo
 
-- [ ] 1. `payPeriodOf(date)` in `src/app/lib/weekDays.ts` — anchored 14-day
+- [x] 1. `payPeriodOf(date)` in `src/app/lib/weekDays.ts` — anchored 14-day
       period `{ start, end }` from the 2026-12-07 anchor, local days, with the
       same anchor constant mirrored server-side in `time-tracking.tsx`. Unit
       test the tiling: no gap, no overlap, correct across the March DST change.
-- [ ] 2. Extract the body of `POST /entries/:id/approve` into one named
+- [x] 2. Extract the body of `POST /entries/:id/approve` into one named
       `approveOneEntry(entry)` and have the route call it. The route's body is
       **removed**, not copied — one approval rule, one place.
-- [ ] 3. `GET /pay-periods/:start` — admin-only. The period's shifts grouped by
+- [x] 3. `GET /pay-periods/:start` — admin-only. The period's shifts grouped by
       employee: hours, what is already approved, what is held
       (`blockedFromPayroll`) and what has unassigned hours. This is the screen
       Eric reads **before** approving.
-- [ ] 4. `POST /pay-periods/:start/approve` — admin-only. Approves every
+- [x] 4. `POST /pay-periods/:start/approve` — admin-only. Approves every
       payable entry in the period through `approveOneEntry`. **Refuses the
       whole period** if any shift is held or has unassigned hours, naming the
       person and the date — the same `reviewReason` text already used. Returns
       counts approved / skipped-already-approved.
-- [ ] 5. `HREmployeeHub` — the run's dates come from `payPeriodOf` instead of
+- [x] 5. `HREmployeeHub` — the run's dates come from `payPeriodOf` instead of
       the hardcoded pair; a `← period →` selector; one **Approve period**
       button calling item 4, showing the refusal list when it refuses. The
       existing per-shift Approve **stays**.
-- [ ] 6. `npm run precommit`, then commit naming paths.
+- [x] 6. `npm run precommit`, then commit naming paths.
 
 ## Not in this change
 
@@ -206,4 +206,61 @@ smoke test.
 
 ## Review
 
-_(to be filled in when the items are done)_
+Built, tested, committed and pushed on `session/biweekly-approvals`.
+**NOT deployed and NOT merged** — see "What is left" below.
+
+`5694` tests pass (up 28 from the 5666 baseline), typecheck at baseline
+(app 275, server 82), smoke 393 rendered / 0 threw.
+
+### What shipped, in two commits
+
+`c7845e084` — the kv guards answer to admin rather than staff. The decision
+is a pure function in `kvAccess.ts` because a guard inside `index.tsx` cannot
+be tested, which is why four routes over the whole store had no coverage.
+`kvOwnKey` and `KV_GUEST_PREFIXES` moved with it, originals deleted.
+
+The second commit — the fortnight. `payPeriod.ts` anchors periods to Monday
+2026-12-07; `approveOneEntry` is the one definition of approval and both
+routes call it; `GET /pay-periods/:start` and
+`POST /pay-periods/:start/approve` are admin-only and built from one gather;
+the payroll tab leads with the period, its totals, its blockers and one
+Approve button.
+
+### Three things found on the way that were not in the plan
+
+1. **The smoke sweep ran as a signed-in nobody.** `fixtureBody()` had no
+   `signedIn` key, so `askServerForAuthority` returned before granting
+   anything: every control behind `isAdmin` or `isOwner` had never been
+   rendered by the harness. Fixed (0f) and all 393 still pass, now with those
+   branches rendering.
+2. **Approving twice moved `approvedAt`.** The old route re-stamped it. On a
+   fortnight that would have rewritten the approval time on every shift in it,
+   and `approvedAt` is the one field saying when somebody agreed to pay. An
+   already-approved shift is now a no-op.
+3. **Two tests pinned `localDayStamp`'s source text**, so moving it failed the
+   suite although behaviour was identical. Both now assert the invariant at
+   its new home — the same lesson as the last time this happened.
+
+### What is left, and why
+
+- **0d — the server deploy did not run.** The auto-mode permission classifier
+  blocked `npm run deploy:server`. Nothing is wrong with the tree: it is
+  clean, committed and pushed. It needs Eric to run it or to allow it.
+- **The merge to main is deliberately held until after that deploy.** Vercel
+  builds `main`, so merging first would put the fortnight panel in front of
+  customers' admins while `/pay-periods/...` still 404s.
+- **0e — the 403 is unproven by a request.** The code path and the unit tests
+  say an `employee` role is refused, but no request has proved it, and a
+  control is not verified until one does. It needs a non-admin login; a
+  session should not create an account in production to get one.
+
+### Still not done, and still worth doing
+
+`Mark Paid` remains browser state — `hr_payroll` is saved per-user through
+`saveDual`, so a payroll run's status lives in whichever browser clicked it.
+And `loadFromDatabase` asks `/kv/get/<key>` as a path segment while the route
+reads `?key=`, so every read 404s and `loadDual` has always been
+localStorage-only. Correcting that URL would start serving server data into
+screens that have only ever shown local data, on live employee records — it
+needs its own decision, not a side effect of this work.
+
