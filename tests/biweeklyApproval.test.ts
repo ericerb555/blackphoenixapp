@@ -212,3 +212,72 @@ test('a non-admin is refused the payroll screen', () => {
     'the refusal is decided before the role has loaded',
   );
 });
+
+/* ── approving one person ────────────────────────────────────────────────── */
+
+const personRoute = () => routeBody(time, /timeTrackingRouter\.post\("\/pay-periods\/:start\/employees\/:employeeId\/approve"/);
+
+test('ONE PERSON CAN BE APPROVED, and only their hours move', () => {
+  /*
+   * Eric, 2026-12-13: *"the time should also break down per person so i can
+   * see and approve before a payroll screen"*.
+   */
+  const body = personRoute();
+  assert.match(body, /const denial = requireAdmin\(c\);/, 'a non-admin could approve somebody');
+  // Scoped to them, before anything is approved.
+  assert.match(body, /String\(e\?\.employeeId \|\| ""\) === employeeId/);
+  assert.match(body, /await approveOneEntry\(entry\)/);
+  assert.doesNotMatch(body, /approved: true/, 'it writes its own approval instead of using the shared one');
+});
+
+test("a held shift refuses THAT PERSON, not the fortnight", () => {
+  /*
+   * The same whole-or-nothing rule as the period, scoped down: Codey having
+   * an auto-closed Wednesday must not stop Michael being paid.
+   */
+  const body = personRoute();
+  assert.match(body, /row\?\.blockers\?\.length/);
+  assert.match(body, /is not ready for payroll/);
+  assert.ok(
+    body.indexOf('blockers?.length') < body.indexOf('await approveOneEntry'),
+    'shifts are approved before the person is checked for blockers',
+  );
+});
+
+test('readiness is decided on the SERVER, per person', () => {
+  /*
+   * So the button reflects what the route will actually do. The screen
+   * guessing is how a control that 403s gets shipped.
+   */
+  assert.match(time, /row\.readyToApprove = row\.blockers\.length === 0 && row\.payableHours > 0;/);
+  assert.match(time, /row\.blockers = blockers\.filter\(\(b\) => String\(b\.employeeId\) === String\(row\.employeeId\)\)/);
+  // Every blocker says whose it is, or it could not be filtered.
+  assert.match(time, /employeeId: id,\n          employeeName: name,/);
+});
+
+test('THE RUN FOLLOWS, however the hours were approved', () => {
+  /*
+   * Approving five people one at a time leaves the fortnight as approved as
+   * pressing the big button once. One rule: a fortnight is approved when
+   * nothing in it is waiting.
+   */
+  const body = personRoute();
+  assert.match(body, /after\.totals\.payableHours <= 0 && after\.blockers\.length === 0/);
+  assert.match(body, /await markRunApproved\(period/);
+  /* Decided on a RE-READ, because whether the fortnight is clear is a question
+     about what is approved now, not about what this request asked for. */
+  assert.ok(
+    body.indexOf('const after = summarisePayPeriod') < body.indexOf('markRunApproved'),
+    'the run is marked from the state before this approval, not after it',
+  );
+});
+
+test('the screen shows each person their own refusals and one button', () => {
+  assert.match(hub, /\/employees\/\$\{encodeURIComponent\(id\)\}\/approve/);
+  assert.match(hub, /disabled=\{approvingPerson !== null \|\| approvingPeriod \|\| !row\.readyToApprove\}/);
+  // Their blockers, against the day, inside their own panel.
+  assert.match(hub, /row\.blockers\.map/);
+  // And the whole-fortnight button is still there above.
+  assert.match(hub, /Approve this fortnight/);
+});
+

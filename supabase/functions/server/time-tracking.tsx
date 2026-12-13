@@ -2413,7 +2413,7 @@ function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map
 
     if (held) {
       row.heldHours = Math.round((row.heldHours + hours) * 100) / 100;
-      blockers.push({ id: e.id, employeeName: name, day, hours, reason: reviewReason(e) });
+      blockers.push({ id: e.id, employeeId: id, employeeName: name, day, hours, reason: reviewReason(e) });
     } else {
       if (!e?.approved) row.payableHours = Math.round((row.payableHours + hours) * 100) / 100;
       /* Only an unheld shift's split is worth complaining about. A held one is
@@ -2422,6 +2422,7 @@ function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map
         row.unallocatedHours = Math.round((row.unallocatedHours + unallocated) * 100) / 100;
         blockers.push({
           id: e.id,
+          employeeId: id,
           employeeName: name,
           day,
           hours,
@@ -2444,6 +2445,19 @@ function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map
       /* The days and the jobs behind the number — see jobLinesFor. */
       jobs: jobLinesFor(e, customerById),
     });
+  }
+
+  /*
+   * READY, PER PERSON.
+   *
+   * Eric, 2026-12-13: *"so i can see and approve"*. Approving one person at a
+   * time needs the same answer the whole fortnight has — decided here, on the
+   * server, so the button is disabled by what the approval route will actually
+   * do rather than by the screen's guess at it.
+   */
+  for (const row of byEmployee.values()) {
+    row.blockers = blockers.filter((b) => String(b.employeeId) === String(row.employeeId));
+    row.readyToApprove = row.blockers.length === 0 && row.payableHours > 0;
   }
 
   const employees = [...byEmployee.values()].sort(
@@ -2573,6 +2587,100 @@ timeTrackingRouter.post("/pay-periods/:start/approve", async (c) => {
     }, failed.length === 0 ? 200 : 207);
   } catch (error) {
     console.error("Error approving pay period:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * APPROVE ONE PERSON'S FORTNIGHT.
+ *
+ * Eric, 2026-12-13: *"the time should also break down per person so i can see
+ * and approve before a payroll screen"*.
+ *
+ * The same rule as the whole fortnight, scoped to a person: their WHOLE set is
+ * refused while any shift of theirs is held or carries hours on no job, and
+ * the refusal names the day. Nobody else's hours are touched either way.
+ *
+ * AND THE RUN FOLLOWS. Approving five people one at a time leaves the
+ * fortnight just as approved as pressing the big button once, so when nothing
+ * payable is left the run is marked approved here too. One rule, said once: a
+ * fortnight is approved when nothing in it is waiting. `markRunApproved` is
+ * forward-only, so a fortnight already paid is not disturbed by the last
+ * straggler being approved.
+ */
+timeTrackingRouter.post("/pay-periods/:start/employees/:employeeId/approve", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    const period = payPeriodOf(String(c.req.param("start") || ""));
+    const employeeId = String(c.req.param("employeeId") || "").trim();
+    if (!employeeId) return c.json({ success: false, error: "Which employee?" }, 400);
+
+    const entries = await entriesInPayPeriod(period);
+    const mine = entries.filter((e: any) => String(e?.employeeId || "") === employeeId);
+    if (mine.length === 0) {
+      return c.json({ success: false, error: "That person has no hours in this fortnight." }, 404);
+    }
+
+    const customers = await jobCustomers();
+    const summary = summarisePayPeriod(period, entries, customers);
+    const row = summary.employees.find((r: any) => String(r.employeeId) === employeeId);
+    const name = String(row?.employeeName || mine[0]?.employeeName || "they");
+
+    if ((row?.blockers?.length || 0) > 0) {
+      return c.json({
+        success: false,
+        error: row.blockers.length === 1
+          ? `One of ${name}'s shifts is not ready for payroll.`
+          : `${row.blockers.length} of ${name}'s shifts are not ready for payroll.`,
+        ...summary,
+      }, 400);
+    }
+
+    const payable = mine.filter((e: any) => !e?.approved && !blockedFromPayroll(e));
+    if (payable.length === 0) {
+      return c.json({
+        success: false,
+        error: `There is nothing left to approve for ${name} in this fortnight.`,
+        ...summary,
+      }, 400);
+    }
+
+    let approved = 0;
+    const failed: any[] = [];
+    for (const entry of payable) {
+      const result = await approveOneEntry(entry);
+      if (result.ok) approved += 1;
+      else failed.push({ id: entry.id, employeeName: entry.employeeName, reason: result.error });
+    }
+
+    const hours = Math.round(
+      payable.reduce((t: number, e: any) => t + (Number(e?.totalHours) || 0), 0) * 100,
+    ) / 100;
+    console.log(
+      `[time] pay period ${period.startKey}: approved ${approved} shift(s), ${hours}h for ${name}`
+      + (failed.length ? `, ${failed.length} refused` : ""),
+    );
+
+    /* Re-read first: whether the fortnight is now clear is a question about
+       what IS approved, not about what this request asked for. */
+    const after = summarisePayPeriod(period, await entriesInPayPeriod(period), customers);
+    if (after.totals.payableHours <= 0 && after.blockers.length === 0) {
+      await markRunApproved(period, String(c.get("actor")?.email || ""));
+    }
+
+    return c.json({
+      success: failed.length === 0,
+      approvedCount: approved,
+      approvedHours: hours,
+      employeeId,
+      employeeName: name,
+      failed,
+      run: await kv.get(runKeyFor(period.startKey)).catch(() => null),
+      ...after,
+    }, failed.length === 0 ? 200 : 207);
+  } catch (error) {
+    console.error("Error approving one employee's fortnight:", error);
     return c.json({ success: false, error: String(error) }, 500);
   }
 });

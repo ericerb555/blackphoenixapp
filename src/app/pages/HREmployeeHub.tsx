@@ -199,6 +199,7 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
   const [assignJobId, setAssignJobId] = useState('');
   const [assignHours, setAssignHours] = useState('');
   const [assignBusy, setAssignBusy] = useState(false);
+  const [approvingPerson, setApprovingPerson] = useState<string | null>(null);
   /* Pending requests, counted here so the badge shows from any tab — a request
      nobody sees is a technician who does not know if they have the day. */
   const [pendingTimeOff, setPendingTimeOff] = useState(0);
@@ -608,6 +609,41 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
    * Choosing a QUOTED job activates it, server-side. The option says so before
    * it is chosen.
    */
+  /**
+   * Approve one person's fortnight.
+   *
+   * Eric, 2026-12-13: *"so i can see and approve"*. The server decides whether
+   * they are ready — same rule as the whole fortnight, scoped to them — so the
+   * button reflects what the route will do rather than this screen's guess.
+   */
+  async function approvePerson(row: any) {
+    const id = String(row?.employeeId || '');
+    setApprovingPerson(id);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Sign in again to approve this.');
+      const res = await fetch(
+        `${TIME_API(projectId)}/pay-periods/${encodeURIComponent(periodKey)}`
+        + `/employees/${encodeURIComponent(id)}/approve`,
+        { method: 'POST', headers: { Authorization: `Bearer ${session.access_token}` } },
+      );
+      const json = await res.json().catch(() => ({}));
+      /* The reply carries the fortnight as it now stands, refusal included, so
+         what is on screen is never stale after a refusal. */
+      if (json?.period) setPeriod(json);
+      if (!res.ok || !json?.success) throw new Error(json?.error || `Time tracking responded ${res.status}`);
+      toast.success(
+        `${json.approvedHours || 0}h approved for ${json.employeeName || 'them'}.`
+        + (json?.run?.status === 'approved' ? ' The fortnight is clear — its run is approved.' : ''),
+      );
+      await Promise.all([loadRuns(), loadSheet(), refreshHours()]);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not approve those hours.');
+    } finally {
+      setApprovingPerson(null);
+    }
+  }
+
   async function attachHours(shift: any) {
     const hours = Number(assignHours);
     if (!assignJobId) { toast.error('Pick a job first.'); return; }
@@ -1461,6 +1497,44 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
                                   )}
                                 </div>
                               ))}
+
+                              {/* Why this person cannot be approved, against
+                                  the day it happened on. */}
+                              {(row.blockers?.length || 0) > 0 && (
+                                <ul className="mt-2 space-y-0.5 border-t pt-2" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+                                  {row.blockers.map((b: any) => (
+                                    <li key={b.id} className="text-[11px] text-amber-400/90">
+                                      {b.day ? `${b.day} — ` : ''}{b.reason}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+
+                              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2"
+                                style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+                                <span className="text-[11px] text-gray-500 tabular-nums">
+                                  {row.payableHours > 0
+                                    ? `${row.payableHours}h waiting on you`
+                                    : row.approvedHours > 0 ? 'All approved' : 'Nothing to approve'}
+                                </span>
+                                <button
+                                  onClick={() => void approvePerson(row)}
+                                  disabled={approvingPerson !== null || approvingPeriod || !row.readyToApprove}
+                                  title={
+                                    row.blockers?.length
+                                      ? 'Some of their shifts are not ready — see above.'
+                                      : !row.payableHours
+                                        ? 'Nothing of theirs is waiting to be approved.'
+                                        : `Approve ${row.employeeName}'s hours for this fortnight`
+                                  }
+                                  className="flex items-center gap-1.5 rounded-xl border border-blue-500/20 bg-blue-500/10 px-3 py-1.5 text-xs font-bold text-blue-400 disabled:opacity-40"
+                                >
+                                  <CheckCircle className="h-3.5 w-3.5" />
+                                  {approvingPerson === String(row.employeeId)
+                                    ? 'Approving…'
+                                    : `Approve ${String(row.employeeName || '').split(' ')[0] || 'these'}`}
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>
