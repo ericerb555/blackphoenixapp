@@ -126,6 +126,19 @@ const STATUS_CONFIG = {
   paid:   { label: 'Paid',   color: '#22c55e', bg: 'rgba(34,197,94,0.15)' },
 };
 
+/**
+ * A STATUS THIS SCREEN HAS NEVER HEARD OF STILL GETS A CHIP.
+ *
+ * The list read `STATUS_CONFIG[inv.status]` and then its `.bg`, so a document
+ * whose status is anything outside those four — `pending`, `approved`, a
+ * renamed field, a draft saved by another screen — took the whole page down.
+ * The word is shown as it came, in grey: the honest rendering of a state this
+ * screen does not model is the state itself, not a crash and not "Draft".
+ */
+const statusChip = (status: unknown) =>
+  STATUS_CONFIG[String(status || '') as keyof typeof STATUS_CONFIG]
+  ?? { label: String(status || 'Unknown'), color: '#6b7280', bg: 'rgba(107,114,128,0.15)' };
+
 function newInvoiceNumber(type: 'invoice' | 'estimate') {
   const prefix = type === 'invoice' ? 'INV' : 'EST';
   return `${prefix}-${Date.now().toString().slice(-6)}`;
@@ -234,7 +247,31 @@ export default function InvoiceBuilder({ onNavigate }: { onNavigate?: (page: str
         });
         if (!res.ok) throw new Error(`GET /quotes failed with ${res.status}`);
         const data = await res.json();
-        const serverQuotes: Invoice[] = Array.isArray(data?.quotes) ? data.quotes : [];
+        /*
+         * SHAPED ON THE WAY IN, because a document that arrives without its
+         * lines used to take the whole screen down.
+         *
+         * `found-not-fixed` 2026-12-07: `estimates` and `invoice` both threw
+         * `Cannot read properties of undefined (reading 'reduce')` the moment
+         * the API answered with a row that had no `items` — and a real API
+         * does: a half-written draft, a renamed field, an error body shaped
+         * like a list. Twenty-nine places in this file read `.items`, so the
+         * fix belongs HERE, at the one door they all come through, rather
+         * than as twenty-nine guards.
+         *
+         * `taxRate` is coerced for the same reason: it is multiplied without
+         * being checked, and a string "8.5" or a missing one turns every
+         * total on the screen into NaN, which is worse than a crash because
+         * nobody notices.
+         */
+        const asInvoice = (raw: any): Invoice => ({
+          ...raw,
+          items: Array.isArray(raw?.items) ? raw.items : [],
+          taxRate: Number(raw?.taxRate) || 0,
+        });
+        const serverQuotes: Invoice[] = Array.isArray(data?.quotes)
+          ? data.quotes.map(asInvoice)
+          : [];
         if (!alive) return;
         // Show server quotes if any exist; otherwise seed the demo docs so the
         // page isn't empty for a brand-new account.
@@ -914,9 +951,9 @@ export default function InvoiceBuilder({ onNavigate }: { onNavigate?: (page: str
    * them for the flooring" is exactly the question somebody asks months
    * later. Showing only the net would answer it with a shrug.
    */
-  const charges = current?.items.reduce((s, i) => s + (i.kind === 'credit' ? 0 : Math.abs(i.qty || 0) * Math.abs(i.rate || 0)), 0) ?? 0;
-  const credits = current?.items.reduce((s, i) => s + (i.kind === 'credit' ? Math.abs(i.qty || 0) * Math.abs(i.rate || 0) : 0), 0) ?? 0;
-  const subtotal = current?.items.reduce((s, i) => s + signedAmount(i), 0) ?? 0;
+  const charges = (current?.items ?? []).reduce((s, i) => s + (i.kind === 'credit' ? 0 : Math.abs(i.qty || 0) * Math.abs(i.rate || 0)), 0) ?? 0;
+  const credits = (current?.items ?? []).reduce((s, i) => s + (i.kind === 'credit' ? Math.abs(i.qty || 0) * Math.abs(i.rate || 0) : 0), 0) ?? 0;
+  const subtotal = (current?.items ?? []).reduce((s, i) => s + signedAmount(i), 0) ?? 0;
   /**
    * Only the taxable lines, floored at zero.
    *
@@ -924,23 +961,20 @@ export default function InvoiceBuilder({ onNavigate }: { onNavigate?: (page: str
    * taxable charges must not produce a negative tax that quietly adds money
    * back to the bill.
    */
-  const taxBase = Math.max(0, current?.items.reduce(
+  const taxBase = Math.max(0, (current?.items ?? []).reduce(
     (s, i) => s + (isTaxable(i) ? signedAmount(i) : 0), 0) ?? 0);
   const tax = taxBase * ((current?.taxRate ?? 0) / 100);
   const grandTotal = subtotal + tax;
 
-  const totalRevenue = invoices.filter(i => i.status === 'paid').reduce((s, inv) => {
-    const sub = inv.items.reduce((a, item) => a + signedAmount(item), 0);
-    const base = Math.max(0, inv.items.reduce(
-      (a, item) => a + (isTaxable(item) ? signedAmount(item) : 0), 0));
-    return s + sub + base * (inv.taxRate / 100);
-  }, 0);
-  const outstanding = invoices.filter(i => i.status === 'sent' || i.status === 'viewed').reduce((s, inv) => {
-    const sub = inv.items.reduce((a, item) => a + signedAmount(item), 0);
-    const base = Math.max(0, inv.items.reduce(
-      (a, item) => a + (isTaxable(item) ? signedAmount(item) : 0), 0));
-    return s + sub + base * (inv.taxRate / 100);
-  }, 0);
+  /* Through `docTotal`, which is the one place a document's value is worked
+     out. These two had their own copy of the same arithmetic — and the copy
+     read `.items` without a guard, which is half of why this page threw. */
+  const totalRevenue = invoices
+    .filter(i => i.status === 'paid')
+    .reduce((s, inv) => s + docTotal(inv), 0);
+  const outstanding = invoices
+    .filter(i => i.status === 'sent' || i.status === 'viewed')
+    .reduce((s, inv) => s + docTotal(inv), 0);
 
   return (
     <div className="min-h-screen bg-[#050505] text-white p-4 sm:p-6 space-y-5">
@@ -1006,11 +1040,17 @@ export default function InvoiceBuilder({ onNavigate }: { onNavigate?: (page: str
           {/* Document list */}
           <div className="space-y-2">
             {invoices.filter(inv => filter === 'all' || !inv.customerId).map(inv => {
-              const sub = inv.items.reduce((a, i) => a + i.qty * i.rate, 0);
-              const base = Math.max(0, inv.items.reduce(
-                (s, item) => s + (isTaxable(item) ? signedAmount(item) : 0), 0));
-              const total = sub + base * (inv.taxRate / 100);
-              const sc = STATUS_CONFIG[inv.status];
+              /*
+               * The same figure the document itself shows.
+               *
+               * This row had its own arithmetic and it was WRONG as well as
+               * unguarded: `qty * rate` counts a credit line as money owed,
+               * so a document with a return on it listed higher here than it
+               * totalled when opened. `docTotal` is the one place that
+               * answers this question — see `lib/creditKind`.
+               */
+              const total = docTotal(inv);
+              const sc = statusChip(inv.status);
               return (
                 <button key={inv.id} onClick={() => openEdit(inv)}
                   className="w-full flex items-center justify-between p-4 rounded-2xl text-left transition hover:brightness-110"
