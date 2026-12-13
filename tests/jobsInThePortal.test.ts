@@ -221,11 +221,19 @@ test('only jobs somebody is actually on reach the portal', () => {
     /\)\s*\)\s*\.filter\(isActiveJob\)/,
     'the admin branch skips the active-job filter',
   );
-  /* Imported, not restated. A second copy of the list drifts from the board's. */
+  /* Imported, not restated. A second copy of the list drifts from the board's.
+     Matched loosely on the names imported rather than on the whole line, which
+     gained `CLOSED_JOB_STATUSES` on 2026-12-13 — asserting the exact import
+     text makes this fail on housekeeping instead of on a copied list. */
   assert.match(
     time,
-    /import \{ ACTIVE_JOB_STATUSES \} from "\.\/scheduleBoard\.ts"/,
+    /import \{[^}]*ACTIVE_JOB_STATUSES[^}]*\} from "\.\/scheduleBoard\.ts"/,
     'the status list is copied rather than shared',
+  );
+  assert.doesNotMatch(
+    time,
+    /ACTIVE_JOB_STATUSES\s*=\s*\[/,
+    'the active-status list is written out again in time-tracking',
   );
 });
 

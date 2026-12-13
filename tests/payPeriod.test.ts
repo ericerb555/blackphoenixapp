@@ -19,6 +19,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   payPeriodOf, shiftPayPeriod, isInPayPeriod, payPeriodLabel,
+  payPeriodWeeks, payPeriodWeekOf,
   localDay, PAY_PERIOD_DAYS,
 } from '../supabase/functions/server/payPeriod.ts';
 
@@ -134,3 +135,69 @@ test('the label says which fortnight, short when it is one month', () => {
   assert.equal(payPeriodLabel(payPeriodOf('2026-12-07')), '7 – 20 Dec 2026');
   assert.equal(payPeriodLabel(payPeriodOf('2026-12-21')), '21 Dec – 3 Jan 2027');
 });
+
+/* ── the two weeks inside it ─────────────────────────────────────────────── */
+
+test('A FORTNIGHT IS TWO WEEKS, AND THEY TILE IT EXACTLY', () => {
+  /*
+   * Eric, 2026-12-13: *"why dont i see a weekly total and bi weekly total of
+   * hours"*. Overtime is a weekly question, so the week has to be a real
+   * boundary rather than a label on half the total.
+   */
+  const p = payPeriodOf('2026-12-07');
+  const [one, two] = payPeriodWeeks(p);
+
+  assert.deepEqual([one.startKey, one.endKey], ['2026-12-07', '2026-12-13']);
+  assert.deepEqual([two.startKey, two.endKey], ['2026-12-14', '2026-12-20']);
+  assert.equal(one.index, 1);
+  assert.equal(two.index, 2);
+  // Week two begins the day after week one ends, and the period ends with it.
+  assert.equal(localDay(p.endExclusive), '2026-12-21');
+});
+
+test('every day of the fortnight lands in week one or week two', () => {
+  const p = payPeriodOf('2026-12-07');
+  const seen = { 1: 0, 2: 0 } as Record<number, number>;
+  const d = new Date(p.start);
+  for (let i = 0; i < 14; i++) {
+    const week = payPeriodWeekOf(p, d);
+    assert.notEqual(week, 0, `${localDay(d)} is in neither week`);
+    seen[week] += 1;
+    d.setDate(d.getDate() + 1);
+  }
+  assert.deepEqual(seen, { 1: 7, 2: 7 }, 'the weeks are not seven days each');
+});
+
+test('a day outside the fortnight is in neither week', () => {
+  /* Zero rather than a throw: a shift filed outside the period is a data
+     question, and the caller already decides what to do with hours it cannot
+     place. */
+  const p = payPeriodOf('2026-12-07');
+  assert.equal(payPeriodWeekOf(p, new Date(2026, 11, 6, 23, 59)), 0);
+  assert.equal(payPeriodWeekOf(p, new Date(2026, 11, 21, 0, 0)), 0);
+  assert.equal(payPeriodWeekOf(p, 'not a date'), 0);
+});
+
+test('the boundary between the weeks is midnight, not the end of day seven', () => {
+  const p = payPeriodOf('2026-12-07');
+  assert.equal(payPeriodWeekOf(p, new Date(2026, 11, 13, 23, 59, 59)), 1);
+  assert.equal(payPeriodWeekOf(p, new Date(2026, 11, 14, 0, 0, 0)), 2);
+});
+
+test('a fortnight containing a clock change still has two seven-day weeks', () => {
+  for (const day of ['2027-03-08', '2027-11-01']) {
+    const p = payPeriodOf(day);
+    const [one, two] = payPeriodWeeks(p);
+    for (const w of [one, two]) {
+      const span = Math.round((w.end.getTime() - w.start.getTime()) / 86400000);
+      assert.equal(span, 6, `${w.startKey} spans ${span} days from start to end`);
+      assert.equal(w.start.getHours(), 0, `${w.startKey} does not start at local midnight`);
+    }
+    /* And they still MEET: week two starts the day after week one ends, even
+       when the hour between them went missing or happened twice. */
+    const dayAfterWeekOne = new Date(one.end);
+    dayAfterWeekOne.setDate(dayAfterWeekOne.getDate() + 1);
+    assert.equal(two.startKey, localDay(dayAfterWeekOne));
+  }
+});
+

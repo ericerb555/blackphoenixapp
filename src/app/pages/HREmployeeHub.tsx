@@ -1340,9 +1340,28 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
 
               {period && (
                 <>
-                  <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {/* WEEK BY WEEK, THEN THE FORTNIGHT.
+                      Eric, 2026-12-13: "why dont i see a weekly total and bi
+                      weekly total of hours". The fortnight is what gets paid;
+                      the week is what hours are judged by, because overtime is
+                      a weekly question — 41 and 41 is two weeks of overtime
+                      and 50 and 32 is one, and both show as 82 for the
+                      fortnight. */}
+                  <div className="mt-4 grid grid-cols-3 gap-3">
                     {[
-                      { label: 'Hours in period', value: period.totals?.totalHours ?? 0 },
+                      { label: `Week 1 · ${period.period?.weeks?.[0]?.startKey?.slice(5) || ''}`, value: period.totals?.weekOneHours ?? 0 },
+                      { label: `Week 2 · ${period.period?.weeks?.[1]?.startKey?.slice(5) || ''}`, value: period.totals?.weekTwoHours ?? 0 },
+                      { label: 'Fortnight', value: period.totals?.totalHours ?? 0, strong: true },
+                    ].map(stat => (
+                      <div key={stat.label}>
+                        <p className="text-[10px] font-black uppercase tracking-wide text-gray-500">{stat.label}</p>
+                        <p className={`font-black tabular-nums ${stat.strong ? 'text-white text-lg' : 'text-gray-200'}`}>{stat.value}h</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-3 gap-3 border-t pt-3" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+                    {[
                       { label: 'Waiting on you', value: period.totals?.payableHours ?? 0 },
                       { label: 'Already approved', value: period.totals?.approvedHours ?? 0 },
                       { label: 'Held back', value: period.totals?.heldHours ?? 0 },
@@ -1394,7 +1413,10 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
                               {row.employeeName}
                             </span>
                             <span className="text-xs text-gray-400 tabular-nums">
-                              {row.totalHours}h · {row.shifts?.length || 0} shift{row.shifts?.length === 1 ? '' : 's'}
+                              {/* Their week one, their week two, their fortnight. */}
+                              <span className="text-gray-500">{row.weekOneHours ?? 0} + {row.weekTwoHours ?? 0} = </span>
+                              <span className="font-bold text-gray-200">{row.totalHours}h</span>
+                              {' · '}{row.shifts?.length || 0} shift{row.shifts?.length === 1 ? '' : 's'}
                               {row.approvedHours > 0 && ` · ${row.approvedHours}h approved`}
                               {row.heldHours > 0 && ` · ${row.heldHours}h held`}
                               {row.unallocatedHours > 0 && ` · ${row.unallocatedHours}h on no job`}

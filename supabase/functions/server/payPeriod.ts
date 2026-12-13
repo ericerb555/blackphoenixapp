@@ -157,3 +157,54 @@ export function payPeriodLabel(p: PayPeriod): string {
   const left = sameMonth ? `${p.start.getDate()}` : `${p.start.getDate()} ${month(p.start)}`;
   return `${left} – ${p.end.getDate()} ${month(p.end)} ${p.end.getFullYear()}`;
 }
+
+/**
+ * THE TWO WEEKS INSIDE THE FORTNIGHT.
+ *
+ * Eric, 2026-12-13: *"why dont i see a weekly total and bi weekly total of
+ * hours"*.
+ *
+ * The fortnight is what gets APPROVED and paid; the week is what hours are
+ * judged by. Overtime in the United States is computed per workweek rather
+ * than per pay period, so a fortnight total of 82 hours says nothing about
+ * whether any overtime was worked — 41 and 41 is two weeks of overtime, 50 and
+ * 32 is one, and both show as 82.
+ *
+ * A period starts on a Monday and runs 14 days, so the weeks are simply days
+ * 1-7 and days 8-14. Returned rather than recomputed by each caller, because
+ * "which week is this shift in" is the kind of arithmetic this file exists to
+ * keep in one place.
+ */
+export interface PayPeriodWeek {
+  index: 1 | 2;
+  start: Date;
+  end: Date;
+  startKey: string;
+  endKey: string;
+}
+
+export function payPeriodWeeks(p: PayPeriod): [PayPeriodWeek, PayPeriodWeek] {
+  const week = (index: 1 | 2, offset: number): PayPeriodWeek => {
+    const start = addDays(p.start, offset);
+    const end = addDays(start, 6);
+    return { index, start, end, startKey: localDay(start), endKey: localDay(end) };
+  };
+  return [week(1, 0), week(2, 7)];
+}
+
+/**
+ * Which week of its period a moment falls in, or 0 if it falls outside.
+ *
+ * Zero rather than a throw: a shift filed under a day outside the fortnight is
+ * a data question, not a crash, and the caller already has to decide what to
+ * do about hours it cannot place.
+ */
+export function payPeriodWeekOf(p: PayPeriod, when: Date | string | number): 0 | 1 | 2 {
+  const t = when instanceof Date ? when.getTime() : new Date(when).getTime();
+  if (Number.isNaN(t)) return 0;
+  const [one, two] = payPeriodWeeks(p);
+  if (t >= one.start.getTime() && t < two.start.getTime()) return 1;
+  if (t >= two.start.getTime() && t < p.endExclusive.getTime()) return 2;
+  return 0;
+}
+

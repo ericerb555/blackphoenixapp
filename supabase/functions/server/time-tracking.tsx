@@ -15,6 +15,7 @@ import { shiftStatus, autoClosePunchOut, blockedFromPayroll, reviewReason, AUTO_
    at the top of payPeriod.ts. */
 import {
   localDay, payPeriodOf, shiftPayPeriod, payPeriodLabel, isInPayPeriod,
+  payPeriodWeeks, payPeriodWeekOf,
   type PayPeriod,
 } from "./payPeriod.ts";
 /* Which jobs may carry hours, and what happens to a quoted one when they do. */
@@ -29,7 +30,7 @@ import {
 /* The board's own definition of a job somebody is expected to turn up to.
    Imported rather than restated: it is exported, it is asserted in
    tests/workBoard.test.ts, and a second copy here would drift from it. */
-import { ACTIVE_JOB_STATUSES } from "./scheduleBoard.ts";
+import { ACTIVE_JOB_STATUSES, CLOSED_JOB_STATUSES } from "./scheduleBoard.ts";
 import { hourlyCostRate, hourlyBillRate } from "./employeeRates.ts";
 
 type TimeTrackingVariables = { actor: any; admin: boolean };
@@ -2394,6 +2395,10 @@ function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map
         employeeId: id,
         employeeName: name,
         totalHours: 0,
+        /* The fortnight is what gets paid; the week is what hours are judged
+           by — overtime is a weekly question, not a fortnightly one. */
+        weekOneHours: 0,
+        weekTwoHours: 0,
         approvedHours: 0,
         payableHours: 0,
         heldHours: 0,
@@ -2409,6 +2414,9 @@ function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map
     const day = when ? localDay(when) : "";
 
     row.totalHours = Math.round((row.totalHours + hours) * 100) / 100;
+    const week = when ? payPeriodWeekOf(period, when) : 0;
+    if (week === 1) row.weekOneHours = Math.round((row.weekOneHours + hours) * 100) / 100;
+    if (week === 2) row.weekTwoHours = Math.round((row.weekTwoHours + hours) * 100) / 100;
     if (e?.approved) row.approvedHours = Math.round((row.approvedHours + hours) * 100) / 100;
 
     if (held) {
@@ -2471,6 +2479,10 @@ function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map
       startKey: period.startKey,
       endKey: period.endKey,
       label: payPeriodLabel(period),
+      /* Both weeks, named, so the screen does not work out the dates itself. */
+      weeks: payPeriodWeeks(period).map((w) => ({
+        index: w.index, startKey: w.startKey, endKey: w.endKey,
+      })),
       previousKey: shiftPayPeriod(period.start, -1).startKey,
       nextKey: shiftPayPeriod(period.start, 1).startKey,
     },
@@ -2479,6 +2491,8 @@ function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map
     totals: {
       employeeCount: employees.length,
       totalHours: sum((r) => r.totalHours),
+      weekOneHours: sum((r) => r.weekOneHours),
+      weekTwoHours: sum((r) => r.weekTwoHours),
       approvedHours: sum((r) => r.approvedHours),
       payableHours: sum((r) => r.payableHours),
       heldHours: sum((r) => r.heldHours),
@@ -2715,9 +2729,60 @@ async function pipelineRows(): Promise<{ keyId: string; item: any }[]> {
   return rows.filter((row) => row.item);
 }
 
+/**
+ * THE WORK REQUESTS, WITH THE AUTHORITATIVE RECORD WINNING.
+ *
+ * Eric, 2026-12-13, looking at the live picker: *"i want to add a active job
+ * why are the all quoted?"*
+ *
+ * Because every work request exists TWICE and the two disagree. `wr:<id>` is
+ * the record `persistWorkRequest` writes and `advanceJobToActive` stamps; the
+ * legacy `all_work_requests` array is a copy beside it. `allWorkRequests()`
+ * reads the ARRAY and the `work_request:` prefix — never the `wr:` keys.
+ *
+ * Measured in production on 2026-12-13:
+ *
+ *     wr_1795195448482_1wag8    wr: approved    array: pending
+ *
+ * That is Michael's job, activated by his own deposit. The array never caught
+ * up, so the picker called a live deposit-paid job "quoted" and offered to
+ * activate it again.
+ *
+ * NARROW ON PURPOSE — Eric's call, 2026-12-13. `allWorkRequests()` is read by
+ * the crew's job list, scheduling, dispatch and more; changing its source
+ * changes all of them at once on a live app. This fixes the one list that was
+ * wrong in front of him. The root cause — two copies of every job and a
+ * reader that prefers the stale one — is written up as its own change.
+ */
+async function workRequestsForBilling(): Promise<any[]> {
+  const byId = new Map<string, any>();
+  for (const r of await allWorkRequests()) {
+    if (r?.id) byId.set(String(r.id), r);
+  }
+  /* The authoritative record last, so its status wins where both exist, and
+     so a job that never made it into the array is still offered. */
+  for (const r of (((await kv.getByPrefix("wr:")) as any[]) || [])) {
+    if (r?.id) byId.set(String(r.id), { ...(byId.get(String(r.id)) || {}), ...r });
+  }
+
+  /*
+   * And finished work is still not somewhere to book this fortnight's hours.
+   * `allWorkRequests` filtered that out and this must not undo it by reading
+   * a `wr:` record it had deliberately dropped.
+   *
+   * The prefix test covers the spellings both lists use — `completed` and
+   * `complete`, `cancelled` and `canceled` — rather than keeping a third
+   * private copy of the list to fall out of step with the other two.
+   */
+  const finished = (status: string) =>
+    CLOSED_JOB_STATUSES.includes(status) || status.startsWith("complet") || status.startsWith("cancel");
+
+  return [...byId.values()].filter((r) => !finished(String(r?.status || "").toLowerCase()));
+}
+
 /** Every job an administrator may book hours against, quoted ones included. */
 async function billableJobs(): Promise<BillableJob[]> {
-  return billableJobsFrom(await allWorkRequests(), await pipelineRows());
+  return billableJobsFrom(await workRequestsForBilling(), await pipelineRows());
 }
 
 /**

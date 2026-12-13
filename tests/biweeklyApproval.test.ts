@@ -281,3 +281,29 @@ test('the screen shows each person their own refusals and one button', () => {
   assert.match(hub, /Approve this fortnight/);
 });
 
+/* ── weekly and fortnightly totals ───────────────────────────────────────── */
+
+test('HOURS ARE COUNTED PER WEEK AS WELL AS PER FORTNIGHT', () => {
+  /*
+   * Eric, 2026-12-13: *"why dont i see a weekly total and bi weekly total of
+   * hours"*. A fortnight total hides the thing overtime is judged on: 41 and
+   * 41 is two weeks of overtime, 50 and 32 is one, and both read as 82.
+   */
+  assert.match(time, /payPeriodWeekOf\(period, when\)/);
+  assert.match(time, /if \(week === 1\) row\.weekOneHours/);
+  assert.match(time, /if \(week === 2\) row\.weekTwoHours/);
+  // Summed across the team as well as held per person.
+  assert.match(time, /weekOneHours: sum\(\(r\) => r\.weekOneHours\)/);
+  assert.match(time, /weekTwoHours: sum\(\(r\) => r\.weekTwoHours\)/);
+  // And the weeks' own dates come from the period, not the screen.
+  assert.match(time, /weeks: payPeriodWeeks\(period\)\.map/);
+});
+
+test('the screen shows both weeks and the fortnight, and each person’s own', () => {
+  assert.match(hub, /Week 1 ·/);
+  assert.match(hub, /Week 2 ·/);
+  assert.match(hub, /label: 'Fortnight'/);
+  // Per person: their week one, their week two, their total.
+  assert.match(hub, /\{row\.weekOneHours \?\? 0\} \+ \{row\.weekTwoHours \?\? 0\} = /);
+});
+
