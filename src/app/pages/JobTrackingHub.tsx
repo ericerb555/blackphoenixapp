@@ -10,10 +10,14 @@ import JobTrackerPanel from '../components/JobTrackerPanel';
 import {
   ArrowLeft, Briefcase, Building2, DollarSign, Calendar, Clock,
   Edit2, Cloud, Plus, Search, Filter, TrendingUp, AlertTriangle,
-  CheckCircle, XCircle, RefreshCw, Download, Eye, MapPin, Receipt, FileText
+  CheckCircle, XCircle, RefreshCw, Download, Eye, MapPin, Receipt
 } from 'lucide-react';
 import { toast } from 'sonner';
 import JobDetail from '../components/JobDetail';
+/* The same receipt row the open-job screen draws, correction form and all —
+   Eric, 2026-12-12: *"why cant i edit the recipts from the active job?"*. This
+   tab used to draw its own read-only copy of the same records. */
+import JobReceiptRow from '../components/JobReceiptRow';
 import { PageHeader } from '../components/PageHeader';
 import { authedHeaders } from '../utils/authHeaders';
 import { API_BASE_URL } from '../lib/apiConfig';
@@ -715,49 +719,12 @@ export default function JobTrackingHub() {
                   ) : (
                     <div className="space-y-3">
                       {purchases.map((purchase) => (
-                        <div key={purchase.id} className="bg-[#0A0A0A] rounded-lg p-4 border border-zinc-800">
-                          <div className="flex items-start justify-between mb-2">
-                            <div>
-                              <p className="font-semibold text-white">{purchase.vendor}</p>
-                              <p className="text-sm text-gray-400">{purchase.description}</p>
-                            </div>
-                            {purchase.approved ? (
-                              <CheckCircle className="w-5 h-5 text-green-400" />
-                            ) : (
-                              <AlertTriangle className="w-5 h-5 text-yellow-400" />
-                            )}
-                          </div>
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-sm mb-2">
-                            <div>
-                              <p className="text-gray-500">Date</p>
-                              <p className="text-white">{new Date(purchase.date).toLocaleDateString()}</p>
-                            </div>
-                            <div>
-                              <p className="text-gray-500">Category</p>
-                              <p className="text-white">{purchase.category}</p>
-                            </div>
-                            <div>
-                              <p className="text-gray-500">Total</p>
-                              <p className="text-green-400 font-semibold">${purchase.totalCost.toFixed(2)}</p>
-                            </div>
-                          </div>
-                          {purchase.receiptUrl && (
-                            <div className="mt-2">
-                              <a
-                                href={purchase.receiptUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2 py-1 bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 text-xs font-semibold rounded transition"
-                              >
-                                <FileText className="w-3 h-3" />
-                                View Receipt
-                              </a>
-                            </div>
-                          )}
-                          <div className="mt-2 text-xs text-gray-500">
-                            Invoice: {purchase.invoiceNumber} • Paid by: {purchase.paidBy}
-                          </div>
-                        </div>
+                        <JobReceiptRow
+                          key={purchase.id}
+                          purchase={purchase}
+                          fallbackJobId={selectedJobId}
+                          onChanged={() => loadFinancialData(selectedJobId)}
+                        />
                       ))}
                     </div>
                   )}

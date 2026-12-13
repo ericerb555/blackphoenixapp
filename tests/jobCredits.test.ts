@@ -34,6 +34,10 @@ const read = (p: string) => readFileSync(join(root, p), 'utf8').split('\r\n').jo
 
 const service = read('src/app/lib/services/jobFinancialService.tsx');
 const detail = read('src/app/components/JobDetail.tsx');
+/* The correction form moved here on 2026-12-12, so the three screens that list
+   a job's receipts all offer it. Eric: *"why cant i edit the recipts from the
+   active job?"* — the form existed, on one of the three. */
+const row = read('src/app/components/JobReceiptRow.tsx');
 
 /* ── the two sides of the same rule agree ───────────────────────────────── */
 
@@ -92,15 +96,37 @@ test('the service can correct a receipt in place', () => {
   assert.match(body, /logActivity/, 'a corrected cost that logs nothing cannot be traced');
 });
 
-test('the job screen offers the correction, on the row it belongs to', () => {
-  assert.match(detail, /const \[fixing, setFixing\] = useState<string \| null>\(null\);/);
-  assert.match(detail, /jobFinancialService\.updatePurchase\(owningJob, String\(p\.id\), \{/);
-  assert.match(detail, /Credit \/ return/, 'there is no way to say which way the money went');
-  /* A share of a split receipt is corrected on the job that holds the share,
-     not on whichever job happens to be open. */
-  assert.match(detail, /const owningJob = String\(p\.jobId \|\| jobId\);/);
-  /* The bin is still there, and is no longer the only thing there. */
-  assert.match(detail, /deletePurchase\(jobId, p\.id\)/);
+test('the row offers the correction, and the amount keeps its direction', () => {
+  assert.match(row, /jobFinancialService\.updatePurchase\(owningJob, String\(p\.id\), \{/);
+  assert.match(row, /Credit \/ return/, 'there is no way to say which way the money went');
+  /* A share of a split receipt is corrected AND removed on the job that holds
+     the share, not on whichever job happens to be open. */
+  assert.match(row, /const owningJob = String\(p\.jobId \|\| fallbackJobId\);/);
+  assert.match(row, /jobFinancialService\.deletePurchase\(owningJob, String\(p\.id\)\);/);
+  assert.ok(
+    !/deletePurchase\(fallbackJobId/.test(row),
+    'removing a share off the job on screen deletes nothing and says it worked',
+  );
+});
+
+test('every screen that lists a job receipt renders that one row', () => {
+  /* The whole of Eric's report: the form existed and the screen he was on did
+     not have it. A second read-only list is how that happens again. */
+  for (const file of [
+    'src/app/components/JobDetail.tsx',
+    'src/app/pages/JobTrackingHub.tsx',
+    'src/app/pages/JobFinancialTracker.tsx',
+  ]) {
+    const src = read(file);
+    assert.match(src, /JobReceiptRow/, `${file} lists receipts without the shared row`);
+    assert.ok(
+      !/purchase\.receiptUrl \&\&/.test(src),
+      `${file} still draws its own read-only receipt`,
+    );
+  }
+  /* And the form it replaced is gone from the screen it came from, rather than
+     left behind as a second copy. */
+  assert.ok(!/const \[fixing, setFixing\]/.test(detail), 'JobDetail kept its own correction form');
 });
 
 test('the reader still never derives the direction from the payment type', () => {

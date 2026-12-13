@@ -31,7 +31,6 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft, Clock, Receipt as ReceiptIcon, StickyNote, Trash2, Camera, Plus, Check, X,
-  Pencil,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { API_BASE_URL } from '../lib/apiConfig';
@@ -42,7 +41,11 @@ import {
   type PurchaseEntry,
   type JobNote,
 } from '../lib/services/jobFinancialService';
-import { splitByKind, isCredit, type MoneyKind } from '../lib/creditKind';
+import { splitByKind, type MoneyKind } from '../lib/creditKind';
+/* The recorded-receipt row and its correction form, shared with the hub's Job
+   Financials tab so a misread total can be fixed from either screen. */
+import JobReceiptRow, { openReceiptDoc } from './JobReceiptRow';
+import { printedLinesTotal } from '../lib/receiptTotals';
 import { parseSplit, splitStamp, remainderFor } from '../lib/receiptSplit';
 
 const API = `${API_BASE_URL}/make-server-3eae23a6`;
@@ -235,55 +238,8 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
   const [receipt, setReceipt] = useState({ ...EMPTY_RECEIPT });
   const [showReceipt, setShowReceipt] = useState(false);
 
-  /**
-   * CORRECTING A RECEIPT THAT IS ALREADY ON THE JOB.
-   *
-   * Eric, 2026-12-09: receipt 11780 on Michael's job is a credit and went in
-   * as a purchase. The only control on a recorded receipt was the bin, so the
-   * only way to correct one was to delete the supplier's record — photograph,
-   * invoice number, reading and all — and type it again.
-   *
-   * A receipt is a RECORD, not an agreement, so it stays correctable. The
-   * amount is kept POSITIVE and the direction is kept in `kind`, which is the
-   * rule in `lib/creditKind` and the reason a credit is not simply a minus.
-   */
-  const [fixing, setFixing] = useState<string | null>(null);
-  const [fix, setFix] = useState({ kind: 'purchase' as MoneyKind, vendor: '', amount: '', date: '', description: '' });
-
-  const beginFix = (p: any) => {
-    setFixing(String(p.id));
-    setFix({
-      kind: isCredit(p) ? 'credit' : 'purchase',
-      vendor: String(p.vendor || ''),
-      amount: String(Math.abs(Number(p.totalCost) || 0)),
-      date: String(p.date || '').slice(0, 10),
-      description: String(p.description || ''),
-    });
-  };
-
-  const saveFix = (p: any) => {
-    const amount = Math.abs(Number(fix.amount) || 0);
-    if (!(amount > 0)) { toast.error('How much was it?'); return; }
-    if (!fix.vendor.trim()) { toast.error(fix.kind === 'credit' ? 'Who credited it?' : 'Who was it bought from?'); return; }
-    /* The job the row is on, not the job on screen: a split receipt writes a
-       share onto each job, and a share has to be corrected where it lives. */
-    const owningJob = String(p.jobId || jobId);
-    jobFinancialService.updatePurchase(owningJob, String(p.id), {
-      kind: fix.kind,
-      vendor: fix.vendor.trim(),
-      totalCost: amount,
-      date: fix.date || p.date,
-      description: fix.description.trim() || fix.vendor.trim(),
-      /* So a corrected credit reads as one in the job's own categories, the
-         same way a credit entered on the form does. */
-      category: fix.kind === 'credit' ? 'Credit' : (p.category === 'Credit' ? 'Materials' : p.category),
-    });
-    setFixing(null);
-    reload();
-    toast.success(fix.kind === 'credit'
-      ? `Recorded as a credit — ${money(amount)} comes off the job.`
-      : 'Receipt corrected.');
-  };
+  /* Correcting a receipt already on the job lives on the row itself —
+     `JobReceiptRow`, shared with the hub's Job Financials tab. */
 
   /**
    * The photo fills the form in — and nothing more than that.
@@ -466,24 +422,6 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
     } catch (err: any) {
       toast.error(err?.message || 'That file could not be attached.');
     } finally { setBusy(false); }
-  };
-
-  /** A fresh link, at the moment somebody clicks. */
-  const openReceiptDoc = async (forJobId: string, ref: string) => {
-    try {
-      const res = await fetch(
-        `${API}/jobs/${encodeURIComponent(forJobId)}/receipt-file?ref=${encodeURIComponent(ref)}`,
-        { headers: await authedHeaders() },
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success || !data?.url) {
-        toast.error(data?.error || 'That file could not be opened.');
-        return;
-      }
-      window.open(String(data.url), '_blank', 'noopener');
-    } catch (err: any) {
-      toast.error(err?.message || 'That file could not be opened.');
-    }
   };
 
   const [splitRows, setSplitRows] = useState<Array<{ jobId: string; amount: string }>>([]);
@@ -901,6 +839,23 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
               value={receipt.tax} onChange={(e) => setReceipt({ ...receipt, tax: e.target.value })} />
             <input className={INPUT} placeholder="Receipt / invoice no."
               value={receipt.invoiceNumber} onChange={(e) => setReceipt({ ...receipt, invoiceNumber: e.target.value })} />
+            {/* CHECKED WHILE THE PAPER IS STILL IN THEIR HAND. Eric,
+                2026-12-12: *"reciept scanned in higher that it really is"*.
+                The reading suggests all three figures, so when the two
+                printed lines do not make the total it is said here rather
+                than found at the end of the month. It never blocks the save —
+                see `printedLinesTotal`. */}
+            {(() => {
+              const sum = printedLinesTotal(receipt.subtotal, receipt.tax, receipt.totalCost);
+              if (sum == null) return null;
+              return (
+                <button type="button"
+                  onClick={() => setReceipt({ ...receipt, totalCost: String(sum) })}
+                  className="sm:col-span-2 text-left text-xs text-amber-300/90 underline decoration-dotted">
+                  Subtotal and tax make {money(sum)}, not {money(Number(receipt.totalCost) || 0)} — tap to use {money(sum)}.
+                </button>
+              );
+            })()}
             <input className={INPUT} placeholder="Paid by"
               value={receipt.paidBy} onChange={(e) => setReceipt({ ...receipt, paidBy: e.target.value })} />
             <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer">
@@ -1098,132 +1053,7 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
         {purchases.length === 0 && !showReceipt && <p className="text-sm text-zinc-500">No receipts yet.</p>}
         <div className="space-y-2">
           {purchases.map((p) => (
-            <div key={p.id} className="bg-[#0A0A0A] border border-zinc-800 rounded-lg p-3 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm text-white font-medium truncate">
-                  {p.vendor}
-                  {/* Marked on the row itself, not only in the total. A credit
-                      that reads like every other line is how one gets counted
-                      twice at the end of the month. */}
-                  {isCredit(p as any) && (
-                    <span className="ml-2 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                      credit
-                    </span>
-                  )}
-                </p>
-                <p className="text-xs text-zinc-500">{p.date}{p.description ? ` · ${p.description}` : ''}{p.paidBy ? ` · paid by ${p.paidBy}` : ''}</p>
-                {/*
-                  SAID ON THE ROW, because the figure beside it is a share and
-                  not the ticket. Without this the line reads as a $120 dump
-                  run, and the next person to compare it against the paper
-                  finds $360 and no explanation.
-                */}
-                {p.splitOf && (
-                  <p className="text-xs text-amber-300/90">
-                    {money(p.totalCost)} of a {money(p.splitOf.receiptTotal)}
-                    {' '}{isCredit(p as any) ? 'credit' : 'receipt'}
-                    {' '}split across {p.splitOf.jobIds.length} jobs
-                  </p>
-                )}
-                {/* The documents, opened through a link minted on the click —
-                    the record holds a ref and never a url. */}
-                {p.documents?.length ? (
-                  <div className="flex flex-wrap gap-2 mt-1">
-                    {p.documents.map((d) => (
-                      <button key={d.ref} onClick={() => void openReceiptDoc(p.jobId || jobId, d.ref)}
-                        className="text-xs text-sky-300 underline decoration-dotted">
-                        {d.name}
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-                {/* `receiptUrls` when it is there, falling back to the single
-                    `receiptUrl` every row written before today has. */}
-                {(() => {
-                  const shots = p.receiptUrls?.length ? p.receiptUrls : (p.receiptUrl ? [p.receiptUrl] : []);
-                  if (!shots.length) return null;
-                  return (
-                    <div className="flex flex-wrap items-center gap-2 mt-1">
-                      {shots.map((url, i) => (
-                        <a key={url} href={url} target="_blank" rel="noreferrer" title={`Photo ${i + 1} of ${shots.length}`}>
-                          <img src={url} alt={`Receipt photo ${i + 1}`}
-                            className="h-12 w-12 rounded border border-zinc-700 object-cover hover:border-[#ea580c] transition" />
-                        </a>
-                      ))}
-                    </div>
-                  );
-                })()}
-                {/* ─── Correcting one that is already recorded ─────────────
-                    Eric, 2026-12-09: *"the reciept 11780 in micheals job is a
-                    credit we need a way to make sure this is added
-                    correctly"*. The reader has told a return from a purchase
-                    since the 8th, but a receipt already in the job had only a
-                    bin beside it — and deleting a supplier's receipt to retype
-                    it loses the photograph, the invoice number and who paid.
-                    So it is corrected in place, and the job's figures move
-                    with it. */}
-                {fixing === p.id && (
-                  <div className="mt-3 space-y-2 rounded-lg border border-zinc-700 bg-[#111] p-3">
-                    <div className="flex flex-wrap gap-2">
-                      {(['purchase', 'credit'] as const).map((k) => (
-                        <button
-                          key={k}
-                          onClick={() => setFix((f) => ({ ...f, kind: k }))}
-                          className={`px-3 py-2 rounded-lg text-xs font-semibold border transition ${
-                            fix.kind === k
-                              ? k === 'credit'
-                                ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
-                                : 'border-[#ea580c] bg-[#ea580c]/15 text-orange-200'
-                              : 'border-zinc-700 text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          {k === 'credit' ? 'Credit / return' : 'Purchase'}
-                        </button>
-                      ))}
-                    </div>
-                    {fix.kind === 'credit' && (
-                      <p className="text-xs text-emerald-300/90">
-                        This comes off what the job has spent. Enter the amount as a positive number.
-                      </p>
-                    )}
-                    <div className="grid grid-cols-2 gap-2">
-                      <input className={INPUT} placeholder={fix.kind === 'credit' ? 'Credited by' : 'Bought from'}
-                        value={fix.vendor} onChange={(e) => setFix((f) => ({ ...f, vendor: e.target.value }))} />
-                      <input className={INPUT} type="number" min="0" step="0.01" inputMode="decimal"
-                        placeholder="Amount"
-                        value={fix.amount} onChange={(e) => setFix((f) => ({ ...f, amount: e.target.value }))} />
-                      <input className={INPUT} type="date" value={fix.date}
-                        onChange={(e) => setFix((f) => ({ ...f, date: e.target.value }))} />
-                      <input className={INPUT} placeholder="What it was for"
-                        value={fix.description} onChange={(e) => setFix((f) => ({ ...f, description: e.target.value }))} />
-                    </div>
-                    <div className="flex items-center justify-end gap-2">
-                      <button onClick={() => setFixing(null)}
-                        className="px-3 py-2 rounded-lg bg-zinc-800 text-zinc-300 text-xs font-semibold">
-                        Cancel
-                      </button>
-                      <button onClick={() => saveFix(p)}
-                        className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
-                        Save correction
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-sm text-white">{money(p.totalCost)}</span>
-                <button onClick={() => (fixing === p.id ? setFixing(null) : beginFix(p))}
-                  title="Correct this receipt"
-                  className="p-2 rounded-lg bg-zinc-800 hover:bg-[#ea580c]/30 text-zinc-400 hover:text-orange-300">
-                  <Pencil className="w-4 h-4" />
-                </button>
-                <button onClick={() => { jobFinancialService.deletePurchase(jobId, p.id); reload(); }}
-                  title="Remove"
-                  className="p-2 rounded-lg bg-zinc-800 hover:bg-red-600/30 text-zinc-400 hover:text-red-300">
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+            <JobReceiptRow key={p.id} purchase={p} fallbackJobId={jobId} onChanged={reload} />
           ))}
         </div>
       </div>
