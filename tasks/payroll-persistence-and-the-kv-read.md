@@ -53,14 +53,14 @@ only, in `time-tracking.tsx` beside the fortnight routes.
   not from the browser's `periodPay` estimate. A figure a screen invents is
   not a payment record.
 
-- [ ] A1. `payrollRuns.ts` — the record, the status ladder (reusing
+- [x] A1. `payrollRuns.ts` — the record, the status ladder (reusing
       `payrollStage`), and the gross from approved entries. Pure, so it can be
       tested.
-- [ ] A2. `GET /payroll-runs` and `POST /payroll-runs/:start`, admin-only.
-- [ ] A3. The fortnight approval writes the run's `approved` status.
-- [ ] A4. `HREmployeeHub` reads and writes runs through those routes;
+- [x] A2. `GET /payroll-runs` and `POST /payroll-runs/:start`, admin-only.
+- [x] A3. The fortnight approval writes the run's `approved` status.
+- [x] A4. `HREmployeeHub` reads and writes runs through those routes;
       `saveDual('hr_payroll')` and `SEED_PAYROLL` go.
-- [ ] A5. Tests: the ladder refuses to go backwards, a period has exactly one
+- [x] A5. Tests: the ladder refuses to go backwards, a period has exactly one
       run, gross comes from approved hours only.
 
 Nothing to migrate — `hr_payroll` is empty in production.
@@ -104,10 +104,10 @@ first read after this ships, because from then on both copies agree. A
 resurrected row is visible and deletable; a silently dropped employee and
 their pay rate is neither.
 
-- [ ] B1. `loadFromDatabase` asks `/kv/get?key=…`.
-- [ ] B2. `reconcile(server, local)` in `database.ts`, used by `loadDual`.
-- [ ] B3. Write the union back when it differs from what the server had.
-- [ ] B4. Tests: a local-only row survives; a shared row takes the server's
+- [x] B1. `loadFromDatabase` asks `/kv/get?key=…`.
+- [x] B2. `reconcile(server, local)` in `database.ts`, used by `loadDual`.
+- [x] B3. Write the union back when it differs from what the server had.
+- [x] B4. Tests: a local-only row survives; a shared row takes the server's
       version; objects prefer the server; an empty server array does not wipe
       a local list; a 404 or a dead host still falls back to localStorage
       exactly as now.
@@ -122,4 +122,63 @@ their pay rate is neither.
 
 ## Review
 
-_(to be filled in when the items are done)_
+Both done, committed as `8948f17ce`, pushed on `session/biweekly-approvals`.
+**B5 is half done**: `npm run precommit` passes — 5714 tests, typecheck at
+baseline (app 275, server 82), smoke 393 rendered / 0 threw — but the server
+deploy is still blocked by the auto-mode permission classifier, so nothing is
+live and nothing is merged to main.
+
+### The near miss, worth writing down
+
+Splitting `reconcileLoaded` out of `database.ts`, `readLocalValue` was moved
+but not exported. TypeScript called it **one** error above baseline; the
+browser called it a dead module graph, because `database.ts` is imported
+eagerly — **every page in the app rendered nothing.**
+
+Two habits caught it, and neither was "it compiles":
+
+- the typecheck is measured against a KNOWN BASELINE, so 276 against 275 was
+  the whole signal. A pass/fail check would have said nothing.
+- smoke asserts a page RENDERS. It reported "nothing reported from any page,
+  including pages tried one at a time" and named the likely cause. The first
+  read of that was "a stale dev server" — wrong, and the harness was right.
+
+### Three existing tests moved with the behaviour
+
+Not worked around, which is the distinction that matters:
+
+- `rosterMerge`'s "payroll needs no removal list" asserted that `setPayroll`
+  is called at least three times. The browser no longer touches a run at all,
+  so it now asserts the stronger thing — the screen never writes a run status
+  or persists `hr_payroll`, and a move goes through the route.
+- two tests pinned `localDayStamp`'s source text and now assert the invariant
+  at its new home in `payPeriod.ts`.
+- one assertion of my own from the fortnight work pinned
+  `const span = payPeriodOf(periodKey)` in the screen. A run became a server
+  record an hour later, so it asserts that the screen invents no period, id or
+  total instead.
+
+### A known edge, asserted rather than left to be found
+
+`rowKeyOf` gives a row ONE identity — id, else email, else name. A server row
+carrying an id and a browser row carrying only an email do not match, so that
+person appears **twice** after the first reconciled load. Left that way
+deliberately: matching across several fields here would be a second opinion
+about what makes two rows the same person, and `mergeRoster` has the first.
+`HREmployeeHub` sets an id on every row it creates, so it takes a row
+hand-typed before ids were consistent. A visible duplicate can be deleted; a
+silently dropped pay rate cannot.
+
+### Still open
+
+- The `_anonymous` orphans: `branding_profile_permanent_anonymous`,
+  `company_branding_profile_anonymous`,
+  `company_branding_profile_backup_anonymous`, `company_data_backup_anonymous`
+  (501 KB each) and `media_library_items_anonymous` (187 KB). No account can
+  read them back — `_anonymous` matches nobody's user id. Deleting production
+  rows is Eric's call and needs no deciding today.
+- Per-person roster writes, still on `found-not-fixed.md`.
+- The first reconciled load is the one that matters. Worth Eric opening the HR
+  hub once after this deploys and checking the roster looks right, because
+  that load is when a browser-only row is pushed up.
+
