@@ -190,6 +190,15 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
   const [period, setPeriod] = useState<any>(null);
   const [periodBusy, setPeriodBusy] = useState(false);
   const [approvingPeriod, setApprovingPeriod] = useState(false);
+  /* Whose days are open. One at a time: five people expanded is a wall, and
+     the summary line is what Eric reads first. */
+  const [openPerson, setOpenPerson] = useState<string | null>(null);
+  /* The jobs hours may be attached to, quoted ones included. */
+  const [jobOptions, setJobOptions] = useState<any[]>([]);
+  const [assigningShift, setAssigningShift] = useState<string | null>(null);
+  const [assignJobId, setAssignJobId] = useState('');
+  const [assignHours, setAssignHours] = useState('');
+  const [assignBusy, setAssignBusy] = useState(false);
   /* Pending requests, counted here so the badge shows from any tab — a request
      nobody sees is a technician who does not know if they have the day. */
   const [pendingTimeOff, setPendingTimeOff] = useState(0);
@@ -562,6 +571,79 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
   }
 
   useEffect(() => { if (tab === 'payroll') void loadRuns(); }, [tab]);
+
+  /**
+   * THE JOBS HOURS MAY GO TO.
+   *
+   * Eric, 2026-12-13: *"any quoted or approved jobs should show in that i can
+   * attach hours too"*. Wider than the crew's own list on purpose — the office
+   * reconciling a fortnight needs every job, a technician needs theirs.
+   */
+  async function loadBillableJobs() {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) return;
+      const res = await fetch(`${TIME_API(projectId)}/billable-jobs`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || `Time tracking responded ${res.status}`);
+      setJobOptions(Array.isArray(json.jobs) ? json.jobs : []);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not read the job list.');
+    }
+  }
+
+  useEffect(() => { if (tab === 'payroll') void loadBillableJobs(); }, [tab]);
+
+  /**
+   * Put some of a day's hours on a job.
+   *
+   * Through `PATCH /entries/:id/allocations`, which is the route the week grid
+   * and the portal already use — the same sum check, the same refusals, and
+   * the same withdrawal from payroll when a split changes under a submission.
+   * The existing split is sent back with the new line appended, because that
+   * route takes the whole split rather than a delta.
+   *
+   * Choosing a QUOTED job activates it, server-side. The option says so before
+   * it is chosen.
+   */
+  async function attachHours(shift: any) {
+    const hours = Number(assignHours);
+    if (!assignJobId) { toast.error('Pick a job first.'); return; }
+    if (!Number.isFinite(hours) || hours <= 0) { toast.error('How many hours?'); return; }
+    setAssignBusy(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Sign in again to do this.');
+      const existing = (shift.jobs || [])
+        .filter((j: any) => j.jobId)
+        .map((j: any) => ({ workOrderId: j.jobId, hours: j.hours, note: j.note || '' }));
+      const res = await fetch(`${TIME_API(projectId)}/entries/${encodeURIComponent(shift.id)}/allocations`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ allocations: [...existing, { workOrderId: assignJobId, hours }] }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || `Time tracking responded ${res.status}`);
+      const chosen = jobOptions.find(j => j.id === assignJobId);
+      toast.success(
+        `${hours}h on ${chosen?.title || 'the job'}`
+        + (chosen?.state === 'quoted' ? ' — and that job is active now.' : '.'),
+      );
+      setAssigningShift(null);
+      setAssignJobId('');
+      setAssignHours('');
+      await Promise.all([loadPeriod(periodKey), loadBillableJobs(), loadSheet()]);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not put those hours on a job.');
+    } finally {
+      setAssignBusy(false);
+    }
+  }
 
   /**
    * Create the fortnight's run, or move it one rung.
@@ -1262,18 +1344,128 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
 
                   {period.employees?.length > 0 ? (
                     <div className="mt-4 space-y-1.5">
-                      {period.employees.map((row: any) => (
-                        <div key={row.employeeId || row.employeeName}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2"
-                          style={{ background: '#0d0d0d' }}>
-                          <span className="text-sm font-bold text-white">{row.employeeName}</span>
-                          <span className="text-xs text-gray-400 tabular-nums">
-                            {row.totalHours}h · {row.shifts?.length || 0} shift{row.shifts?.length === 1 ? '' : 's'}
-                            {row.approvedHours > 0 && ` · ${row.approvedHours}h approved`}
-                            {row.heldHours > 0 && ` · ${row.heldHours}h held`}
-                          </span>
+                      {period.employees.map((row: any) => {
+                        const key = String(row.employeeId || row.employeeName);
+                        const open = openPerson === key;
+                        return (
+                        <div key={key} className="rounded-xl" style={{ background: '#0d0d0d' }}>
+                          <button
+                            onClick={() => setOpenPerson(open ? null : key)}
+                            className="flex w-full flex-wrap items-center justify-between gap-2 px-3 py-2 text-left"
+                          >
+                            <span className="flex items-center gap-1.5 text-sm font-bold text-white">
+                              {open ? <ChevronUp className="h-3.5 w-3.5 text-gray-500" /> : <ChevronDown className="h-3.5 w-3.5 text-gray-500" />}
+                              {row.employeeName}
+                            </span>
+                            <span className="text-xs text-gray-400 tabular-nums">
+                              {row.totalHours}h · {row.shifts?.length || 0} shift{row.shifts?.length === 1 ? '' : 's'}
+                              {row.approvedHours > 0 && ` · ${row.approvedHours}h approved`}
+                              {row.heldHours > 0 && ` · ${row.heldHours}h held`}
+                              {row.unallocatedHours > 0 && ` · ${row.unallocatedHours}h on no job`}
+                            </span>
+                          </button>
+
+                          {/* THE DAYS, AND WHAT THEY WENT TO. A row saying
+                              "16h · 2 shifts" is not something anybody can
+                              approve. */}
+                          {open && (
+                            <div className="border-t px-3 py-2" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+                              {(row.shifts || []).map((shift: any) => (
+                                <div key={shift.id} className="py-1.5">
+                                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                    <span className="text-xs font-bold text-gray-200 tabular-nums">
+                                      {shift.day} · {shift.totalHours}h
+                                    </span>
+                                    <span className="text-[10px] font-black uppercase tracking-wide">
+                                      {shift.needsReview ? <span className="text-amber-400">held</span>
+                                        : shift.approved ? <span className="text-green-400">approved</span>
+                                          : shift.submittedToPayroll ? <span className="text-blue-300">sent</span>
+                                            : <span className="text-gray-500">waiting</span>}
+                                    </span>
+                                  </div>
+
+                                  {(shift.jobs || []).map((line: any, i: number) => (
+                                    <div key={`${shift.id}-${line.jobId || 'none'}-${i}`}
+                                      className="flex flex-wrap items-baseline justify-between gap-2 pl-3 text-[11px]">
+                                      <span className={line.unassigned ? 'text-amber-400' : 'text-gray-400'}>
+                                        {line.title}{line.customer ? ` · ${line.customer}` : ''}
+                                      </span>
+                                      <span className={`tabular-nums ${line.unassigned ? 'text-amber-400' : 'text-gray-500'}`}>
+                                        {line.hours}h
+                                      </span>
+                                    </div>
+                                  ))}
+
+                                  {/* Attaching hours to a job, which is the
+                                      other half of being able to approve. */}
+                                  {!shift.approved && (
+                                    assigningShift === shift.id ? (
+                                      <div className="mt-1.5 flex flex-wrap items-end gap-2 pl-3">
+                                        <label className="text-[11px] text-gray-400">
+                                          <span className="mb-1 block">Job</span>
+                                          <select
+                                            value={assignJobId}
+                                            onChange={e => setAssignJobId(e.target.value)}
+                                            className="rounded-lg px-2 py-1.5 text-xs text-white"
+                                            style={{ background: '#111', border: '1px solid rgba(255,255,255,0.12)' }}
+                                          >
+                                            <option value="">Pick a job…</option>
+                                            {jobOptions.map(j => (
+                                              <option key={j.id} value={j.id}>
+                                                {j.title}{j.customer ? ` · ${j.customer}` : ''}
+                                                {j.state === 'quoted' ? ' — quoted, will go active' : ''}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </label>
+                                        <label className="text-[11px] text-gray-400">
+                                          <span className="mb-1 block">Hours</span>
+                                          <input
+                                            type="number" min="0.25" step="0.25"
+                                            value={assignHours}
+                                            onChange={e => setAssignHours(e.target.value)}
+                                            className="w-20 rounded-lg px-2 py-1.5 text-xs text-white"
+                                            style={{ background: '#111', border: '1px solid rgba(255,255,255,0.12)' }}
+                                          />
+                                        </label>
+                                        <button
+                                          onClick={() => void attachHours(shift)}
+                                          disabled={assignBusy}
+                                          className="rounded-lg px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40"
+                                          style={{ background: 'linear-gradient(135deg,#ea580c,#c2410c)' }}
+                                        >
+                                          {assignBusy ? 'Saving…' : 'Attach'}
+                                        </button>
+                                        <button
+                                          onClick={() => { setAssigningShift(null); setAssignJobId(''); setAssignHours(''); }}
+                                          className="text-xs text-gray-500"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        onClick={() => {
+                                          setAssigningShift(shift.id);
+                                          setAssignJobId('');
+                                          /* Defaulted to what is not on a job
+                                             yet, which is the hours this
+                                             control exists to place. */
+                                          setAssignHours(String(shift.unallocatedHours > 0 ? shift.unallocatedHours : shift.totalHours));
+                                        }}
+                                        className="mt-1 pl-3 text-[11px] font-bold text-orange-400"
+                                      >
+                                        + Put hours on a job
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : (
                     <p className="mt-4 text-xs text-gray-500">No hours were worked in this fortnight.</p>

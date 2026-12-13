@@ -17,6 +17,10 @@ import {
   localDay, payPeriodOf, shiftPayPeriod, payPeriodLabel, isInPayPeriod,
   type PayPeriod,
 } from "./payPeriod.ts";
+/* Which jobs may carry hours, and what happens to a quoted one when they do. */
+import { billableJobsFrom, workRequestFromQuotedJob, type BillableJob } from "./billableJobs.ts";
+import { activateJobFromHours } from "./jobActivation.ts";
+
 /* A payroll run is a server record now, not a figure in a browser. */
 import {
   runKeyFor, canAdvance, isRunStatus, buildRunLines, PAYROLL_STAGES,
@@ -489,6 +493,27 @@ async function permittedJobsFor(c: any, employeeId: string): Promise<Map<string,
     const mine = assignedToEmployee(r, employee, c.get("actor")) || bookedJobIds.has(String(r.id));
     if (c.get("admin") || mine) permitted.set(String(r.id), r);
   }
+
+  /*
+   * AND, FOR AN ADMINISTRATOR, THE QUOTED JOBS.
+   *
+   * Eric, 2026-12-13: *"any quoted or approved jobs should show in that i can
+   * attach hours too"*. Five of the thirteen quoted jobs have no work request
+   * at all, so they are in no `allWorkRequests()` answer and were refused with
+   * "not assigned to you" — the job record is built when the hours land, by
+   * `promoteQuotedJobs`.
+   *
+   * An EMPLOYEE is unaffected. Their list is still the jobs assigned to or
+   * booked for them, which is what Eric asked for on 2026-12-05 after seven
+   * `pending` work orders belonging to nobody showed up in the crew's portal.
+   */
+  if (c.get("admin")) {
+    for (const job of await billableJobs()) {
+      if (permitted.has(job.id)) continue;
+      permitted.set(job.id, { id: job.id, title: job.title, customerName: job.customer, quoted: true });
+    }
+  }
+
   return permitted;
 }
 
@@ -1537,6 +1562,8 @@ timeTrackingRouter.patch("/entries/:id/allocations", async (c) => {
       ...(entry.submittedToPayroll ? { submittedToPayroll: false, payrollStatus: "withdrawn", withdrawnAt: now } : {}),
     };
     await kv.set(await historyKeyFor(entry), updated);
+    /* The hours are saved; a quoted job they landed on becomes a live job. */
+    await promoteQuotedJobs(c, cleaned);
 
     return c.json({
       success: true,
@@ -1840,6 +1867,9 @@ timeTrackingRouter.post("/entries/manual", async (c) => {
     };
 
     await kv.set(`time_entry_history:${employeeId}:${dateKey}:${entry.id}`, entry);
+    /* Same as the allocations route: the day is saved, so a quoted job these
+       hours landed on becomes a live job. */
+    await promoteQuotedJobs(c, entry.allocations || []);
     console.log(
       `[time] ${actor} entered ${totalHours}h by hand for ${employee.name || employeeId} on ${dateKey}`
       + `${workRequestId ? ` against ${workRequestId}` : ""}`,
@@ -2293,6 +2323,47 @@ timeTrackingRouter.post("/entries/:id/approve", async (c) => {
  * and the day, so there is something to go and fix.
  */
 
+/**
+ * WHAT A SHIFT'S HOURS WENT TO.
+ *
+ * Eric, 2026-12-13: *"the time should also break down per person so i can see
+ * and approve"*. A row saying `16h · 2 shifts` is not something anybody can
+ * approve: it does not say which days, and it does not say which jobs.
+ *
+ * The title comes off the ALLOCATION, which `cleanAllocations` stamped with
+ * `workOrderTitle` when the split was made. That is deliberate — it is what
+ * the job was called when the hours were booked, and a job renamed since
+ * should not silently rewrite what Eric approved. The customer is resolved
+ * from the current records, because that is a fact about the job rather than
+ * about the booking.
+ *
+ * HOURS ON NO JOB GET A LINE OF THEIR OWN rather than being left for the
+ * reader to work out by subtraction. "14h, of which 6h on no job" is the
+ * thing to see before approving; a total that quietly disagrees with the job
+ * lines under it is how an unsplit day gets paid.
+ */
+function jobLinesFor(entry: any, customerById: Map<string, string>): any[] {
+  const rows = Array.isArray(entry?.allocations) ? entry.allocations : [];
+  const lines = rows
+    .filter((a: any) => Number(a?.hours) > 0)
+    .map((a: any) => {
+      const jobId = String(a?.workOrderId || "");
+      return {
+        jobId,
+        title: String(a?.workOrderTitle || "").trim() || "Work order",
+        customer: customerById.get(jobId) || "",
+        hours: Math.round((Number(a.hours) || 0) * 100) / 100,
+        note: String(a?.note || ""),
+      };
+    });
+
+  const unassigned = unallocatedOf(entry);
+  if (unassigned > 0.01) {
+    lines.push({ jobId: "", title: "Not on a job yet", customer: "", hours: unassigned, unassigned: true });
+  }
+  return lines;
+}
+
 /** Every entry whose shift falls inside this period, counted once each. */
 async function entriesInPayPeriod(period: PayPeriod): Promise<any[]> {
   const all = oneRowPerEntry((await kv.getByPrefix("time_entry_history:")) || []);
@@ -2311,7 +2382,7 @@ async function entriesInPayPeriod(period: PayPeriod): Promise<any[]> {
  * job. Both are recoverable, both have a screen that fixes them, and neither
  * is visible from a total.
  */
-function summarisePayPeriod(period: PayPeriod, entries: any[]) {
+function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map<string, string> = new Map()) {
   const byEmployee = new Map<string, any>();
   const blockers: any[] = [];
 
@@ -2370,6 +2441,8 @@ function summarisePayPeriod(period: PayPeriod, entries: any[]) {
       approved: Boolean(e?.approved),
       submittedToPayroll: Boolean(e?.submittedToPayroll),
       needsReview: held,
+      /* The days and the jobs behind the number — see jobLinesFor. */
+      jobs: jobLinesFor(e, customerById),
     });
   }
 
@@ -2417,7 +2490,7 @@ timeTrackingRouter.get("/pay-periods/:start", async (c) => {
   try {
     const period = payPeriodOf(String(c.req.param("start") || ""));
     const entries = await entriesInPayPeriod(period);
-    return c.json({ success: true, ...summarisePayPeriod(period, entries) });
+    return c.json({ success: true, ...summarisePayPeriod(period, entries, await jobCustomers()) });
   } catch (error) {
     console.error("Error reading pay period:", error);
     return c.json({ success: false, error: String(error) }, 500);
@@ -2443,7 +2516,8 @@ timeTrackingRouter.post("/pay-periods/:start/approve", async (c) => {
   try {
     const period = payPeriodOf(String(c.req.param("start") || ""));
     const entries = await entriesInPayPeriod(period);
-    const summary = summarisePayPeriod(period, entries);
+    const customers = await jobCustomers();
+    const summary = summarisePayPeriod(period, entries, customers);
 
     if (summary.blockers.length > 0) {
       return c.json({
@@ -2488,7 +2562,7 @@ timeTrackingRouter.post("/pay-periods/:start/approve", async (c) => {
     await markRunApproved(period, String(c.get("actor")?.email || ""));
 
     /* Re-read, so the screen is told what IS rather than what was asked for. */
-    const after = summarisePayPeriod(period, await entriesInPayPeriod(period));
+    const after = summarisePayPeriod(period, await entriesInPayPeriod(period), customers);
     return c.json({
       success: failed.length === 0,
       approvedCount: approved,
@@ -2502,6 +2576,116 @@ timeTrackingRouter.post("/pay-periods/:start/approve", async (c) => {
     return c.json({ success: false, error: String(error) }, 500);
   }
 });
+
+/**
+ * THE JOBS ERIC MAY BOOK HOURS AGAINST.
+ *
+ * Eric, 2026-12-13: *"any quoted or approved jobs should show in that i can
+ * attach hours too"*.
+ *
+ * Administrator only, and deliberately WIDER than `/my-work-orders`, which a
+ * crew member reads. Eric narrowed that one on 2026-12-05 — *"scope it to
+ * jobs assigned to me"* — after it showed eight work orders, seven of them
+ * `pending` and belonging to nobody. The office reconciling a fortnight needs
+ * every job; a technician punching in needs their own. Two audiences, two
+ * lists, and this is the office's.
+ *
+ * `billableJobsFrom` decides what is in it. The pipeline records come in with
+ * the id from their KEY as well as their body, because five of the thirteen
+ * quoted jobs in production carry `workRequestId: null` while the key has had
+ * the id all along.
+ */
+/** The pipeline records, with the id their KEY carries. */
+async function pipelineRows(): Promise<{ keyId: string; item: any }[]> {
+  const keys = (await kv.getKeysByPrefix("pipeline_").catch(() => [])) as string[];
+  const rows = await Promise.all(
+    keys.map(async (key) => ({
+      keyId: key.slice("pipeline_".length),
+      item: await kv.get(key).catch(() => null),
+    })),
+  );
+  return rows.filter((row) => row.item);
+}
+
+/** Every job an administrator may book hours against, quoted ones included. */
+async function billableJobs(): Promise<BillableJob[]> {
+  return billableJobsFrom(await allWorkRequests(), await pipelineRows());
+}
+
+/**
+ * Job id -> customer name, for naming the jobs a fortnight's hours went to.
+ *
+ * Built from the work requests AND the pipeline, because hours can sit against
+ * a job that has since been finished (so it is out of `allWorkRequests`) or
+ * one that only ever existed as a quote.
+ */
+async function jobCustomers(): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const r of await allWorkRequests()) {
+    const name = workRequestCustomer(r);
+    if (r?.id && name) out.set(String(r.id), name);
+  }
+  for (const { keyId, item } of await pipelineRows()) {
+    const id = String(item?.id || item?.workRequestId || keyId);
+    const name = String(item?.customerName || "").trim();
+    if (id && name && !out.has(id)) out.set(id, name);
+  }
+  return out;
+}
+
+timeTrackingRouter.get("/billable-jobs", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    return c.json({ success: true, jobs: await billableJobs() });
+  } catch (error) {
+    console.error("Error listing billable jobs:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * HOURS ON A QUOTED JOB MAKE IT A LIVE JOB.
+ *
+ * Eric, 2026-12-13: *"this should move them to billable and active"*.
+ *
+ * Called AFTER the allocation has been written, never before: a split that
+ * the server went on to refuse must not leave a quote promoted to a job
+ * behind it. Both allocation writers call it, and
+ * `tests/billableJobs.test.ts` asserts that they both still do.
+ *
+ * Failures are logged and swallowed. The hours are already saved by this
+ * point, and telling Eric his timesheet edit failed because a status did not
+ * move would be a lie about the thing he actually did.
+ */
+async function promoteQuotedJobs(c: any, cleaned: any[]): Promise<void> {
+  const ids = [...new Set((cleaned || []).map((a: any) => String(a?.workOrderId || "")).filter(Boolean))];
+  if (ids.length === 0) return;
+  try {
+    const jobs = await billableJobs();
+    const rows = await pipelineRows();
+    const actor = String(c.get("actor")?.email || "");
+    for (const id of ids) {
+      const job = jobs.find((j) => j.id === id);
+      /* Only a quoted one. An active job is already where this would put it,
+         and `advanceJobToActive` would refuse it anyway. */
+      if (!job || job.state !== "quoted") continue;
+      const item = rows.find((r) => String(r.item?.id || r.item?.workRequestId || r.keyId) === id)?.item || null;
+      const outcome = await activateJobFromHours(id, {
+        record: workRequestFromQuotedJob(job, item, new Date().toISOString(), actor),
+        actor,
+      });
+      if (outcome.moved || outcome.created) {
+        console.log(
+          `[time] ${id} (${job.title}) is active: hours were booked against a quoted job`
+          + `${outcome.created ? ", and its job record was opened" : ""}`,
+        );
+      }
+    }
+  } catch (error) {
+    console.error("Hours were saved but a quoted job was not activated:", error);
+  }
+}
 
 /**
  * -- THE RUN -----------------------------------------------------------------

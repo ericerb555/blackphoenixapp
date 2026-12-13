@@ -96,3 +96,44 @@ export async function advanceJobToActive(
   });
   return { moved: true, to: 'approved', workRequestId: wrId };
 }
+
+/**
+ * HOURS LANDED ON A QUOTED JOB, SO IT IS A LIVE JOB NOW.
+ *
+ * Eric, 2026-12-13: *"this should move them to billable and active"*.
+ *
+ * THIS IS A THIRD WAY A JOB GOES ACTIVE. The other two are a settled deposit
+ * and the office pressing accept. `activatedBy: 'hours'` is stamped so the
+ * three stay tellable apart on the record — a job that went live because
+ * somebody booked time against it is a different story from one that went
+ * live because a customer paid, and in a year somebody will want to know
+ * which.
+ *
+ * IT BUILDS THE JOB RECORD IF THERE IS NONE. Five of the thirteen quoted jobs
+ * have no `wr:` record, and `advanceJobToActive` quite rightly refuses to move
+ * a job that does not exist. So the record is created from the quote first,
+ * carrying the pipeline's own id, and then advanced.
+ *
+ * Forward-only is inherited, not re-stated: a job already assigned, underway,
+ * completed or closed is left exactly where it is.
+ */
+export async function activateJobFromHours(
+  jobId: string,
+  build: { record: any | null; actor: string },
+): Promise<{ moved: boolean; created: boolean; to?: string }> {
+  const id = String(jobId || '').trim();
+  if (!id) return { moved: false, created: false };
+
+  const existing = await kv.get(`wr:${id}`).catch(() => null) as any;
+  let created = false;
+  if (!existing?.id) {
+    if (!build.record) return { moved: false, created: false };
+    await persistWorkRequest({ ...build.record, id });
+    created = true;
+    console.log(`[jobs] ${id}: job record opened because hours were booked against the quote`);
+  }
+
+  const moved = await advanceJobToActive(id, { activatedBy: 'hours' });
+  return { moved: moved.moved, created, to: moved.to };
+}
+
