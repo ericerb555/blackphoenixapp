@@ -130,6 +130,36 @@ test('the OpenAI text rates were checked and are marked so', () => {
   assert.equal(MODEL_PRICES['gpt-4.1-mini'].outputPerMTok, 1.6);
 });
 
+test('gpt-4.1 is priced, and it never swallows gpt-4.1-mini', () => {
+  // Added 2026-12-12 when the receipt reader moved onto it: Eric asked for the
+  // stronger model after a receipt scanned at $45,493 and the invoice numbers
+  // came back empty. Read off the same page as the rest, that day.
+  assert.equal(MODEL_PRICES['gpt-4.1'].inputPerMTok, 2);
+  assert.equal(MODEL_PRICES['gpt-4.1'].outputPerMTok, 8);
+  assert.equal(MODEL_PRICES['gpt-4.1'].verified, true);
+  assert.match(MODEL_PRICES['gpt-4.1'].source, /developers\.openai\.com/);
+  assert.equal(MODEL_PRICES['gpt-4.1'].asOf, '2026-12-12');
+  // The prefix trap again, and this pair is the dangerous one: `gpt-4.1` is a
+  // prefix of every mini id, and the mini rate is five times cheaper.
+  assert.equal(priceFor('gpt-4.1-mini')?.inputPerMTok, 0.4);
+  assert.equal(priceFor('gpt-4.1-mini-2025-04-14')?.inputPerMTok, 0.4);
+  assert.equal(priceFor('gpt-4.1-2025-04-14')?.inputPerMTok, 2);
+  assert.equal(priceFor('gpt-4.1')?.outputPerMTok, 8);
+});
+
+test('a receipt read on the stronger model is about a cent, and recorded as such', () => {
+  // The live rows for this agent are ~5,600 tokens in and 65-520 out, which
+  // on the mini rate came to about a quarter of a cent. This is what Eric is
+  // choosing to spend instead, and it should land near 1.3 cents rather than
+  // somewhere nobody predicted.
+  const cold = estimateCostCents('gpt-4.1', 5655, 300);
+  assert.ok(cold, 'the reader model has to be priceable');
+  assert.ok(cold!.cents > 1 && cold!.cents < 2, `expected about a cent, got ${cold!.cents}`);
+  assert.equal(cold!.verified, true);
+  const mini = estimateCostCents('gpt-4.1-mini', 5655, 300);
+  assert.ok(mini!.cents * 4 < cold!.cents + 0.01, 'the stronger model should cost several times the mini');
+});
+
 test('the two models OpenAI no longer lists stay unverified', () => {
   // gpt-image-1 and dall-e-3 are what this server actually asks for, and
   // neither is on OpenAI's pricing page any more. Marking them verified
