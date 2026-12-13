@@ -301,33 +301,61 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
       "never guess a year from the look of the receipt.",
     ].join("\n");
 
-    const response = await recordedOpenAIFetch(
-      { agent: "receipt-reader", operation: "read a receipt photo" },
-      "https://api.openai.com/v1/chat/completions",
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${openaiApiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "gpt-4.1-mini",
-          messages: [{
-            role: "user",
-            content: [
-              { type: "text", text: prompt },
-              { type: "image_url", image_url: { url: dataUrl, detail: "high" } },
-            ],
-          }],
-          /* Twenty line items with names and prices do not fit in 600. */
-          /* Forty lines with names and prices do not fit in 1500 — a 45k
-             lumber order is exactly the receipt whose detail matters most. */
-          max_tokens: 3000,
-          response_format: { type: "json_object" },
-        }),
-      },
-    );
+    /*
+     * THE STRONGER MODEL READS IT, AND THE CHEAPER ONE IS THE SAFETY NET.
+     *
+     * Eric, 2026-12-12: *"yes use the stronger model for the scanning"*, after
+     * a receipt came in at $45,493 and the invoice numbers and years kept
+     * coming back wrong. gpt-4.1-mini is $0.40/$1.60 per million tokens and
+     * gpt-4.1 is $2.00/$8.00, so a receipt goes from about a quarter of a cent
+     * to about a cent and a quarter. A misread total costs more than that the
+     * first time it lands in a job's costs.
+     *
+     * The fallback is not politeness. A note in `ai-floorplan` and
+     * `ai-blueprint-analysis` records that gpt-4o refuses vision requests
+     * outright on this account while gpt-4.1-mini reads the same image, so a
+     * model being unavailable for VISION specifically is a thing that has
+     * already happened here. If the stronger one fails for any reason, the
+     * one that has been reading these receipts all along still does.
+     *
+     * Each attempt is its own ledger row — the operation names the model — so
+     * the dashboard shows what was actually spent and which model answered,
+     * rather than one row that hides a retry. The kill switch is checked by
+     * `recordedOpenAIFetch` before each call, and a stopped agent THROWS, so
+     * turning the capability off stops both attempts rather than falling
+     * through to the second.
+     */
+    const MODELS = ["gpt-4.1", "gpt-4.1-mini"] as const;
+    let response: Response | null = null;
+    for (const model of MODELS) {
+      const attempt = await recordedOpenAIFetch(
+        { agent: "receipt-reader", operation: `read a receipt photo (${model})` },
+        "https://api.openai.com/v1/chat/completions",
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${openaiApiKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model,
+            messages: [{
+              role: "user",
+              content: [
+                { type: "text", text: prompt },
+                { type: "image_url", image_url: { url: dataUrl, detail: "high" } },
+              ],
+            }],
+            /* Forty lines with names and prices do not fit in 1500 — a 45k
+               lumber order is exactly the receipt whose detail matters most. */
+            max_tokens: 3000,
+            response_format: { type: "json_object" },
+          }),
+        },
+      );
+      if (attempt.ok) { response = attempt; break; }
+      const detail = await attempt.text().catch(() => "");
+      console.log(`[receipt-reader] ${model} upstream ${attempt.status}: ${detail.slice(0, 200)}`);
+    }
 
-    if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      console.log(`[receipt-reader] upstream ${response.status}: ${detail.slice(0, 200)}`);
+    if (!response) {
       return c.json({ success: false, error: "The receipt could not be read." }, 502);
     }
 

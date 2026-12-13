@@ -117,3 +117,23 @@ test('a receipt number can be corrected on a row that lost one', () => {
   assert.match(row, /invoiceNumber: fix\.invoiceNumber\.trim\(\) \|\| undefined,/);
   assert.match(row, /placeholder="Receipt \/ invoice no\."/);
 });
+
+/* ── which model reads it ───────────────────────────────────────────────── */
+
+test('the stronger model reads the receipt, with the cheaper one behind it', () => {
+  const route = read('supabase/functions/server/job-financials.tsx');
+  /* Eric, 2026-12-12: "yes use the stronger model for the scanning". */
+  assert.match(route, /const MODELS = \["gpt-4\.1", "gpt-4\.1-mini"\] as const;/);
+  /* The fallback exists because gpt-4o refuses vision outright on this
+     account — a model being unavailable for vision has happened here. */
+  assert.match(route, /if \(attempt\.ok\) \{ response = attempt; break; \}/);
+  /* Every attempt is its own ledger row, and it names the model, or the
+     dashboard shows one row that hides a retry. */
+  assert.match(route, /operation: `read a receipt photo \(\$\{model\}\)`/);
+  /* No hardcoded model left in the request body. */
+  assert.ok(!/model: "gpt-4\.1-mini"/.test(route), 'the model is pinned in the body again');
+  /* And both are priceable, or the spend ledger goes quiet about the one
+     capability whose cost just went up. */
+  const prices = read('supabase/functions/server/modelPricing.ts');
+  assert.match(prices, /"gpt-4\.1":\s+\{ inputPerMTok: 2,/);
+});

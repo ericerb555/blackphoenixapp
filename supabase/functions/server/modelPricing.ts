@@ -89,6 +89,14 @@ const ANTHROPIC: Record<string, ModelPrice> = {
 const OPENAI_SOURCE = "developers.openai.com/api/docs/pricing, read 2026-11-08";
 const OPENAI_AS_OF = "2026-11-08";
 
+/*
+ * The same page, read again on 2026-12-12 when the receipt reader moved onto
+ * gpt-4.1. The two numbers it already had for gpt-4.1-mini were unchanged on
+ * that reading, which is what makes the new row worth trusting.
+ */
+const OPENAI_SOURCE_DEC = "developers.openai.com/api/docs/pricing, read 2026-12-12";
+const OPENAI_AS_OF_DEC = "2026-12-12";
+
 /**
  * The image models OpenAI currently publishes, which are NOT the ones this
  * server asks for. See `RETIRED_IMAGE` below.
@@ -148,6 +156,10 @@ const OPENAI: Record<string, ModelPrice> = {
   "gpt-4o":       { inputPerMTok: 2.5,  outputPerMTok: 10,  verified: true, source: OPENAI_SOURCE, asOf: OPENAI_AS_OF },
   "gpt-4o-mini":  { inputPerMTok: 0.15, outputPerMTok: 0.6, verified: true, source: OPENAI_SOURCE, asOf: OPENAI_AS_OF },
   "gpt-4.1-mini": { inputPerMTok: 0.4,  outputPerMTok: 1.6, verified: true, source: OPENAI_SOURCE, asOf: OPENAI_AS_OF },
+  /* The receipt reader's model since 2026-12-12. Longest-prefix matching in
+     `priceFor` keeps `gpt-4.1-mini-2025-04-14` on the mini rate above — the
+     shorter key here can never swallow it. */
+  "gpt-4.1":      { inputPerMTok: 2,    outputPerMTok: 8,   verified: true, source: OPENAI_SOURCE_DEC, asOf: OPENAI_AS_OF_DEC },
   ...OPENAI_IMAGE,
   ...RETIRED_IMAGE,
 };
