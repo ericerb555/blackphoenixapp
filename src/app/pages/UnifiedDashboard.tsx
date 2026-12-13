@@ -27,7 +27,8 @@ import { toast } from 'sonner';
 import { LineChart, Line, AreaChart, Area, ResponsiveContainer, XAxis, YAxis, Tooltip } from 'recharts';
 
 import AdminAlertsPanel from '../components/AdminAlertsPanel';
-import UnconfirmedPaymentsBanner from '../components/payments/UnconfirmedPaymentsBanner';
+import UnconfirmedPaymentsBanner from '../components/payments/UnconfirmedPaymentsBanner';
+
 import NeedsYouPanel from '../components/owner/NeedsYouPanel';
 import DealPublisher from '../components/DealPublisher';
 import TechRosterManager from '../components/TechRosterManager';
@@ -36,6 +37,7 @@ import AutomationOverviewPanel from '../components/owner/AutomationOverviewPanel
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import MasterScheduling from './MasterScheduling';
 import UnifiedDashboardMobile from './UnifiedDashboardMobile';
+import { searchModules } from '../lib/moduleSearch';
 import CommandCenterHome from './CommandCenterHome';
 import { loadBrandingWithFallback } from '../utils/loadPublicBranding';
 import ServerDeploymentGuide from '../components/ServerDeploymentGuide';
@@ -785,18 +787,20 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
     }
   ];
 
-  // Filter modules based on search
-  const getFilteredModules = (modules: ModuleCard[]) => {
-    if (!searchQuery) return modules;
-    const query = searchQuery.toLowerCase();
-    return modules.filter(module =>
-      module.label.toLowerCase().includes(query) ||
-      module.description?.toLowerCase().includes(query)
-    );
-  };
-
   const activeCategory = tabCategories.find(cat => cat.id === activeTab);
-  const filteredModules = activeCategory ? getFilteredModules(activeCategory.modules) : [];
+
+  /*
+   * A SEARCH LOOKS AT EVERY TAB; AN EMPTY BOX SHOWS THE TAB YOU ARE ON.
+   *
+   * Eric, 2026-12-13: *"when i try and serch hr in the unified dash it dosent
+   * find anything?"*. It was filtering `activeCategory.modules` only, so HR —
+   * which is three modules under People — was invisible from anywhere else,
+   * and the screen said "No modules found" rather than "not on this tab".
+   * `lib/moduleSearch` holds the rule and the argument, and the mobile command
+   * centre calls the same one.
+   */
+  const searchHits = searchModules(tabCategories, searchQuery);
+  const filteredModules = searchQuery ? searchHits : (activeCategory?.modules ?? []);
 
   // Get icon color class
   const getIconColorClass = (color: string) => {
@@ -1853,7 +1857,8 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
             thirty seconds while the tab is in front of somebody and prints the
             time it last looked, so being live is visible rather than claimed.
           */}
-          {!searchQuery && <NeedsYouPanel onNavigate={(route) => { window.location.href = `/${route}`; }} />}
+          {!searchQuery && <NeedsYouPanel onNavigate={(route) => { window.location.href = `/${route}`; }} />}
+
           {!searchQuery && <UnconfirmedPaymentsBanner />}
 
           {/* Quote to Contract - Featured Button (Operations Tab Only) */}
@@ -1985,13 +1990,13 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
             </ErrorBoundary>
           )}
 
-          {!isPanelTab && searchQuery && filteredModules.length === 0 ? (
+          {searchQuery && filteredModules.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20">
               <Search className="w-16 h-16 text-gray-600 mb-4" />
               <h3 className="text-xl font-bold text-gray-400 mb-2">No modules found</h3>
               <p className="text-gray-500">Try a different search term</p>
             </div>
-          ) : !isPanelTab ? (
+          ) : (!isPanelTab || searchQuery) ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {filteredModules.map((module, index) => {
                 const Icon = module.icon;
@@ -2050,6 +2055,15 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
                       {module.description && (
                         <p className="text-sm text-gray-400 line-clamp-2">
                           {module.description}
+                        </p>
+                      )}
+
+                      {/* WHICH TAB IT IS ON, on a search result. Half the use
+                          of searching an eleven-tab dashboard is learning
+                          where the thing lives. */}
+                      {searchQuery && (module as any).foundIn && (
+                        <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-orange-400/70">
+                          {(module as any).foundIn}
                         </p>
                       )}
 

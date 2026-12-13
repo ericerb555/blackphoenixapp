@@ -22,6 +22,7 @@ import {
   LayoutGrid, TrendingDown, AlertCircle, Plus, Home, QrCode
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { searchModules } from '../lib/moduleSearch';
 import { projectId, publicAnonKey } from '../utils/supabase/info';
 import { useAuth } from '../contexts/AuthContext';
 import AdminAlertsPanel from '../components/AdminAlertsPanel';
@@ -163,17 +164,13 @@ export default function UnifiedDashboardMobile({
     }
   };
 
-  const getFilteredModules = (modules: ModuleCard[]) => {
-    if (!searchQuery) return modules;
-    const query = searchQuery.toLowerCase();
-    return modules.filter(module => 
-      module.label.toLowerCase().includes(query) ||
-      module.description?.toLowerCase().includes(query)
-    );
-  };
-
   const activeCategory = tabCategories.find(cat => cat.id === activeTab);
-  const filteredModules = activeCategory ? getFilteredModules(activeCategory.modules) : [];
+
+  /* A search looks at every tab — the same rule the desktop command centre
+     uses, and the same reason: HR is on People, and searching "hr" from
+     anywhere else used to find nothing. See `lib/moduleSearch`. */
+  const searchHits = searchModules(tabCategories, searchQuery);
+  const filteredModules = searchQuery ? searchHits : (activeCategory?.modules ?? []);
 
   const getIconColorClass = (color: string) => {
     const colorMap: { [key: string]: string } = {
@@ -625,6 +622,13 @@ export default function UnifiedDashboardMobile({
                     {module.description && (
                       <p className="text-xs text-gray-400 line-clamp-2 leading-relaxed">
                         {module.description}
+                      </p>
+                    )}
+                    {/* The tab it lives under, on a search result — half the
+                        use of searching is learning where the thing is. */}
+                    {searchQuery && (module as any).foundIn && (
+                      <p className="mt-1 text-[11px] font-semibold uppercase tracking-wide text-orange-400/70">
+                        {(module as any).foundIn}
                       </p>
                     )}
                   </div>
