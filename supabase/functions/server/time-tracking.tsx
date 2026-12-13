@@ -10,6 +10,22 @@ import { normaliseTrades, sanitiseTrades } from "./employeeTrades.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { shiftStatus, autoClosePunchOut, blockedFromPayroll, reviewReason, AUTO_CLOSE_AFTER_HOURS } from "./shiftLimits.ts";
+/* The fortnight an approval and a payment are built on, and the local-day
+   arithmetic under it. One rule, imported by the screen as well — see the note
+   at the top of payPeriod.ts. */
+import {
+  localDay, payPeriodOf, shiftPayPeriod, payPeriodLabel, isInPayPeriod,
+  type PayPeriod,
+} from "./payPeriod.ts";
+/* Which jobs may carry hours, and what happens to a quoted one when they do. */
+import { billableJobsFrom, workRequestFromQuotedJob, type BillableJob } from "./billableJobs.ts";
+import { activateJobFromHours } from "./jobActivation.ts";
+
+/* A payroll run is a server record now, not a figure in a browser. */
+import {
+  runKeyFor, canAdvance, isRunStatus, buildRunLines, PAYROLL_STAGES,
+  type PayrollRunRecord, type PayrollRunStatus,
+} from "./payrollRuns.ts";
 /* The board's own definition of a job somebody is expected to turn up to.
    Imported rather than restated: it is exported, it is asserted in
    tests/workBoard.test.ts, and a second copy here would drift from it. */
@@ -269,10 +285,16 @@ async function appointmentsForEmployee(employeeId: string): Promise<any[]> {
   );
 }
 
-/** Local YYYY-MM-DD, because UTC calls a New Hampshire evening tomorrow. */
-function localDayStamp(when: Date = new Date()): string {
-  return `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, "0")}-${String(when.getDate()).padStart(2, "0")}`;
-}
+/**
+ * Local YYYY-MM-DD, because UTC calls a New Hampshire evening tomorrow.
+ *
+ * This WAS a third copy of that arithmetic — `weekDays.ts` carried one for the
+ * screens and this file carried its own. `payPeriod.ts` holds the one
+ * remaining, because the pay-period boundary has to agree with the day a
+ * timesheet is filed under or a fortnight gains and loses days at its edges.
+ * The name stays: forty-odd call sites in this file read better as a stamp.
+ */
+const localDayStamp = localDay;
 
 /** Shared with the receipts route — six field spellings, copied nowhere. */
 export function assignedToEmployee(request: any, employee: any, user: any): boolean {
@@ -328,6 +350,87 @@ async function historyKeyFor(entry: any): Promise<string> {
   const when = new Date(entry?.punchIn || Date.now());
   const day = Number.isNaN(when.getTime()) ? localDayStamp() : localDayStamp(when);
   return `time_entry_history:${employeeId}:${day}:${id}`;
+}
+
+/**
+ * HOURS ON AN ENTRY THAT ARE ACTUALLY ON A JOB.
+ *
+ * Was written out inline in five places — the allocations route, the manual
+ * entry, the finish-time correction, the shift-times correction and the week
+ * grid's reply. All five did `round(sum * 100) / 100`; one of them disagreeing
+ * about the rounding would be a payroll figure that disagrees with the screen
+ * that produced it.
+ */
+function allocatedOf(entry: any): number {
+  const rows = Array.isArray(entry?.allocations) ? entry.allocations : [];
+  return Math.round(rows.reduce((sum: number, a: any) => sum + Number(a?.hours || 0), 0) * 100) / 100;
+}
+
+/** Hours on an entry that are on no job yet. Payroll cannot take these. */
+function unallocatedOf(entry: any): number {
+  return Math.round((Number(entry?.totalHours || 0) - allocatedOf(entry)) * 100) / 100;
+}
+
+/**
+ * WHEN A SHIFT HAPPENED, for filing it in a week or a pay period.
+ *
+ * Four spellings, in this order, because an entry does not always have the
+ * first: a day typed in as hours has no `punchOut`, and a row rescued from an
+ * old screen may have only `createdAt`. `hours-summary` already chose this
+ * order; a pay period has to agree with it or the same shift lands in one
+ * fortnight on one screen and the next on another.
+ */
+function shiftWhen(entry: any): Date | null {
+  const when = new Date(entry?.punchOut || entry?.completedAt || entry?.punchIn || entry?.createdAt);
+  return Number.isNaN(when.getTime()) ? null : when;
+}
+
+/**
+ * APPROVE ONE SHIFT FOR PAYROLL. The whole of what approval means.
+ *
+ * Extracted from `POST /entries/:id/approve` on 2026-12-12 — the route's body
+ * is this function now, not a copy of it — because bi-weekly approval
+ * approves a fortnight of shifts and must do to each one exactly what the
+ * single-shift button does. Two implementations of "approved" is how a shift
+ * ends up frozen on one screen and payable on another.
+ *
+ * Two things it will not do:
+ *
+ *   • a shift flagged for review is refused, with the reason the screen
+ *     already shows. An auto-closed shift carries a placeholder finish time,
+ *     and paying a placeholder is paying a guess.
+ *   • a shift already approved is left ALONE, and reported as a success. The
+ *     route used to re-stamp `approvedAt` on a second call; a fortnight
+ *     approved twice would have moved the approval time on every shift in it,
+ *     which is the one field saying when somebody actually agreed to pay.
+ */
+interface ApprovalOutcome {
+  ok: boolean;
+  entry?: any;
+  /** True when payroll had already taken this shift, so nothing was written. */
+  alreadyApproved?: boolean;
+  error?: string;
+  needsReview?: boolean;
+}
+
+/*
+ * A FLAT result rather than a discriminated union, deliberately: this server
+ * compiles with `strict: false` and `strictNullChecks: false`
+ * (`tsconfig.server.json`), and without them TypeScript will not narrow
+ * `{ ok: true } | { ok: false }` on a check of `ok` -- every caller then fails
+ * to see `error`. Worth knowing before "improving" this signature.
+ */
+async function approveOneEntry(entry: any): Promise<ApprovalOutcome> {
+  if (blockedFromPayroll(entry)) {
+    return { ok: false, error: reviewReason(entry), needsReview: true };
+  }
+  if (entry?.approved) return { ok: true, entry, alreadyApproved: true };
+
+  const updated = { ...entry, approved: true, approvedAt: new Date().toISOString() };
+  /* The key it is actually filed under — see historyKeyFor. Rebuilding it here
+     is what would have written a second, approved copy of the shift. */
+  await kv.set(await historyKeyFor(entry), updated);
+  return { ok: true, entry: updated, alreadyApproved: false };
 }
 
 /** How recently a row was touched, for picking between two of the same entry. */
@@ -390,6 +493,27 @@ async function permittedJobsFor(c: any, employeeId: string): Promise<Map<string,
     const mine = assignedToEmployee(r, employee, c.get("actor")) || bookedJobIds.has(String(r.id));
     if (c.get("admin") || mine) permitted.set(String(r.id), r);
   }
+
+  /*
+   * AND, FOR AN ADMINISTRATOR, THE QUOTED JOBS.
+   *
+   * Eric, 2026-12-13: *"any quoted or approved jobs should show in that i can
+   * attach hours too"*. Five of the thirteen quoted jobs have no work request
+   * at all, so they are in no `allWorkRequests()` answer and were refused with
+   * "not assigned to you" — the job record is built when the hours land, by
+   * `promoteQuotedJobs`.
+   *
+   * An EMPLOYEE is unaffected. Their list is still the jobs assigned to or
+   * booked for them, which is what Eric asked for on 2026-12-05 after seven
+   * `pending` work orders belonging to nobody showed up in the crew's portal.
+   */
+  if (c.get("admin")) {
+    for (const job of await billableJobs()) {
+      if (permitted.has(job.id)) continue;
+      permitted.set(job.id, { id: job.id, title: job.title, customerName: job.customer, quoted: true });
+    }
+  }
+
   return permitted;
 }
 
@@ -1438,6 +1562,8 @@ timeTrackingRouter.patch("/entries/:id/allocations", async (c) => {
       ...(entry.submittedToPayroll ? { submittedToPayroll: false, payrollStatus: "withdrawn", withdrawnAt: now } : {}),
     };
     await kv.set(await historyKeyFor(entry), updated);
+    /* The hours are saved; a quoted job they landed on becomes a live job. */
+    await promoteQuotedJobs(c, cleaned);
 
     return c.json({
       success: true,
@@ -1741,6 +1867,9 @@ timeTrackingRouter.post("/entries/manual", async (c) => {
     };
 
     await kv.set(`time_entry_history:${employeeId}:${dateKey}:${entry.id}`, entry);
+    /* Same as the allocations route: the day is saved, so a quoted job these
+       hours landed on becomes a live job. */
+    await promoteQuotedJobs(c, entry.allocations || []);
     console.log(
       `[time] ${actor} entered ${totalHours}h by hand for ${employee.name || employeeId} on ${dateKey}`
       + `${workRequestId ? ` against ${workRequestId}` : ""}`,
@@ -1777,8 +1906,10 @@ timeTrackingRouter.post("/entries/:id/submit", async (c) => {
     }
 
     const total = Math.round(Number(entry.totalHours || 0) * 100) / 100;
+    /* The ROWS, for "nothing is assigned at all" below; the SUM comes from
+       `allocatedOf`, which is the figure that has to agree everywhere. */
     const allocations = Array.isArray(entry.allocations) ? entry.allocations : [];
-    const allocated = Math.round(allocations.reduce((s: number, a: any) => s + Number(a.hours || 0), 0) * 100) / 100;
+    const allocated = allocatedOf(entry);
     const remaining = Math.round((total - allocated) * 100) / 100;
 
     if (Math.abs(remaining) > 0.01) {
@@ -1879,10 +2010,7 @@ timeTrackingRouter.post("/entries/:id/finish-time", async (c) => {
     };
     await kv.set(await historyKeyFor(entry), updated);
 
-    const allocated = Math.round(
-      (Array.isArray(updated.allocations) ? updated.allocations : [])
-        .reduce((s: number, a: any) => s + Number(a.hours || 0), 0) * 100,
-    ) / 100;
+    const allocated = allocatedOf(updated);
 
     return c.json({
       success: true,
@@ -2113,10 +2241,7 @@ timeTrackingRouter.post("/entries/:id/times", async (c) => {
     await kv.set(newKey, updated);
     if (oldKey !== newKey) await kv.del(oldKey);
 
-    const allocated = Math.round(
-      (Array.isArray(updated.allocations) ? updated.allocations : [])
-        .reduce((s: number, a: any) => s + Number(a.hours || 0), 0) * 100,
-    ) / 100;
+    const allocated = allocatedOf(updated);
     const unallocated = Math.round((totalHours - allocated) * 100) / 100;
 
     console.log(
@@ -2143,39 +2268,684 @@ timeTrackingRouter.post("/entries/:id/approve", async (c) => {
   if (denial) return denial;
   try {
     const entryId = c.req.param("id");
-    
+
     // Find entry across all employee histories
     const allEntries = oneRowPerEntry(await kv.getByPrefix("time_entry_history:"));
     const entry = allEntries.find((e: any) => e.id === entryId);
-    
+
     if (!entry) {
       return c.json({ success: false, error: "Time entry not found" }, 404);
     }
-    // The same refusal as submit, repeated here rather than assumed. Approval
-    // is reachable directly from the payroll screen, so a flagged entry that
-    // never went through submit could otherwise be approved straight past it.
-    if (blockedFromPayroll(entry)) {
-      return c.json({ success: false, error: reviewReason(entry), needsReview: true }, 400);
+
+    /* What approval means lives in `approveOneEntry`, which the fortnight
+       route below calls for every shift in a period. The refusal it carries is
+       the same refusal as submit — approval is reachable directly from the
+       payroll screen, so a flagged entry that never went through submit could
+       otherwise be approved straight past it. */
+    const result = await approveOneEntry(entry);
+    if (!result.ok) {
+      return c.json({ success: false, error: result.error, needsReview: result.needsReview }, 400);
     }
 
-    // Update entry approval status
-    entry.approved = true;
-    entry.approvedAt = new Date().toISOString();
-    
-    // The key it is actually filed under — see historyKeyFor. Rebuilding it
-    // here is what would have written a second, approved copy of the shift.
-    const key = await historyKeyFor(entry);
-    
-    await kv.set(key, entry);
-    
     console.log(`✅ Time entry ${entryId} approved for payroll`);
-    
-    return c.json({
-      success: true,
-      entry
-    });
+
+    return c.json({ success: true, entry: result.entry });
   } catch (error) {
     console.error("Error approving time entry:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * -- THE FORTNIGHT ----------------------------------------------------------
+ *
+ * Eric, 2026-12-12: *"add bi weekly approvales"* -- asked right after *"do i
+ * or the admin see the timesheets before submitting them for payment?"*
+ *
+ * Approval was one shift at a time. A fortnight of five people is about
+ * seventy clicks, and nothing anywhere said "this period is done". Everything
+ * else was already bi-weekly: salary divides by 26, and the payroll run spans
+ * fourteen days.
+ *
+ * TWO ROUTES, AND THE ORDER MATTERS. `GET` is what Eric reads before
+ * deciding; `POST` is the decision. Both are built from the same gather, so
+ * the screen cannot show one fortnight while the approval takes another.
+ *
+ * WHAT A PERIOD APPROVAL TAKES -- everything payable in it, whether or not the
+ * employee pressed *Send to payroll*. Eric's choice, 2026-12-12: nobody goes
+ * unpaid for forgetting to submit. The same as the single-shift button has
+ * always allowed.
+ *
+ * WHAT IT REFUSES -- the WHOLE period, while any shift in it is flagged for
+ * review or carries hours on no job. Not some of it: a fortnight half
+ * approved is a payment run nobody can reason about, and the shortfall turns
+ * up in a payslip rather than on this screen. The refusal names the person
+ * and the day, so there is something to go and fix.
+ */
+
+/**
+ * WHAT A SHIFT'S HOURS WENT TO.
+ *
+ * Eric, 2026-12-13: *"the time should also break down per person so i can see
+ * and approve"*. A row saying `16h · 2 shifts` is not something anybody can
+ * approve: it does not say which days, and it does not say which jobs.
+ *
+ * The title comes off the ALLOCATION, which `cleanAllocations` stamped with
+ * `workOrderTitle` when the split was made. That is deliberate — it is what
+ * the job was called when the hours were booked, and a job renamed since
+ * should not silently rewrite what Eric approved. The customer is resolved
+ * from the current records, because that is a fact about the job rather than
+ * about the booking.
+ *
+ * HOURS ON NO JOB GET A LINE OF THEIR OWN rather than being left for the
+ * reader to work out by subtraction. "14h, of which 6h on no job" is the
+ * thing to see before approving; a total that quietly disagrees with the job
+ * lines under it is how an unsplit day gets paid.
+ */
+function jobLinesFor(entry: any, customerById: Map<string, string>): any[] {
+  const rows = Array.isArray(entry?.allocations) ? entry.allocations : [];
+  const lines = rows
+    .filter((a: any) => Number(a?.hours) > 0)
+    .map((a: any) => {
+      const jobId = String(a?.workOrderId || "");
+      return {
+        jobId,
+        title: String(a?.workOrderTitle || "").trim() || "Work order",
+        customer: customerById.get(jobId) || "",
+        hours: Math.round((Number(a.hours) || 0) * 100) / 100,
+        note: String(a?.note || ""),
+      };
+    });
+
+  const unassigned = unallocatedOf(entry);
+  if (unassigned > 0.01) {
+    lines.push({ jobId: "", title: "Not on a job yet", customer: "", hours: unassigned, unassigned: true });
+  }
+  return lines;
+}
+
+/** Every entry whose shift falls inside this period, counted once each. */
+async function entriesInPayPeriod(period: PayPeriod): Promise<any[]> {
+  const all = oneRowPerEntry((await kv.getByPrefix("time_entry_history:")) || []);
+  return all.filter((e: any) => {
+    const when = shiftWhen(e);
+    return when ? isInPayPeriod(when, period.startKey) : false;
+  });
+}
+
+/**
+ * The period as a screen needs it: who worked, how much, and what is in the
+ * way of approving it.
+ *
+ * `blockers` is the part worth looking at. A shift is in it because payroll
+ * must not take it yet -- flagged for review, or carrying hours that are on no
+ * job. Both are recoverable, both have a screen that fixes them, and neither
+ * is visible from a total.
+ */
+function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map<string, string> = new Map()) {
+  const byEmployee = new Map<string, any>();
+  const blockers: any[] = [];
+
+  for (const e of entries) {
+    const id = String(e?.employeeId || "");
+    const name = String(e?.employeeName || "").trim() || "(no name on the shift)";
+    if (!byEmployee.has(id)) {
+      byEmployee.set(id, {
+        employeeId: id,
+        employeeName: name,
+        totalHours: 0,
+        approvedHours: 0,
+        payableHours: 0,
+        heldHours: 0,
+        unallocatedHours: 0,
+        shifts: [],
+      });
+    }
+    const row = byEmployee.get(id);
+    const hours = Number(e?.totalHours) || 0;
+    const unallocated = unallocatedOf(e);
+    const held = blockedFromPayroll(e);
+    const when = shiftWhen(e);
+    const day = when ? localDay(when) : "";
+
+    row.totalHours = Math.round((row.totalHours + hours) * 100) / 100;
+    if (e?.approved) row.approvedHours = Math.round((row.approvedHours + hours) * 100) / 100;
+
+    if (held) {
+      row.heldHours = Math.round((row.heldHours + hours) * 100) / 100;
+      blockers.push({ id: e.id, employeeId: id, employeeName: name, day, hours, reason: reviewReason(e) });
+    } else {
+      if (!e?.approved) row.payableHours = Math.round((row.payableHours + hours) * 100) / 100;
+      /* Only an unheld shift's split is worth complaining about. A held one is
+         already named above, and saying it twice reads as two problems. */
+      if (Math.abs(unallocated) > 0.01) {
+        row.unallocatedHours = Math.round((row.unallocatedHours + unallocated) * 100) / 100;
+        blockers.push({
+          id: e.id,
+          employeeId: id,
+          employeeName: name,
+          day,
+          hours,
+          reason: unallocated > 0
+            ? unallocated + "h of this shift are not on a job yet."
+            : "This shift is split across jobs for " + Math.abs(unallocated) + "h MORE than it is long.",
+        });
+      }
+    }
+
+    row.shifts.push({
+      id: e.id,
+      day,
+      totalHours: hours,
+      allocatedHours: allocatedOf(e),
+      unallocatedHours: unallocated,
+      approved: Boolean(e?.approved),
+      submittedToPayroll: Boolean(e?.submittedToPayroll),
+      needsReview: held,
+      /* The days and the jobs behind the number — see jobLinesFor. */
+      jobs: jobLinesFor(e, customerById),
+    });
+  }
+
+  /*
+   * READY, PER PERSON.
+   *
+   * Eric, 2026-12-13: *"so i can see and approve"*. Approving one person at a
+   * time needs the same answer the whole fortnight has — decided here, on the
+   * server, so the button is disabled by what the approval route will actually
+   * do rather than by the screen's guess at it.
+   */
+  for (const row of byEmployee.values()) {
+    row.blockers = blockers.filter((b) => String(b.employeeId) === String(row.employeeId));
+    row.readyToApprove = row.blockers.length === 0 && row.payableHours > 0;
+  }
+
+  const employees = [...byEmployee.values()].sort(
+    (a, b) => String(a.employeeName).localeCompare(String(b.employeeName)),
+  );
+  const sum = (pick: (r: any) => number) =>
+    Math.round(employees.reduce((t, r) => t + pick(r), 0) * 100) / 100;
+
+  return {
+    period: {
+      startKey: period.startKey,
+      endKey: period.endKey,
+      label: payPeriodLabel(period),
+      previousKey: shiftPayPeriod(period.start, -1).startKey,
+      nextKey: shiftPayPeriod(period.start, 1).startKey,
+    },
+    employees,
+    blockers: blockers.sort((a, b) => String(a.day).localeCompare(String(b.day))),
+    totals: {
+      employeeCount: employees.length,
+      totalHours: sum((r) => r.totalHours),
+      approvedHours: sum((r) => r.approvedHours),
+      payableHours: sum((r) => r.payableHours),
+      heldHours: sum((r) => r.heldHours),
+      unallocatedHours: sum((r) => r.unallocatedHours),
+    },
+    /* Said plainly, so the screen does not have to work it out from four
+       numbers and get it wrong. */
+    readyToApprove: blockers.length === 0 && sum((r) => r.payableHours) > 0,
+  };
+}
+
+/**
+ * What a fortnight holds, before anybody approves it.
+ *
+ * `:start` may be ANY day in the period -- what comes back is the period that
+ * day belongs to, carrying its own canonical `startKey`. A screen cannot
+ * invent a boundary by asking for an odd date, which is the whole point of the
+ * anchored arithmetic in `payPeriod.ts`.
+ */
+timeTrackingRouter.get("/pay-periods/:start", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    const period = payPeriodOf(String(c.req.param("start") || ""));
+    const entries = await entriesInPayPeriod(period);
+    return c.json({ success: true, ...summarisePayPeriod(period, entries, await jobCustomers()) });
+  } catch (error) {
+    console.error("Error reading pay period:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * Approve the fortnight.
+ *
+ * Refuses the whole period while anything in it is held or unsplit, and says
+ * which shifts those are. Otherwise every payable shift goes through
+ * `approveOneEntry` -- the same function the single-shift button calls.
+ *
+ * NOT a transaction, because the store has none: each shift is its own write.
+ * So the reply counts what actually happened rather than what was intended. A
+ * shift that fails leaves the rest approved and is named in `failed`, and
+ * approving the period again picks up only what is left -- an already-approved
+ * shift is a no-op, not a second approval.
+ */
+timeTrackingRouter.post("/pay-periods/:start/approve", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    const period = payPeriodOf(String(c.req.param("start") || ""));
+    const entries = await entriesInPayPeriod(period);
+    const customers = await jobCustomers();
+    const summary = summarisePayPeriod(period, entries, customers);
+
+    if (summary.blockers.length > 0) {
+      return c.json({
+        success: false,
+        error: summary.blockers.length === 1
+          ? "One shift in this fortnight is not ready for payroll."
+          : summary.blockers.length + " shifts in this fortnight are not ready for payroll.",
+        ...summary,
+      }, 400);
+    }
+
+    const payable = entries.filter((e: any) => !e?.approved && !blockedFromPayroll(e));
+    if (payable.length === 0) {
+      return c.json({
+        success: false,
+        error: "There is nothing left to approve in this fortnight.",
+        ...summary,
+      }, 400);
+    }
+
+    let approved = 0;
+    const failed: any[] = [];
+    for (const entry of payable) {
+      const result = await approveOneEntry(entry);
+      if (result.ok) approved += 1;
+      else failed.push({ id: entry.id, employeeName: entry.employeeName, reason: result.error });
+    }
+
+    const hours = Math.round(
+      payable.reduce((t: number, e: any) => t + (Number(e?.totalHours) || 0), 0) * 100,
+    ) / 100;
+    console.log(
+      "[time] pay period " + period.startKey + "-" + period.endKey
+      + ": approved " + approved + " shift(s), " + hours + "h, "
+      + summary.totals.employeeCount + " employee(s)"
+      + (failed.length ? ", " + failed.length + " refused" : ""),
+    );
+
+    /* The money record for the fortnight, in the same act. Eric should not
+       have to approve the hours and then separately tell the system that the
+       fortnight he just approved was approved. */
+    await markRunApproved(period, String(c.get("actor")?.email || ""));
+
+    /* Re-read, so the screen is told what IS rather than what was asked for. */
+    const after = summarisePayPeriod(period, await entriesInPayPeriod(period), customers);
+    return c.json({
+      success: failed.length === 0,
+      approvedCount: approved,
+      approvedHours: hours,
+      failed,
+      run: await kv.get(runKeyFor(period.startKey)).catch(() => null),
+      ...after,
+    }, failed.length === 0 ? 200 : 207);
+  } catch (error) {
+    console.error("Error approving pay period:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * APPROVE ONE PERSON'S FORTNIGHT.
+ *
+ * Eric, 2026-12-13: *"the time should also break down per person so i can see
+ * and approve before a payroll screen"*.
+ *
+ * The same rule as the whole fortnight, scoped to a person: their WHOLE set is
+ * refused while any shift of theirs is held or carries hours on no job, and
+ * the refusal names the day. Nobody else's hours are touched either way.
+ *
+ * AND THE RUN FOLLOWS. Approving five people one at a time leaves the
+ * fortnight just as approved as pressing the big button once, so when nothing
+ * payable is left the run is marked approved here too. One rule, said once: a
+ * fortnight is approved when nothing in it is waiting. `markRunApproved` is
+ * forward-only, so a fortnight already paid is not disturbed by the last
+ * straggler being approved.
+ */
+timeTrackingRouter.post("/pay-periods/:start/employees/:employeeId/approve", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    const period = payPeriodOf(String(c.req.param("start") || ""));
+    const employeeId = String(c.req.param("employeeId") || "").trim();
+    if (!employeeId) return c.json({ success: false, error: "Which employee?" }, 400);
+
+    const entries = await entriesInPayPeriod(period);
+    const mine = entries.filter((e: any) => String(e?.employeeId || "") === employeeId);
+    if (mine.length === 0) {
+      return c.json({ success: false, error: "That person has no hours in this fortnight." }, 404);
+    }
+
+    const customers = await jobCustomers();
+    const summary = summarisePayPeriod(period, entries, customers);
+    const row = summary.employees.find((r: any) => String(r.employeeId) === employeeId);
+    const name = String(row?.employeeName || mine[0]?.employeeName || "they");
+
+    if ((row?.blockers?.length || 0) > 0) {
+      return c.json({
+        success: false,
+        error: row.blockers.length === 1
+          ? `One of ${name}'s shifts is not ready for payroll.`
+          : `${row.blockers.length} of ${name}'s shifts are not ready for payroll.`,
+        ...summary,
+      }, 400);
+    }
+
+    const payable = mine.filter((e: any) => !e?.approved && !blockedFromPayroll(e));
+    if (payable.length === 0) {
+      return c.json({
+        success: false,
+        error: `There is nothing left to approve for ${name} in this fortnight.`,
+        ...summary,
+      }, 400);
+    }
+
+    let approved = 0;
+    const failed: any[] = [];
+    for (const entry of payable) {
+      const result = await approveOneEntry(entry);
+      if (result.ok) approved += 1;
+      else failed.push({ id: entry.id, employeeName: entry.employeeName, reason: result.error });
+    }
+
+    const hours = Math.round(
+      payable.reduce((t: number, e: any) => t + (Number(e?.totalHours) || 0), 0) * 100,
+    ) / 100;
+    console.log(
+      `[time] pay period ${period.startKey}: approved ${approved} shift(s), ${hours}h for ${name}`
+      + (failed.length ? `, ${failed.length} refused` : ""),
+    );
+
+    /* Re-read first: whether the fortnight is now clear is a question about
+       what IS approved, not about what this request asked for. */
+    const after = summarisePayPeriod(period, await entriesInPayPeriod(period), customers);
+    if (after.totals.payableHours <= 0 && after.blockers.length === 0) {
+      await markRunApproved(period, String(c.get("actor")?.email || ""));
+    }
+
+    return c.json({
+      success: failed.length === 0,
+      approvedCount: approved,
+      approvedHours: hours,
+      employeeId,
+      employeeName: name,
+      failed,
+      run: await kv.get(runKeyFor(period.startKey)).catch(() => null),
+      ...after,
+    }, failed.length === 0 ? 200 : 207);
+  } catch (error) {
+    console.error("Error approving one employee's fortnight:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * THE JOBS ERIC MAY BOOK HOURS AGAINST.
+ *
+ * Eric, 2026-12-13: *"any quoted or approved jobs should show in that i can
+ * attach hours too"*.
+ *
+ * Administrator only, and deliberately WIDER than `/my-work-orders`, which a
+ * crew member reads. Eric narrowed that one on 2026-12-05 — *"scope it to
+ * jobs assigned to me"* — after it showed eight work orders, seven of them
+ * `pending` and belonging to nobody. The office reconciling a fortnight needs
+ * every job; a technician punching in needs their own. Two audiences, two
+ * lists, and this is the office's.
+ *
+ * `billableJobsFrom` decides what is in it. The pipeline records come in with
+ * the id from their KEY as well as their body, because five of the thirteen
+ * quoted jobs in production carry `workRequestId: null` while the key has had
+ * the id all along.
+ */
+/** The pipeline records, with the id their KEY carries. */
+async function pipelineRows(): Promise<{ keyId: string; item: any }[]> {
+  const keys = (await kv.getKeysByPrefix("pipeline_").catch(() => [])) as string[];
+  const rows = await Promise.all(
+    keys.map(async (key) => ({
+      keyId: key.slice("pipeline_".length),
+      item: await kv.get(key).catch(() => null),
+    })),
+  );
+  return rows.filter((row) => row.item);
+}
+
+/** Every job an administrator may book hours against, quoted ones included. */
+async function billableJobs(): Promise<BillableJob[]> {
+  return billableJobsFrom(await allWorkRequests(), await pipelineRows());
+}
+
+/**
+ * Job id -> customer name, for naming the jobs a fortnight's hours went to.
+ *
+ * Built from the work requests AND the pipeline, because hours can sit against
+ * a job that has since been finished (so it is out of `allWorkRequests`) or
+ * one that only ever existed as a quote.
+ */
+async function jobCustomers(): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const r of await allWorkRequests()) {
+    const name = workRequestCustomer(r);
+    if (r?.id && name) out.set(String(r.id), name);
+  }
+  for (const { keyId, item } of await pipelineRows()) {
+    const id = String(item?.id || item?.workRequestId || keyId);
+    const name = String(item?.customerName || "").trim();
+    if (id && name && !out.has(id)) out.set(id, name);
+  }
+  return out;
+}
+
+timeTrackingRouter.get("/billable-jobs", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    return c.json({ success: true, jobs: await billableJobs() });
+  } catch (error) {
+    console.error("Error listing billable jobs:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * HOURS ON A QUOTED JOB MAKE IT A LIVE JOB.
+ *
+ * Eric, 2026-12-13: *"this should move them to billable and active"*.
+ *
+ * Called AFTER the allocation has been written, never before: a split that
+ * the server went on to refuse must not leave a quote promoted to a job
+ * behind it. Both allocation writers call it, and
+ * `tests/billableJobs.test.ts` asserts that they both still do.
+ *
+ * Failures are logged and swallowed. The hours are already saved by this
+ * point, and telling Eric his timesheet edit failed because a status did not
+ * move would be a lie about the thing he actually did.
+ */
+async function promoteQuotedJobs(c: any, cleaned: any[]): Promise<void> {
+  const ids = [...new Set((cleaned || []).map((a: any) => String(a?.workOrderId || "")).filter(Boolean))];
+  if (ids.length === 0) return;
+  try {
+    const jobs = await billableJobs();
+    const rows = await pipelineRows();
+    const actor = String(c.get("actor")?.email || "");
+    for (const id of ids) {
+      const job = jobs.find((j) => j.id === id);
+      /* Only a quoted one. An active job is already where this would put it,
+         and `advanceJobToActive` would refuse it anyway. */
+      if (!job || job.state !== "quoted") continue;
+      const item = rows.find((r) => String(r.item?.id || r.item?.workRequestId || r.keyId) === id)?.item || null;
+      const outcome = await activateJobFromHours(id, {
+        record: workRequestFromQuotedJob(job, item, new Date().toISOString(), actor),
+        actor,
+      });
+      if (outcome.moved || outcome.created) {
+        console.log(
+          `[time] ${id} (${job.title}) is active: hours were booked against a quoted job`
+          + `${outcome.created ? ", and its job record was opened" : ""}`,
+        );
+      }
+    }
+  } catch (error) {
+    console.error("Hours were saved but a quoted job was not activated:", error);
+  }
+}
+
+/**
+ * -- THE RUN -----------------------------------------------------------------
+ *
+ * The fortnight above decides which HOURS are agreed. A run is the money that
+ * follows from them: one record per period, a status that only moves forward,
+ * and a gross computed here from approved hours and the stored rates.
+ *
+ * It replaces `saveDual('hr_payroll', ...)` and the `SEED_PAYROLL` array the
+ * screen fell back on, because Approve and Mark Paid used to call `setPayroll`
+ * and nothing else -- the status of a payment run lived in whichever browser
+ * pressed the button. Production holds that key as an empty array, so there is
+ * nothing to carry over.
+ */
+
+/** The roster that actually holds pay rates. */
+async function timeEmployees(): Promise<any[]> {
+  return ((await kv.getByPrefix("time_employee:")) as any[]) || [];
+}
+
+/**
+ * Build the run for a period from what is approved in it right now.
+ *
+ * Recomputed rather than incremented, so a correction to a shift that is later
+ * re-approved cannot leave the run holding a number nothing adds up to.
+ */
+async function runForPeriod(period: PayPeriod, existing?: any): Promise<PayrollRunRecord> {
+  /* Whole, because `buildRunLines` is what decides that only approved hours
+     are paid for — one place, so no caller can forget. */
+  const entries = await entriesInPayPeriod(period);
+  const { lines, totalGross, employeeCount } = buildRunLines(await timeEmployees(), entries);
+  return {
+    ...(existing || {}),
+    periodStart: period.startKey,
+    periodEnd: period.endKey,
+    status: (existing?.status as PayrollRunStatus) || "draft",
+    totalGross,
+    employeeCount,
+    lines,
+    createdAt: existing?.createdAt || new Date().toISOString(),
+  };
+}
+
+/**
+ * Mark the period's run approved, as part of approving the fortnight.
+ *
+ * The run is created here if nobody pressed "new run" first -- the approval is
+ * the thing that matters, and making Eric create a record before he is allowed
+ * to approve one would be a step that exists only to satisfy the data model.
+ *
+ * Never moves a run BACKWARDS: a period that was already paid stays paid. A
+ * failure is logged and swallowed, because the hours are already approved by
+ * the time this runs and refusing the whole request would tell Eric his
+ * approval failed when it did not.
+ */
+async function markRunApproved(period: PayPeriod, actorEmail: string): Promise<void> {
+  try {
+    const key = runKeyFor(period.startKey);
+    const existing = await kv.get(key).catch(() => null);
+    if (existing && !canAdvance(existing.status, "approved")) return;
+    const run = await runForPeriod(period, existing);
+    await kv.set(key, {
+      ...run,
+      status: "approved",
+      approvedAt: new Date().toISOString(),
+      lastMovedBy: actorEmail || null,
+    });
+  } catch (error) {
+    console.error(`[time] pay period ${period.startKey}: hours approved but the run was not written`, error);
+  }
+}
+
+/** The recent runs, newest first. */
+timeTrackingRouter.get("/payroll-runs", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    const rows = ((await kv.getByPrefix("payroll_run:")) as any[]) || [];
+    const runs = rows
+      .filter(Boolean)
+      .sort((a, b) => String(b?.periodStart || "").localeCompare(String(a?.periodStart || "")))
+      .slice(0, 26);
+    return c.json({ success: true, runs, stages: PAYROLL_STAGES });
+  } catch (error) {
+    console.error("Error listing payroll runs:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * Create the period's run, or move its status one rung.
+ *
+ * With no `status` in the body this is "show me the run for this fortnight",
+ * created as a draft from what is approved. With one, it is a move -- and the
+ * move is refused unless it is exactly one rung forward, so a stale screen
+ * cannot drag a paid run back to draft and `draft -> paid` cannot skip the
+ * approval that is the whole point.
+ */
+timeTrackingRouter.post("/payroll-runs/:start", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    const period = payPeriodOf(String(c.req.param("start") || ""));
+    const key = runKeyFor(period.startKey);
+    const existing = await kv.get(key).catch(() => null);
+    const body = await c.req.json().catch(() => ({}));
+    const wanted = body?.status;
+
+    if (wanted === undefined || wanted === null || wanted === "") {
+      const run = await runForPeriod(period, existing);
+      await kv.set(key, run);
+      return c.json({ success: true, run, created: !existing });
+    }
+
+    if (!isRunStatus(wanted)) {
+      return c.json({ success: false, error: `"${wanted}" is not a payroll run status.` }, 400);
+    }
+    if (!existing) {
+      return c.json({
+        success: false,
+        error: "There is no run for this fortnight yet. Create it before moving it.",
+      }, 404);
+    }
+    if (!canAdvance(existing.status, wanted)) {
+      return c.json({
+        success: false,
+        error: `This run is ${existing.status}. It can only move forward, one step at a time —`
+          + ` ${PAYROLL_STAGES.join(" then ")}.`,
+      }, 409);
+    }
+
+    /* Recomputed on the way to `approved`, so the recorded gross is what was
+       actually approved rather than what the fortnight looked like earlier.
+       On the way to `paid` the figures are left exactly as approved: what was
+       paid is what was agreed, not a fresh calculation. */
+    const base = wanted === "approved" ? await runForPeriod(period, existing) : { ...existing };
+    const actor = String(c.get("actor")?.email || "");
+    const moved = {
+      ...base,
+      status: wanted,
+      ...(wanted === "approved" ? { approvedAt: new Date().toISOString() } : {}),
+      ...(wanted === "paid" ? { paidAt: new Date().toISOString() } : {}),
+      lastMovedBy: actor || null,
+    };
+    await kv.set(key, moved);
+    console.log(
+      `[time] payroll run ${period.startKey}: ${existing.status} -> ${wanted}`
+      + ` ($${moved.totalGross}, ${moved.employeeCount} on it) by ${actor || "unknown"}`,
+    );
+    return c.json({ success: true, run: moved });
+  } catch (error) {
+    console.error("Error moving payroll run:", error);
     return c.json({ success: false, error: String(error) }, 500);
   }
 });
@@ -2367,8 +3137,8 @@ timeTrackingRouter.get("/hours-summary", async (c) => {
     for (const e of entries) {
       const name = String(e?.employeeName || "").trim();
       if (!name) continue;
-      const when = new Date(e?.punchOut || e?.completedAt || e?.punchIn || e?.createdAt);
-      if (isNaN(when.getTime())) continue;
+      const when = shiftWhen(e);
+      if (!when) continue;
       const hrs = Number(e?.totalHours) || 0;
       if (!byName[name]) byName[name] = { hoursThisWeek: 0, hoursThisPeriod: 0, hoursHeld: 0 };
 

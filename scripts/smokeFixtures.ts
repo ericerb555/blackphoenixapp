@@ -115,6 +115,29 @@ export function fixtureBody(): Record<string, unknown> {
     quote: ROWS[0],
     invoice: ROWS[0],
     user: { id: 'fx-user', email: 'sample@example.test', name: 'Sample User', role: 'admin' },
+    /*
+     * AN ADMINISTRATOR, so that admin-only branches are rendered at all.
+     *
+     * `AuthContext.askServerForAuthority` asks `/me/permissions` and returns
+     * at `if (!json?.signedIn) return` before granting anything. Without
+     * these three keys the whole sweep ran as a signed-in NOBODY: `isAdmin`
+     * false, `isOwner` false, and every control behind either one never
+     * rendered.
+     *
+     * Found on 2026-12-12 when `HREmployeeHub` gained a client-side admin
+     * gate and all four of its route names — `payroll`, `hr-employee-hub`,
+     * `time-tracking`, `enterprise-hr` — started rendering the refusal panel
+     * instead of the page. The run still said `ok`, which is the part worth
+     * noticing: a gate the harness cannot pass turns a page's verdict into a
+     * statement about the gate.
+     *
+     * `isPlatformOwner` stays off. Owner is an allowlist of real addresses,
+     * not a role, and a fixture should not claim to be Eric.
+     */
+    signedIn: true,
+    isAdmin: true,
+    isPlatformOwner: false,
+    role: 'admin',
     settings: {},
     stats: { total: ROWS.length, open: 2, closed: 1, revenue: 4250 },
     summary: { total: ROWS.length, revenue: 4250 },

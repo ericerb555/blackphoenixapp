@@ -48,9 +48,20 @@ const server = strip(read('supabase/functions/server/index.tsx'));
  * would now pass or fail on where the code lives rather than on what it does
  * — and the note below about asserting both halves makes exactly that point.
  */
-const activate = server.slice(
-  server.indexOf('async function advanceJobToActive('),
-  server.indexOf('async function inviteToCustomerPortal(') > server.indexOf('async function advanceJobToActive(')
+/*
+ * AND ON 2026-12-13 THE SHARED RULE MOVED AGAIN, to `jobActivation.ts`, so a
+ * third trigger could reach it: attaching hours to a quoted job activates it,
+ * and `time-tracking.tsx` cannot import from `index.tsx` without a cycle.
+ *
+ * The slice is therefore the module plus the quote path in index.tsx that
+ * calls it — exactly the ground it covered when both halves lived in one file.
+ * The note above says it: this must fail on what the code DOES, not on where
+ * it lives.
+ */
+const activation = strip(read('supabase/functions/server/jobActivation.ts'));
+const activate = activation + '\n' + server.slice(
+  server.indexOf('async function markJobActiveFromDeposit('),
+  server.indexOf('async function inviteToCustomerPortal(') > server.indexOf('async function markJobActiveFromDeposit(')
     ? server.indexOf('async function inviteToCustomerPortal(')
     : server.indexOf('async function invitePayerToPortal('),
 );
@@ -80,10 +91,13 @@ test('it goes forward only — a second draw cannot drag a job backwards', () =>
    * reads it rather than keeping a copy of it.
    */
   assert.match(
-    server,
-    /const ACTIVE_OR_LATER = \['approved', 'assigned', 'in-progress', 'completed', 'closed'\];/,
+    activation,
+    /export const ACTIVE_OR_LATER = \['approved', 'assigned', 'in-progress', 'completed', 'closed'\];/,
     'the list of what counts as already-active is not what it was',
   );
+  /* And index.tsx reads it from there rather than keeping its own. */
+  assert.match(server, /import \{ ACTIVE_OR_LATER, advanceJobToActive \} from "\.\/jobActivation\.ts"/);
+  assert.doesNotMatch(server, /const ACTIVE_OR_LATER = \[/, 'the list is written out twice again');
   assert.match(
     activate,
     /ACTIVE_OR_LATER\.includes\(status\)/,

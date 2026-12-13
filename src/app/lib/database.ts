@@ -4,6 +4,12 @@
  */
 
 import { supabase } from './supabase';
+/* `readLocalValue` and `reconcileLoaded` live in their own module because
+   `database.ts` imports the Supabase client, and a module that opens a
+   network client cannot be imported by a test. The rule that decides whether
+   a pay rate survives a load deserves a test, so it lives where one can
+   reach it. */
+import { readLocalValue, reconcileLoaded } from './reconcileLoaded.ts';
 import { API_BASE_URL } from './apiConfig';
 
 const API_BASE = `${API_BASE_URL}/make-server-3eae23a6`;
@@ -124,7 +130,18 @@ export async function loadFromDatabase(key: string): Promise<any | null> {
 
     const userKey = `${key}_${who.userId}`;
 
-    const response = await fetch(`${API_BASE}/kv/get/${encodeURIComponent(userKey)}`, {
+    /*
+     * `?key=` — NOT `/kv/get/<key>`.
+     *
+     * This asked for the key as a path segment and the route has always read
+     * it from the query string, so EVERY read 404d from the day it was
+     * written. `loadDual` fell through to localStorage every time, which is
+     * why it looked like it worked: the HR roster, pay rates, the company
+     * list and ten other keys lived in whichever browser typed them, while
+     * `saveDual` wrote a server copy nobody ever read back. The 404 is the
+     * one written down in `auth.tsx`'s own comment.
+     */
+    const response = await fetch(`${API_BASE}/kv/get?key=${encodeURIComponent(userKey)}`, {
       headers: {
         'Authorization': `Bearer ${who.token}`
       }
@@ -183,47 +200,29 @@ export async function saveDual(
  * Load with dual persistence: try database first, fallback to localStorage
  */
 export async function loadDual(key: string): Promise<any | null> {
-  // Try database first (source of truth)
   const dbValue = await loadFromDatabase(key);
+  const localValue = readLocalValue(key);
+
+  // The database is the source of truth, but not at the price of a row that
+  // only this browser has ever held. See reconcileLoaded.
   if (dbValue !== null && dbValue !== undefined) {
-    // Cache in localStorage for faster subsequent loads
+    const { value, changed } = reconcileLoaded(dbValue, localValue);
     try {
-      localStorage.setItem(key, JSON.stringify(dbValue));
+      localStorage.setItem(key, JSON.stringify(value));
     } catch {}
-    return dbValue;
+    /* Push the union up, so the server holds everything from here on and the
+       next read has nothing left to reconcile. */
+    if (changed) saveToDatabase(key, value);
+    return value;
   }
 
-  // Fallback to localStorage
-  try {
-    const stored = localStorage.getItem(key);
-    if (stored) {
-      // Check if stored value is "undefined" string (invalid JSON)
-      if (stored === 'undefined' || stored === 'null' || stored.trim() === '') {
-        console.warn(`⚠️ Invalid localStorage value for ${key}: "${stored}" - clearing`);
-        localStorage.removeItem(key);
-        return null;
-      }
-
-      try {
-        const value = JSON.parse(stored);
-        console.log(`⚠️ Loaded from localStorage (database empty): ${key}`);
-        // Sync to database in background
-        saveToDatabase(key, value);
-        return value;
-      } catch (parseError) {
-        console.error(`❌ Failed to parse localStorage data for ${key}:`, parseError);
-        console.error(`   Raw value: "${stored.substring(0, 100)}..."`);
-        // Clear corrupted data
-        localStorage.removeItem(key);
-        return null;
-      }
-    }
-  } catch (error) {
-    console.error(`localStorage load failed for ${key}:`, error);
-    // Clear corrupted data
-    try {
-      localStorage.removeItem(key);
-    } catch {}
+  // Nothing on the server — or it could not be reached. Either way the
+  // browser's copy is the answer, and it is sent up in the background exactly
+  // as it always was.
+  if (localValue !== null && localValue !== undefined) {
+    console.log(`⚠️ Loaded from localStorage (database empty): ${key}`);
+    saveToDatabase(key, localValue);
+    return localValue;
   }
 
   return null;

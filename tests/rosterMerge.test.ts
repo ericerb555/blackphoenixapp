@@ -423,19 +423,42 @@ test('A STALE TAB CANNOT UNDO A PAID RUN THROUGH THE MERGE EITHER', () => {
   assert.equal(out.rows.length, 3);
 });
 
-test('payroll needs no removal list, because nothing deletes a run', () => {
+test('THE BROWSER NO LONGER DECIDES WHERE A PAYROLL RUN HAS GOT TO', () => {
   /*
-   * Checked, not assumed: HREmployeeHub only ever prepends a run or maps its
-   * status to approved or paid. If a delete ever appears, this list needs the
-   * removedIds treatment and this test should fail first.
+   * This test used to check that `setPayroll` never filtered, because a list
+   * that can delete needs the `removedIds` treatment. That question is moot
+   * as of 2026-12-12: a run is a server record under
+   * `payroll_run:<periodStart>`, and the browser neither stores the list nor
+   * moves a status.
+   *
+   * The invariant is now stronger, so it is asserted instead. `Approve` and
+   * `Mark Paid` used to be `setPayroll(prev => prev.map(...))` and nothing
+   * else — the status of a payment run lived in whichever browser pressed the
+   * button, and `saveDual` wrote the whole array back on every render, which
+   * is how a paid run could become a draft again.
    */
-  const hub = readFileSync('src/app/pages/HREmployeeHub.tsx', 'utf8');
-  const payrollWrites = [...hub.matchAll(/setPayroll\(([^)]*)/g)].map((m) => m[1]);
-  assert.ok(payrollWrites.length >= 3, 'expected the payroll mutations to still be there');
-  for (const write of payrollWrites) {
-    assert.ok(!/\bfilter\b/.test(write),
-      `setPayroll now filters — payroll can delete, so it needs removedIds: ${write}`);
-  }
+  /* Stripped of comments, because the notes recording what this screen USED to
+     do name the very calls these assertions look for. */
+  const hub = readFileSync('src/app/pages/HREmployeeHub.tsx', 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+
+  // No local status writing, under any spelling.
+  assert.ok(!/status: 'approved'/.test(hub) && !/status: 'paid'/.test(hub),
+    'the screen is setting a run status itself again');
+  // And the list is not persisted from the browser at all.
+  assert.ok(!/saveDual\('hr_payroll'/.test(hub),
+    'the screen is writing hr_payroll again — the run record is the server\'s');
+
+  // A move is a request, and the route owns the ladder.
+  assert.match(hub, /\/payroll-runs\/\$\{encodeURIComponent\(startKey\)\}/);
+  assert.match(hub, /body: JSON\.stringify\(status \? \{ status \} : \{\}\)/);
+
+  /* `reconcilerFor('hr_payroll')` stays, and so do its tests above: an old
+     browser can still post that key, and the merge is what refuses to let it
+     drag a paid run backwards. */
+  const merge = readFileSync('supabase/functions/server/rosterMerge.ts', 'utf8');
+  assert.match(merge, /name === 'hr_payroll'/);
 });
 
 test('the route hands the per-list rule in', () => {

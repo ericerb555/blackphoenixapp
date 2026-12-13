@@ -182,7 +182,14 @@ test('the day is read as local wall-clock, not UTC', () => {
   );
   /* The storage key uses the local date too — `localDayStamp` is that date. */
   assert.match(manual, /const dateKey = localDayStamp\(punchIn\);/);
-  assert.match(time, /function localDayStamp[\s\S]{0,200}getFullYear\(\)/);
+  /* Same rule, new home: `localDayStamp` is now `localDay` from `payPeriod.ts` — moved there so the
+     server, the screens and the pay-period boundary share one definition of a
+     local day. The invariant is the same and this is where it lives. */
+  assert.match(time, /const localDayStamp = localDay;/);
+  assert.match(
+    readFileSync(join(root, 'supabase/functions/server/payPeriod.ts'), 'utf8'),
+    /export function localDay[\s\S]{0,200}getFullYear\(\)/,
+  );
 });
 
 /* ── and the crew side of a past day ────────────────────────────────────── */

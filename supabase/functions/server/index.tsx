@@ -423,6 +423,7 @@ import {
   INTAKE_ADMIN_ROLES, PLATFORM_OWNER_EMAILS, STAFF_VIEW_ROLES,
 } from "./identity.ts";
 import { effectivePortalGrants } from "./portalGrants.ts";
+import { kvAccessAllowed, type KvScope } from "./kvAccess.ts";
 import { isUrl, stripBase64 } from "./payloadLimits.ts";
 import { fence, UNTRUSTED_PREAMBLE } from "./untrustedContent.ts";
 import {
@@ -464,6 +465,10 @@ import {
 } from './conditionsReport.ts';
 import { areasFromQuote, pricingRefusal } from './reportPricing.ts';
 import { workRequestActor, ownsWorkRequest, readWorkRequests, persistWorkRequest } from "./workRequests.ts";
+/* Moved out of this file on 2026-12-13 so `time-tracking.tsx` can reach it:
+   attaching hours to a quoted job activates it, and index.tsx imports the
+   time-tracking router, so reaching back the other way would be a cycle. */
+import { ACTIVE_OR_LATER, advanceJobToActive } from "./jobActivation.ts";
 /* The one availability rule. MasterScheduling displays it, the junk booking
    enforces it, and the crew booking below uses the same copy — a fourth
    reading of "can this person work on Thursday" would be the one that drifts. */
@@ -4850,64 +4855,42 @@ app.post('/make-server-3eae23a6/doba/disconnect', async (c) => {
  *
  * WHAT REPLACES THE FREE-FOR-ALL
  *
- * Staff keep the general capability — plenty of admin screens lean on it.
- * Everybody else may touch only the handful of key shapes the app actually
- * asks them to, and only their own: `kvOwnKey` decides that, and it is an
- * allowlist rather than a list of things to block, because a denylist is a
- * guess about what matters and this store gains new prefixes every week.
+ * ADMINISTRATORS keep the general capability — plenty of admin screens lean on
+ * it. Everybody else may touch only their own records.
  *
- * `get-by-prefix` and `delete` are staff-only outright. Nothing in the app has
- * ever called either from a portal, so nothing is lost — a bulk scan and a
- * destructive write are not things a portal guest needs.
+ * It said STAFF here until 2026-12-12, and `STAFF_VIEW_ROLES` contains
+ * `employee`, so a crew login could still read, write and scan the whole
+ * store — every pay rate under `?prefix=hr_employees_`, the quote ledger under
+ * `?prefix=quote:`. The decision, the reason, and the reason it had no test
+ * are all in `kvAccess.ts` now; these two functions are its wrappers.
  */
-const KV_GUEST_PREFIXES: string[] = [
-  // `pipeline:` and `pipeline_` USED to be here, for the work-request handoff:
-  // ClientWorkRequestForm wrote one as a customer submitted, and AdminAlertsPanel
-  // read it back.
-  //
-  // They are gone because that allowance was not scoped to the caller's own row.
-  // A prefix match lets a guest write ANY `pipeline:*` key, so one customer could
-  // overwrite another customer's pipeline item — its stage, its contact details,
-  // its quote total. Nothing in the app did that; nothing had to.
-  //
-  // `/auto-generate-quote` writes the record on the server now, which is where it
-  // belonged: the number the business works from should not pass through the
-  // browser of the party being quoted. Staff are unaffected — they never went
-  // through this list.
-  //
-  // If a server write fails, the pipeline record is not written at all rather
-  // than falling back to the browser. The work request itself is already saved
-  // by then, so the cost is that staff generate the quote themselves instead of
-  // finding one waiting — recoverable, and a better trade than a writable key.
-];
-
-function kvOwnKey(key: string, userId: string, email: string): boolean {
-  const k = String(key || '');
-  if (!k) return false;
-  if (KV_GUEST_PREFIXES.some((p) => k.startsWith(p))) return true;
-  // Per-user records: `${something}_${userId}` from database.ts, and
-  // `customer_membership:${email}` from subscriptionDiscount.ts. The identity
-  // has to be in the key, and it has to be theirs.
-  if (userId && k.endsWith(`_${userId}`)) return true;
-  if (email && k.toLowerCase().endsWith(`:${email.toLowerCase()}`)) return true;
-  return false;
-}
-
-/** Staff, or the owner of this specific key. Returns a response when refused. */
-async function requireKvAccess(c: any, key: string): Promise<Response | null> {
+/**
+ * Admin, or the owner of this specific key. Returns a response when refused.
+ *
+ * `KV_GUEST_PREFIXES` and `kvOwnKey` moved to `kvAccess.ts` with the decision
+ * they serve, so there is one copy of each and a test can reach them.
+ */
+async function requireKvAccess(c: any, key: string, scope: KvScope = 'key'): Promise<Response | null> {
   const user = await intakeActor(c);
   if (!user?.email) return c.json({ error: 'Sign in required.' }, 401);
-  if (await intakeIsAdmin(user) || STAFF_VIEW_ROLES.has(trustedRole(user))) return null;
-  if (kvOwnKey(key, String(user.id || ''), String(user.email || ''))) return null;
-  return c.json({ error: 'You may not read or change that record.' }, 403);
+  const allowed = kvAccessAllowed({
+    admin: await intakeIsAdmin(user),
+    scope,
+    key,
+    userId: String(user.id || ''),
+    email: String(user.email || ''),
+  });
+  if (allowed) return null;
+  return c.json({
+    error: scope === 'scan'
+      ? 'Administrator access is required.'
+      : 'You may not read or change that record.',
+  }, 403);
 }
 
-/** Staff only — no portal user needs a bulk scan or a destructive write. */
+/** A bulk scan or a free-text delete: administrators only. */
 async function requireKvStaff(c: any): Promise<Response | null> {
-  const user = await intakeActor(c);
-  if (!user?.email) return c.json({ error: 'Sign in required.' }, 401);
-  if (await intakeIsAdmin(user) || STAFF_VIEW_ROLES.has(trustedRole(user))) return null;
-  return c.json({ error: 'Internal access is required.' }, 403);
+  return await requireKvAccess(c, '', 'scan');
 }
 
 app.post('/make-server-3eae23a6/kv/set', async (c) => {
@@ -18454,16 +18437,7 @@ async function inviteToCustomerPortal(opts: {
  * had a login for a fortnight reads as a phishing attempt, and teaches them to
  * distrust the next one.
  */
-/**
- * Already active, or further along than active.
- *
- * Two things advance a job now — a settled deposit and the office saying so
- * by hand — and both must be forward-only for the same reason: a second
- * deposit, or a mis-click on a job already underway, must never drag it back
- * to `approved`. One list, so the two triggers cannot drift apart on what
- * "already active" means.
- */
-const ACTIVE_OR_LATER = ['approved', 'assigned', 'in-progress', 'completed', 'closed'];
+
 
 /**
  * A deposit is an approval, and the quote has to say so.
@@ -18597,76 +18571,7 @@ async function advancePipelineToApproved(
   }
 }
 
-/**
- * A PAID DEPOSIT MAKES THE JOB ACTIVE.
- *
- * Eric, 2026-12-01: *"micheals needs to got active si when we get a
- * deposite..."*
- *
- * WHAT WAS WRONG, MEASURED
- *
- * "Active jobs" on the dashboard counts WORK REQUESTS whose status is
- * assigned, in-progress or approved. Nothing in the payment path touched that
- * status, so a $17,000 deposit left Michael's job at `pending` and the figure
- * read 1 when it should have read 2. The deposit was recorded perfectly
- * everywhere else — the receipt, the schedule, the portal — and the one number
- * Eric looks at did not move.
- *
- * APPROVED, NOT IN-PROGRESS. Money is in and the work is real, but nobody is
- * going anywhere yet; `in-progress` is what the crew booking sets, because
- * that is when somebody is actually due on site. Both count as active, so the
- * dashboard moves on the deposit and the distinction still means something.
- *
- * ONLY FORWARD. A job already assigned or in progress is left alone: a second
- * draw must never drag a job that is underway back to approved.
- *
- * The work request is the job, deliberately. There are `job:` records too —
- * stubs opened when a request arrives, all of them carrying no status at all,
- * read by nothing. Advancing those as well would be keeping two answers to
- * "is this job active", so the stub is stamped for provenance only and the
- * work request stays the truth. See tasks/found-not-fixed.md.
- */
-/**
- * ADVANCE ONE JOB TO ACTIVE, and the only place that decides what that means.
- *
- * Extracted so a JUNK deposit can do the same thing a quote deposit does.
- * Eric, 2026-12-02: "lets make number 3 real".
- *
- * The two deposits resolve their job differently — a quote deposit through
- * `payment.quoteId` → `quote.workRequestId`, a junk deposit through
- * `estimate.workRequestId` — and that is the only difference between them. The
- * forward-only rule, the status it lands on and the provenance it stamps are
- * one answer here rather than two that drift. The comment above is emphatic
- * that there must be one answer to "is this job active"; a second copy keyed
- * off estimates would have been exactly that.
- */
-async function advanceJobToActive(
-  workRequestId: string,
-  how: { activatedBy: string; paymentId?: string | null; jobId?: string },
-): Promise<{ moved: boolean; to?: string; workRequestId?: string }> {
-  const wrId = String(workRequestId || '').trim();
-  if (!wrId) return { moved: false };
 
-  const wr = await kv.get(`wr:${wrId}`).catch(() => null) as any;
-  if (!wr?.id) return { moved: false };
-
-  const status = String(wr.status || '').trim().toLowerCase();
-  /* Already active, or further along. Forward only. */
-  if (ACTIVE_OR_LATER.includes(status)) {
-    return { moved: false, to: status, workRequestId: wrId };
-  }
-
-  const now = new Date().toISOString();
-  await persistWorkRequest({
-    ...wr,
-    status: 'approved',
-    depositPaidAt: wr.depositPaidAt || now,
-    activatedBy: how.activatedBy,
-    activatedFromPaymentId: how.paymentId || null,
-    updated_at: now,
-  });
-  return { moved: true, to: 'approved', workRequestId: wrId };
-}
 
 async function markJobActiveFromDeposit(payment: any): Promise<{ moved: boolean; to?: string; workRequestId?: string }> {
   const quoteId = String(payment?.quoteId || '').trim();
