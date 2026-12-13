@@ -315,6 +315,19 @@ export default function JobDetail({ jobId, jobName, status, quotedTotal, otherJo
       const credits = items.filter((i: any) => i?.kind === 'credit');
       const buys = items.filter((i: any) => i?.kind !== 'credit');
 
+      /*
+       * A DATE THE SERVER REFUSED, said out loud.
+       *
+       * The model keeps inventing the year — three rows in Michael's job read
+       * 2020, 2012 and 2023 off receipts bought that week — so `receiptDate`
+       * refuses anything in the future or older than two years. The form then
+       * keeps today's date, and this is what stops that looking like the
+       * reader having read today off the paper.
+       */
+      if (r.dateIgnored) {
+        toast.info(`Ignored a date that read ${String(r.dateIgnored)} — check the date before saving.`, { duration: 8000 });
+      }
+
       const got = [
         r.vendor && 'store',
         r.date && 'date',

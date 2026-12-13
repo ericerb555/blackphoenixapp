@@ -28,3 +28,42 @@ export function printedLinesTotal(subtotal: unknown, tax: unknown, total: unknow
   const got = Math.abs(Number(total) || 0);
   return Math.abs(sum - got) > 0.02 ? sum : null;
 }
+
+/**
+ * A DATE THE READER GOT WRONG, ON A ROW THAT IS ALREADY RECORDED.
+ *
+ * The same rule the server now applies to a fresh reading
+ * (`receiptReading.receiptDate`), applied to what is already in the job —
+ * because three rows in Michael's job carry 2020-12-08, 2012-08-26 and
+ * 2023-12-03 and nothing on the screen says so. A receipt filed six years ago
+ * is in no month's costs, and the only person who can tell is the one holding
+ * the paper.
+ *
+ * It is a FLAG, not a correction: the row says what it says, and a person
+ * decides.
+ */
+export function dateLooksMisread(date: unknown, today: string): boolean {
+  const text = String(date || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const read = Date.parse(`${text}T00:00:00Z`);
+  const now = Date.parse(`${String(today).slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(read) || !Number.isFinite(now)) return false;
+  const days = (now - read) / 86400000;
+  return days < -1 || days > 730;
+}
+
+/**
+ * The day as somebody reads it, WITHOUT asking a clock what day it is.
+ *
+ * `new Date('2026-12-08').toLocaleDateString()` is 12/7/2026 anywhere west of
+ * Greenwich — the string parses as UTC midnight and renders in local time. The
+ * two read-only receipt lists did exactly that, which is why a receipt stored
+ * as 2026-12-08 was reported as 12/7. Splitting the string has no timezone in
+ * it at all.
+ */
+export function receiptDay(date: unknown): string {
+  const text = String(date || '').slice(0, 10);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return text;
+  return `${Number(m[2])}/${Number(m[3])}/${m[1]}`;
+}

@@ -32,6 +32,8 @@ import { signMediaValues } from "./mediaSigning.ts";
 
 const router = new Hono();
 
+import { redactCardNumbers, receiptDate } from "./receiptReading.ts";
+
 const PREFIX = "jobfin:";
 
 const STAFF = new Set([
@@ -240,11 +242,22 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
       "time is the 24-hour clock time printed on the receipt.",
       "total is the FINAL amount paid including tax, a number, no currency symbol.",
       "subtotal and tax are the printed lines; leave either null if not shown.",
-      "invoiceNumber is the receipt, invoice or transaction number if printed.",
+      "invoiceNumber is THE NUMBER THAT IDENTIFIES THIS TICKET, and it is the",
+      "field most often missed. Report it EXACTLY as printed — every character,",
+      "leading zeros, letters and dashes kept — and do not shorten it. It is",
+      "printed under any of these words: INVOICE, INVOICE NO, RECEIPT, ORDER,",
+      "ORDER NO, SALES ORDER, TICKET, TRANS, TRANSACTION, REF, DOC, SO#, #.",
+      "It sits at the top beside the store details, or at the bottom beside the",
+      "barcode. If more than one is printed, give the invoice or order number",
+      "rather than the till, register, clerk or customer number.",
+      "Do NOT report a card number in this field or any other — see below.",
       "description is a short phrase naming what was bought overall, e.g.",
       "'framing lumber and fixings'.",
-      "items are the material lines, at most twenty, each with its own quantity",
-      "and price where the receipt prints them.",
+      "items are the material lines, at most forty, each with its own quantity",
+      "and price where the receipt prints them. Keep the line EXACTLY as the",
+      "receipt prints it, including sizes and product codes — 2x4x8, 5/4x6-16,",
+      "ABW66Z. Do not tidy, translate or summarise a line, and do not drop one",
+      "because it is abbreviated.",
       "",
       "paymentType, read from the tender line at the bottom:",
       "  VISA, MASTERCARD, AMEX, 'CREDIT'        -> credit",
@@ -274,6 +287,18 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
       "If you cannot read a field, use null. Never guess a vendor, a total,",
       "a date or a payment type. kind is the one field with a default: when",
       "nothing on the receipt suggests a return, it is 'purchase'.",
+      "",
+      /*
+       * THE YEAR, which is the part that goes wrong. Three rows in the live
+       * job read 2020-12-08, 2012-08-26 and 2023-12-03 off receipts bought
+       * this month: the day and month were right and the year was invented.
+       * Telling the model what today is costs nothing and gives it something
+       * to check its own answer against; `receiptDate` refuses the rest.
+       */
+      `Today is ${new Date().toISOString().slice(0, 10)}. A receipt being`,
+      "photographed is nearly always from the last few weeks. Read the year",
+      "from the paper, and when the year is not legible use the current one —",
+      "never guess a year from the look of the receipt.",
     ].join("\n");
 
     const response = await recordedOpenAIFetch(
@@ -292,7 +317,9 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
             ],
           }],
           /* Twenty line items with names and prices do not fit in 600. */
-          max_tokens: 1500,
+          /* Forty lines with names and prices do not fit in 1500 — a 45k
+             lumber order is exactly the receipt whose detail matters most. */
+          max_tokens: 3000,
           response_format: { type: "json_object" },
         }),
       },
@@ -324,25 +351,32 @@ router.post("/make-server-3eae23a6/job-financials/read-receipt", async (c) => {
     const payment = String(parsed.paymentType || "").toLowerCase();
 
     /*
-     * A CARD NUMBER IS NEVER CARRIED, whatever the model returns.
+     * A CARD NUMBER IS NEVER CARRIED, whatever the model returns — and that is
+     * now the ONLY thing taken out.
      *
-     * The prompt says not to read one, and this is the belt: any run of four
-     * or more digits is stripped from the free-text fields before they leave
-     * the server. A receipt prints a masked PAN, a model will happily repeat
-     * it, and the one question anybody asks later — card or account — is
-     * answered by paymentType.
+     * Eric, 2026-12-12: *"the scanning ... hasnt been getting the invoice
+     * numbers of the reciepts"*. It was reading them; this belt was deleting
+     * them, because it removed every run of four or more digits and a receipt
+     * number is a run of four or more digits.
+     * `receiptReading.redactCardNumbers` holds the shaped rule and the
+     * argument.
      */
-    const noCardDigits = (v: string | null): string | null =>
-      v == null ? null : v.replace(/[\d*x\u2022]{4,}/gi, "").replace(/\s{2,}/g, " ").trim() || null;
+    const noCardDigits = redactCardNumbers;
 
-    const items = Array.isArray(parsed.items) ? parsed.items.slice(0, 20) : [];
+    const items = Array.isArray(parsed.items) ? parsed.items.slice(0, 40) : [];
+
+    /* The date, and the year the model keeps inventing - see `receiptDate`. */
+    const when = receiptDate(parsed.date, new Date().toISOString().slice(0, 10));
 
     return c.json({
       success: true,
       reading: {
         vendor: noCardDigits(text(parsed.vendor, 120)),
         storeNumber: noCardDigits(text(parsed.storeNumber, 60)),
-        date: /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.date || "")) ? String(parsed.date) : null,
+        date: when.date,
+        /* Said out loud, so the screen can report that a date was thrown away
+           rather than leaving somebody to notice that it kept today's. */
+        dateIgnored: when.ignored,
         time: /^([01]\d|2[0-3]):[0-5]\d$/.test(String(parsed.time || "")) ? String(parsed.time) : null,
         subtotal: money(parsed.subtotal),
         tax: money(parsed.tax),

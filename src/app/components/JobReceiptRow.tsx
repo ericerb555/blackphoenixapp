@@ -24,7 +24,7 @@ import { API_BASE_URL } from '../lib/apiConfig';
 import { authedHeaders } from '../utils/authHeaders';
 import { jobFinancialService, type PurchaseEntry } from '../lib/services/jobFinancialService';
 import { isCredit, type MoneyKind } from '../lib/creditKind';
-import { printedLinesTotal } from '../lib/receiptTotals';
+import { printedLinesTotal, dateLooksMisread, receiptDay } from '../lib/receiptTotals';
 
 const API = `${API_BASE_URL}/make-server-3eae23a6`;
 
@@ -68,7 +68,13 @@ export interface JobReceiptRowProps {
 
 export default function JobReceiptRow({ purchase: p, fallbackJobId, onChanged }: JobReceiptRowProps) {
   const [fixing, setFixing] = useState(false);
-  const [fix, setFix] = useState({ kind: 'purchase' as MoneyKind, vendor: '', amount: '', date: '', description: '' });
+  /* The invoice number is in here because the reader was losing it until
+     2026-12-12 and a job's receipts carry the wreckage — `-`, `Z6---`, blank.
+     Correcting a receipt has to be able to put the supplier's own number back
+     on it, or those rows can never be matched to a statement. */
+  const [fix, setFix] = useState({
+    kind: 'purchase' as MoneyKind, vendor: '', amount: '', date: '', description: '', invoiceNumber: '',
+  });
 
   /*
    * The job the row is on, not the job on screen: a split receipt writes a
@@ -84,6 +90,7 @@ export default function JobReceiptRow({ purchase: p, fallbackJobId, onChanged }:
       amount: String(Math.abs(Number(p.totalCost) || 0)),
       date: String(p.date || '').slice(0, 10),
       description: String(p.description || ''),
+      invoiceNumber: String(p.invoiceNumber || ''),
     });
     setFixing(true);
   };
@@ -98,6 +105,9 @@ export default function JobReceiptRow({ purchase: p, fallbackJobId, onChanged }:
       totalCost: amount,
       date: fix.date || p.date,
       description: fix.description.trim() || fix.vendor.trim(),
+      /* Cleared deliberately when it is emptied: a leftover `-` from the old
+         redaction is worse than no number at all. */
+      invoiceNumber: fix.invoiceNumber.trim() || undefined,
       /* So a corrected credit reads as one in the job's own categories, the
          same way a credit entered on the form does. */
       category: fix.kind === 'credit' ? 'Credit' : (p.category === 'Credit' ? 'Materials' : p.category),
@@ -121,6 +131,8 @@ export default function JobReceiptRow({ purchase: p, fallbackJobId, onChanged }:
      row, because a total read too high is only found by somebody comparing it
      against the ticket. */
   const mismatch = printedLinesTotal(p.subtotal, p.tax, p.totalCost);
+  /* And the year the reader keeps inventing — see `dateLooksMisread`. */
+  const misdated = dateLooksMisread(p.date, new Date().toISOString().slice(0, 10));
 
   return (
     <div className="bg-[#0A0A0A] border border-zinc-800 rounded-lg p-3 flex items-start justify-between gap-3">
@@ -143,12 +155,17 @@ export default function JobReceiptRow({ purchase: p, fallbackJobId, onChanged }:
           )}
         </p>
         <p className="text-xs text-zinc-500">
-          {p.date}
+          {receiptDay(p.date)}
           {p.description ? ` · ${p.description}` : ''}
           {p.category ? ` · ${p.category}` : ''}
           {p.paidBy ? ` · paid by ${p.paidBy}` : ''}
           {p.invoiceNumber ? ` · #${p.invoiceNumber}` : ''}
         </p>
+        {misdated && (
+          <p className="text-xs text-amber-300/90">
+            Dated {receiptDay(p.date)} — check the date on the paper.
+          </p>
+        )}
         {mismatch != null && (
           <p className="text-xs text-amber-300/90">
             Printed lines make {money(mismatch)} — check the total against the paper.
@@ -232,6 +249,8 @@ export default function JobReceiptRow({ purchase: p, fallbackJobId, onChanged }:
                 onChange={(e) => setFix((f) => ({ ...f, date: e.target.value }))} />
               <input className={INPUT} placeholder="What it was for"
                 value={fix.description} onChange={(e) => setFix((f) => ({ ...f, description: e.target.value }))} />
+              <input className={INPUT} placeholder="Receipt / invoice no."
+                value={fix.invoiceNumber} onChange={(e) => setFix((f) => ({ ...f, invoiceNumber: e.target.value }))} />
             </div>
             <div className="flex items-center justify-end gap-2">
               <button onClick={() => setFixing(false)}
