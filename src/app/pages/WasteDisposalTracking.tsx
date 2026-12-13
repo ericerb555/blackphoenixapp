@@ -652,7 +652,7 @@ export default function WasteDisposalTracking({ onNavigate }: { onNavigate?: (pa
                           <div className="flex items-center gap-3 mb-2">
                             <h3 className="text-lg font-semibold">{entry.material}</h3>
                             <span className={`px-2 py-1 rounded-lg text-sm font-medium ${getStatusColor(entry.status)} bg-current/10`}>
-                              {entry.status.replace('_', ' ').toUpperCase()}
+                              {String(entry.status || 'unknown').replace('_', ' ').toUpperCase()}
                             </span>
                             {entry.wasteType === 'hazardous' && (
                               <span className="px-2 py-1 rounded-lg text-sm font-medium bg-yellow-500/10 text-yellow-400 flex items-center gap-1">
@@ -668,11 +668,11 @@ export default function WasteDisposalTracking({ onNavigate }: { onNavigate?: (pa
                             </div>
                             <div>
                               <span className="text-gray-400">Quantity:</span>
-                              <p className="font-medium">{entry.quantity} {entry.unit.replace('_', ' ')}</p>
+                              <p className="font-medium">{entry.quantity} {String(entry.unit || '').replace('_', ' ')}</p>
                             </div>
                             <div>
                               <span className="text-gray-400">Cost:</span>
-                              <p className="font-medium">${entry.cost.toFixed(2)}</p>
+                              <p className="font-medium">${(Number(entry.cost) || 0).toFixed(2)}</p>
                             </div>
                             <div>
                               <span className="text-gray-400">Disposal:</span>
@@ -1225,7 +1225,7 @@ export default function WasteDisposalTracking({ onNavigate }: { onNavigate?: (pa
                 <div>
                   <label className="text-sm text-gray-400">Status</label>
                   <p className={`font-medium ${getStatusColor(selectedEntry.status)}`}>
-                    {selectedEntry.status.replace('_', ' ').toUpperCase()}
+                    {String(selectedEntry.status || 'unknown').replace('_', ' ').toUpperCase()}
                   </p>
                 </div>
               </div>
@@ -1236,7 +1236,7 @@ export default function WasteDisposalTracking({ onNavigate }: { onNavigate?: (pa
                 </div>
                 <div>
                   <label className="text-sm text-gray-400">Quantity</label>
-                  <p className="font-medium">{selectedEntry.quantity} {selectedEntry.unit.replace('_', ' ')}</p>
+                  <p className="font-medium">{selectedEntry.quantity} {String(selectedEntry.unit || '').replace('_', ' ')}</p>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">
@@ -1325,7 +1325,7 @@ export default function WasteDisposalTracking({ onNavigate }: { onNavigate?: (pa
                         <div className="flex-1">
                           <p className="text-sm">{entry.material} — {entry.projectName}</p>
                           <p className="text-xs text-gray-500">
-                            {entry.quantity} {entry.unit.replace('_', ' ')} · {entry.dumpLocation || 'no location set'}
+                            {entry.quantity} {String(entry.unit || '').replace('_', ' ')} · {entry.dumpLocation || 'no location set'}
                           </p>
                         </div>
                         <span className="text-sm text-gray-400">

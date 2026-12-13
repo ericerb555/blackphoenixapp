@@ -41,10 +41,35 @@ async function affiliateRequest(path: string, init: RequestInit = {}) {
   return json;
 }
 
+/**
+ * THE FIGURES ARE NUMBERS BY THE TIME THEY REACH THE SCREEN.
+ *
+ * Every amount on this page is printed with `.toFixed(2)`, which throws on
+ * `undefined` — so an affiliate record missing `pendingCredit`, or carrying it
+ * as a string, took the whole page down rather than showing nothing earned.
+ * Shaped here, at the one door, because there are a dozen readers.
+ */
+function asStats(raw: any): AffiliateStats | null {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    ...raw,
+    email: String(raw.email || ''),
+    code: String(raw.code || ''),
+    clicks: Number(raw.clicks) || 0,
+    signups: Number(raw.signups) || 0,
+    conversions: Number(raw.conversions) || 0,
+    pendingCredit: Number(raw.pendingCredit) || 0,
+    paidCredit: Number(raw.paidCredit) || 0,
+    history: Array.isArray(raw.history)
+      ? raw.history.map((e: any) => ({ ...e, credit: Number(e?.credit) || 0 }))
+      : [],
+  };
+}
+
 async function loadAffiliate(email: string): Promise<AffiliateStats | null> {
   try {
     const json = await affiliateRequest(`/affiliates/${encodeURIComponent(email)}`);
-    return json.stats || null;
+    return asStats(json.stats);
   } catch (err) {
     console.error('Network error loading affiliate stats:', err);
     return null;
@@ -86,7 +111,7 @@ export default function AffiliateProgram() {
     setJoining(true);
     try {
       const data = await affiliateRequest('/affiliates/join', { method: 'POST', body: JSON.stringify({ name: guestName || name }) });
-      setStats(data.stats);
+      setStats(asStats(data.stats));
       toast.success(data.existing ? 'Your affiliate account is ready.' : 'Welcome to the affiliate program!');
     } catch (error: any) {
       toast.error(error.message || 'Unable to join the affiliate program.');
@@ -100,7 +125,7 @@ export default function AffiliateProgram() {
     setRequestingPayout(true);
     try {
       const data = await affiliateRequest(`/affiliates/${encodeURIComponent(email)}/payout-requests`, { method: 'POST', body: JSON.stringify({ amount: available, payoutMethod: 'manual_review' }) });
-      setStats(data.stats); toast.success(`Payout request for $${available.toFixed(2)} submitted for review.`);
+      setStats(asStats(data.stats)); toast.success(`Payout request for $${available.toFixed(2)} submitted for review.`);
     } catch (error: any) { toast.error(error.message || 'Unable to submit payout request.'); }
     finally { setRequestingPayout(false); }
   }

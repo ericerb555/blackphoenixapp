@@ -510,7 +510,8 @@ export default function VideoStudio() {
     navigator.clipboard.writeText(text).then(() => toast.success('Caption + hashtags copied.'));
   };
 
-  const readyScenes = script?.scenes.filter((s) => s.imageUrl).length || 0;
+  /* The optional chain stops at `script`; `scenes` is the undefined one. */
+  const readyScenes = (script?.scenes ?? []).filter((s) => s.imageUrl).length;
 
   // --- UI -------------------------------------------------------------------
   return (
@@ -596,7 +597,7 @@ export default function VideoStudio() {
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <CardTitle className="flex items-center gap-2"><FileVideo className="h-5 w-5" /> 2. Scenes</CardTitle>
-                    <CardDescription>{script.title} · {readyScenes}/{script.scenes.length} scenes have visuals</CardDescription>
+                    <CardDescription>{script.title} · {readyScenes}/{(script.scenes ?? []).length} scenes have visuals</CardDescription>
                   </div>
                   <Button onClick={buildAllAssets} disabled={buildingAll} variant="secondary">
                     {buildingAll ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
@@ -746,7 +747,7 @@ export default function VideoStudio() {
                 <div key={p.id} className="flex items-center justify-between gap-2 rounded-md border p-2">
                   <button className="min-w-0 flex-1 text-left" onClick={() => openProject(p)}>
                     <div className="truncate text-sm font-medium">{p.title}</div>
-                    <div className="truncate text-xs text-muted-foreground">{p.scenes.length} scenes · {p.aspect}</div>
+                    <div className="truncate text-xs text-muted-foreground">{(p.scenes ?? []).length} scenes · {p.aspect}</div>
                   </button>
                   <Button size="sm" variant="ghost" onClick={() => deleteProject(p.id)}><Trash2 className="h-4 w-4" /></Button>
                 </div>

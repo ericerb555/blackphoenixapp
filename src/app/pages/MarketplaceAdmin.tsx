@@ -123,6 +123,19 @@ const CATEGORY_META: Record<ProductCategory, { label: string; icon: any; color: 
   bundle:      { label: 'Bundle',       icon: Layers,      color: 'text-orange-400',  bg: 'bg-orange-500/10 border-orange-500/20' },
 };
 
+/**
+ * A CATEGORY THIS SCREEN DOES NOT KNOW still gets a row.
+ *
+ * `CATEGORY_META[p.category].icon` threw `reading 'icon'` on any product whose
+ * category is not one of the twelve above — a category renamed on the server, a
+ * product written by another screen, a half-saved draft. A storefront admin
+ * that disappears because one product is filed oddly is worse than a tag
+ * reading the word as it came.
+ */
+const categoryMeta = (category: unknown) =>
+  CATEGORY_META[String(category || '') as ProductCategory]
+  ?? { label: String(category || 'Other'), icon: Package, color: 'text-gray-400', bg: 'bg-gray-500/10 border-gray-500/20' };
+
 const DEFAULT_PRODUCTS: AdminProduct[] = [
   {
     id: 'eb-landlord-ops', category: 'ebook', pricingModel: 'one_time', deliveryMethod: 'download',
@@ -384,9 +397,11 @@ function ProductForm({ product, onSave, onCancel }: {
   onCancel: () => void;
 }) {
   const [form, setForm] = useState<AdminProduct>({ ...product });
-  const [featuresText, setFeaturesText] = useState(product.features.join('\n'));
-  const [audienceText, setAudienceText] = useState(product.audience.join(', '));
-  const [fileTypesText, setFileTypesText] = useState(product.fileTypes.join(', '));
+  /* A product saved without one of these lists is still editable — the three
+     `.join` calls threw `reading 'join'` and took the admin screen down. */
+  const [featuresText, setFeaturesText] = useState((product.features ?? []).join('\n'));
+  const [audienceText, setAudienceText] = useState((product.audience ?? []).join(', '));
+  const [fileTypesText, setFileTypesText] = useState((product.fileTypes ?? []).join(', '));
   const [priceInput, setPriceInput] = useState((product.price / 100).toFixed(2));
   const [origPriceInput, setOrigPriceInput] = useState(product.originalPrice ? (product.originalPrice / 100).toFixed(2) : '');
   const [imgPrompt, setImgPrompt] = useState('');
@@ -975,8 +990,9 @@ export default function MarketplaceAdmin() {
   }
 
   const CatIcon = ({ cat }: { cat: ProductCategory }) => {
-    const Icon = CATEGORY_META[cat].icon;
-    return <Icon className={`w-4 h-4 ${CATEGORY_META[cat].color}`} />;
+    const meta = categoryMeta(cat);
+    const Icon = meta.icon;
+    return <Icon className={`w-4 h-4 ${meta.color}`} />;
   };
 
   return (
@@ -1144,7 +1160,7 @@ export default function MarketplaceAdmin() {
       {viewMode === 'list' ? (
         <div className="space-y-2">
           {filtered.map((p, i) => {
-            const meta = CATEGORY_META[p.category];
+            const meta = categoryMeta(p.category);
             const Icon = meta.icon;
             return (
               <div key={p.id} className={`bg-[#1A1A1A] border rounded-xl px-5 py-4 flex items-center gap-4 transition ${p.visible ? 'border-[#2A2A2A]' : 'border-[#2A2A2A] opacity-60'}`}>
@@ -1187,7 +1203,7 @@ export default function MarketplaceAdmin() {
                   </div>
                   <div className="flex items-center gap-3 mt-0.5">
                     <span className={`text-xs ${meta.color}`}>{meta.label}</span>
-                    <span className="text-xs text-gray-500">{p.fileTypes.join(', ')}</span>
+                    <span className="text-xs text-gray-500">{(p.fileTypes ?? []).join(', ')}</span>
                     {p.pages && <span className="text-xs text-gray-500">{p.pages}pp</span>}
                   </div>
                 </div>
@@ -1240,7 +1256,7 @@ export default function MarketplaceAdmin() {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered.map(p => {
-            const meta = CATEGORY_META[p.category];
+            const meta = categoryMeta(p.category);
             const Icon = meta.icon;
             return (
               <div key={p.id} className={`bg-[#1A1A1A] border rounded-xl p-5 space-y-3 transition ${p.visible ? 'border-[#2A2A2A]' : 'border-[#2A2A2A] opacity-60'}`}>

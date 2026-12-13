@@ -74,6 +74,17 @@ interface Gap {
   phrases: string[];
 }
 
+/**
+ * A FIGURE FROM A REPORT, RENDERED SAFELY.
+ *
+ * These pages print numbers straight out of a server report, and React refuses
+ * to render an object — "Objects are not valid as a React child (found: object
+ * with keys {total, revenue})" took this screen down whenever a count came
+ * back shaped differently. A dash is the honest rendering of a figure we did
+ * not get.
+ */
+const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : '—');
+
 export default function ExchangeTowns() {
   const [towns, setTowns] = useState<Territory[]>([]);
   const [gaps, setGaps] = useState<Gap[]>([]);
@@ -385,7 +396,7 @@ export default function ExchangeTowns() {
     }, `act:${findingId}`);
     setConfirming(null);
     if (body) {
-      setSaid({ ok: true, text: body.summary || 'Done.' });
+      setSaid({ ok: true, text: typeof body.summary === 'string' && body.summary ? body.summary : 'Done.' });
       await Promise.all([load(), loadHealth(), loadClock()]);
     }
   }, [call, load, loadHealth]);
@@ -475,7 +486,13 @@ export default function ExchangeTowns() {
 
               {health && (
                 <div className="bpx-desc" style={{ marginBottom: 10 }}>
-                  {health.towns} town(s), {health.listings} listing(s).{' '}
+                  {/* A COUNT, OR A DASH. The health report is rendered
+                      straight into the page, so a field that comes back as an
+                      object — a renamed server shape, `{total, revenue}` —
+                      threw "Objects are not valid as a React child" and took
+                      the screen down rather than showing an unknown figure. */}
+                  {count(health.towns)} town(s),
+                  {' '}{count(health.listings)} listing(s).{' '}
                   {health.lastRun
                     ? `Last run ${new Date(health.lastRun.at).toLocaleString()} — ${health.lastRun.why}`
                     : 'The upkeep clock has no recorded run.'}
@@ -497,7 +514,10 @@ export default function ExchangeTowns() {
               )}
               {briefNote && <div className="bpx-desc" style={{ marginBottom: 12 }}>{briefNote}</div>}
 
-              {health && !health.findings.length && (
+              {/* `health.findings` on a health report that carries no findings
+                  array at all — a renamed field, an older server — threw
+                  `reading 'length'` and took the page down. */}
+              {health && !health.findings?.length && (
                 <div className="bpx-desc" style={{ color: '#34d399' }}>
                   <CheckCircle2 size={14} /> Nothing outstanding.
                 </div>
@@ -608,14 +628,20 @@ export default function ExchangeTowns() {
               {clock && (
                 <>
                   <div className="bpx-desc" style={{ marginBottom: 10 }}>
-                    {clock.summary || 'The clock has not run yet.'}
+                    {/* A SENTENCE, OR THE FALLBACK. `|| 'The clock has not
+                        run yet.'` passes an OBJECT straight through, and a
+                        summary that came back as `{total, revenue}` is what
+                        React refused to render. */}
+                    {typeof clock.summary === 'string' && clock.summary
+                      ? clock.summary
+                      : 'The clock has not run yet.'}
                   </div>
 
                   {/* The two counts mean different things and have different
                       fixes, which is why the route separates them. */}
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, marginBottom: 12 }}>
                     <span className="bpx-desc">
-                      Refreshes a town every <strong>{clock.refreshAfterDays}</strong> days
+                      Refreshes a town every <strong>{count(clock.refreshAfterDays)}</strong> days
                     </span>
                     {!clock.secretConfigured && (
                       <span className="bpxb-failed" style={{ margin: 0 }}>
@@ -624,12 +650,12 @@ export default function ExchangeTowns() {
                     )}
                     {clock.failedRecently > 0 && (
                       <span style={{ color: '#f87171' }}>
-                        {clock.failedRecently} recent run(s) failed
+                        {count(clock.failedRecently)} recent run(s) failed
                       </span>
                     )}
                     {clock.refusedRecently > 0 && (
                       <span style={{ color: '#fbbf24' }}>
-                        {clock.refusedRecently} recent tick(s) refused
+                        {count(clock.refusedRecently)} recent tick(s) refused
                       </span>
                     )}
                   </div>
@@ -737,7 +763,7 @@ export default function ExchangeTowns() {
                               to be hidden for having no name. */}
                           {gap.category ?? 'No category matched'}
                         </div>
-                        {gap.phrases.length > 0 && (
+                        {gap.phrases?.length > 0 && (
                           <div className="bpxb-tile-services">
                             {/* Their words. "47 people asked for this" lands
                                 harder with two of them beside it. */}
@@ -748,7 +774,7 @@ export default function ExchangeTowns() {
                       <div className="bpx-tags">
                         {gap.town && <span className="bpx-pill bpxb-pill-listed">{gap.town}</span>}
                         <span className="bpx-pill bpxb-pill-claimed">
-                          {gap.searches} {gap.searches === 1 ? 'search' : 'searches'}
+                          {count(gap.searches)} {gap.searches === 1 ? 'search' : 'searches'}
                         </span>
                       </div>
                     </div>
@@ -847,8 +873,12 @@ export default function ExchangeTowns() {
                         <div style={{ minWidth: 0 }}>
                           <div className="bpxb-biz-name">{t.name}{t.state ? `, ${t.state}` : ''}</div>
                           <div className="bpxb-note">
-                            {t.listings} listing{t.listings === 1 ? '' : 's'}
-                            {t.postcodes.length ? ` · ${t.postcodes.join(', ')}` : ' · no postcodes'}
+                            {/* A count, or a dash — same reason as the health
+                                report above: this came back as an object and
+                                React refuses to render one. */}
+                            {count(t.listings)}
+                            {' '}listing{t.listings === 1 ? '' : 's'}
+                            {t.postcodes?.length ? ` · ${t.postcodes.join(', ')}` : ' · no postcodes'}
                             {t.center ? ` · ${t.center.lat.toFixed(3)}, ${t.center.lng.toFixed(3)}` : ' · no centre'}
                           </div>
                         </div>

@@ -143,14 +143,17 @@ export default function LeadCRM() {
           })));
           const rr = await fetch(`${SERVER}/crm/leads`, { headers: await authHeaders() });
           const rj = await rr.json();
-          if (rj.success) setLeads(rj.leads);
+          if (rj.success) setLeads(Array.isArray(rj.leads) ? rj.leads : []);
         } else {
-          setLeads(lj.leads);
+          /* Every figure on this screen is a `leads.filter(...)`, so a
+             payload without a list took the whole page down rather than
+             showing an empty pipeline. */
+          setLeads(Array.isArray(lj.leads) ? lj.leads : []);
         }
       } else {
         console.error('Failed to load CRM leads:', lj.error);
       }
-      if (nj.success) setNotes(nj.notes);
+      if (nj.success) setNotes(Array.isArray(nj.notes) ? nj.notes : []);
     } catch (err) {
       console.error('Network error loading CRM data:', err);
       toast.error('Could not load leads from server');

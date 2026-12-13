@@ -220,7 +220,7 @@ export default function SupplierManagementHub() {
                   <DollarSign className="w-5 h-5 text-purple-400" />
                 </div>
                 <p className="text-3xl font-bold text-white">
-                  ${suppliers.reduce((sum, s) => sum + s.totalSpend, 0).toLocaleString()}
+                  ${suppliers.reduce((sum, s) => sum + (Number(s.totalSpend) || 0), 0).toLocaleString()}
                 </p>
               </div>
 
@@ -287,7 +287,7 @@ export default function SupplierManagementHub() {
                       </div>
                       <div className="text-right">
                         <p className="text-sm text-zinc-400 mb-1">Total Spend</p>
-                        <p className="text-2xl font-bold text-green-400">${supplier.totalSpend.toLocaleString()}</p>
+                        <p className="text-2xl font-bold text-green-400">${(Number(supplier.totalSpend) || 0).toLocaleString()}</p>
                       </div>
                     </div>
 
@@ -396,7 +396,7 @@ export default function SupplierManagementHub() {
                   <DollarSign className="w-5 h-5 text-purple-400" />
                 </div>
                 <p className="text-3xl font-bold text-white">
-                  ${purchaseOrders.reduce((sum, po) => sum + po.total, 0).toLocaleString()}
+                  ${purchaseOrders.reduce((sum, po) => sum + (Number(po.total) || 0), 0).toLocaleString()}
                 </p>
               </div>
             </div>
@@ -424,7 +424,7 @@ export default function SupplierManagementHub() {
                       </div>
                       <div className="text-right">
                         <p className="text-sm text-zinc-400 mb-1">Total</p>
-                        <p className="text-2xl font-bold text-green-400">${po.total.toLocaleString()}</p>
+                        <p className="text-2xl font-bold text-green-400">${(Number(po.total) || 0).toLocaleString()}</p>
                       </div>
                     </div>
 

@@ -142,7 +142,9 @@ export default function SubcontractorPortal() {
 
       if (reqRes.error) throw new Error(reqRes.error.message);
       setOpenJobs(reqRes.data || []);
-      setSubmittedBids(bidRes.data || []);
+      /* An array, or none — `.data` is read straight into `.map` further
+         down, so an object here took the portal down. */
+      setSubmittedBids(Array.isArray(bidRes.data) ? bidRes.data : []);
       // Kept so a bid can name the org it comes from; RLS checks it again.
       setMyOrgIds((memRes.data || []).map((m: any) => m.org_id));
     } catch (e: any) {
