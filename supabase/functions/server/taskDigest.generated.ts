@@ -12,7 +12,7 @@
  * PlanSnapshot type and casts on load.
  */
 
-export const GENERATED_AT = "2026-12-13T02:11:54.252Z";
+export const GENERATED_AT = "2026-12-13T23:58:15.628Z";
 export const PLANS = [
   {
     "file": "todo.md",
@@ -148,11 +148,25 @@ export const PLANS = [
     "lastTouched": "2026-09-21T20:46:09-04:00"
   },
   {
+    "file": "biweekly-payroll-approvals.md",
+    "title": "PLAN — bi-weekly payroll approvals",
+    "open": 2,
+    "done": 10,
+    "lastTouched": "2026-12-12T20:14:19-05:00"
+  },
+  {
     "file": "job-purchase-orders.md",
     "title": "Sending a job's purchase orders",
     "open": 1,
     "done": 2,
     "lastTouched": "2026-09-21T22:20:21-04:00"
+  },
+  {
+    "file": "payroll-persistence-and-the-kv-read.md",
+    "title": "PLAN — the two pre-existing faults under the payroll screen",
+    "open": 1,
+    "done": 9,
+    "lastTouched": "2026-12-12T22:45:10-05:00"
   },
   {
     "file": "ai-emergency-attendant.md",
@@ -195,6 +209,13 @@ export const PLANS = [
     "open": 0,
     "done": 5,
     "lastTouched": "2026-10-06T18:55:45-04:00"
+  },
+  {
+    "file": "fortnight-per-person-breakdown.md",
+    "title": "PLAN — the fortnight, broken down per person",
+    "open": 0,
+    "done": 17,
+    "lastTouched": "2026-12-13T18:13:33-05:00"
   },
   {
     "file": "on-call-system.md",
