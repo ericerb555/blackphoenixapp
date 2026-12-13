@@ -179,13 +179,14 @@ test('IT USES THE SHARED RULE, not a second answer to "is this job active"', () 
    * payment.quoteId, a junk deposit through estimate.workRequestId — and
    * that is the only difference allowed between them.
    */
-  assert.match(server, /async function advanceJobToActive\(/,
+  /* It lives in `jobActivation.ts` since 2026-12-13 — moved so that attaching
+     hours to a quoted job can use the same rule. Still one answer, still
+     extracted rather than copied, which is what this asserts. */
+  const shared = readFileSync('supabase/functions/server/jobActivation.ts', 'utf8');
+  assert.match(shared, /export async function advanceJobToActive\(/,
     'the forward-only rule has to be extracted, not copied');
-
-  const shared = server.slice(
-    server.indexOf('async function advanceJobToActive('),
-    server.indexOf('async function markJobActiveFromDeposit('),
-  );
+  assert.doesNotMatch(server, /async function advanceJobToActive\(/,
+    'index.tsx kept a copy of the activation');
   assert.match(shared, /ACTIVE_OR_LATER\.includes\(status\)/, 'forward only');
   assert.match(shared, /status: 'approved'/, 'approved, not in-progress');
   assert.match(shared, /persistWorkRequest\(/,
