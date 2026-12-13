@@ -1,0 +1,206 @@
+/**
+ * BI-WEEKLY APPROVAL.
+ *
+ * Eric, 2026-12-12: *"add bi weekly approvales"*, after asking whether he or
+ * an admin sees a timesheet before it is paid. Approval was one shift at a
+ * time: a fortnight of five people is about seventy clicks, and nothing said
+ * "this period is done".
+ *
+ * The fortnight arithmetic itself is held in `payPeriod.test.ts`. What these
+ * hold is the part that decides what gets PAID:
+ *
+ *   1. one definition of "approved", called by both routes -- not two
+ *   2. both fortnight routes are administrator-only
+ *   3. a period refuses as a WHOLE while anything in it is held or unsplit
+ *   4. an already-approved shift is left alone rather than re-stamped
+ *   5. the screen reads the period from the server, and the hardcoded July
+ *      2026 run dates are gone
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const root = join(import.meta.dirname, '..');
+const read = (p: string) => readFileSync(join(root, p), 'utf8').split('\r\n').join('\n');
+const strip = (c: string) => c.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+const time = strip(read('supabase/functions/server/time-tracking.tsx'));
+const hub = strip(read('src/app/pages/HREmployeeHub.tsx'));
+
+/** The body of a route, from its handler line to the closing `});`. */
+function routeBody(source: string, matcher: RegExp): string {
+  const at = source.search(matcher);
+  assert.notEqual(at, -1, `route not found: ${matcher}`);
+  const end = source.indexOf('\n});', at);
+  assert.notEqual(end, -1, `route never closes: ${matcher}`);
+  return source.slice(at, end);
+}
+
+/* -- 1. one definition of approval ---------------------------------------- */
+
+test('APPROVAL IS DEFINED ONCE, and both routes call it', () => {
+  /*
+   * The extraction this work rests on. A fortnight approval must do to each
+   * shift exactly what the single-shift button does -- two implementations of
+   * "approved" is how a shift ends up frozen on one screen and payable on
+   * another.
+   *
+   * Asserted as "the route no longer carries the write itself", not as "the
+   * function exists somewhere": extracting a function and leaving the old
+   * body in place adds a copy instead of removing one.
+   */
+  assert.match(time, /async function approveOneEntry\(entry: any\): Promise<ApprovalOutcome>/);
+
+  const single = routeBody(time, /timeTrackingRouter\.post\("\/entries\/:id\/approve"/);
+  assert.match(single, /await approveOneEntry\(entry\)/);
+  assert.doesNotMatch(single, /approved = true/, 'the single-shift route still writes the approval itself');
+  assert.doesNotMatch(single, /approvedAt = /, 'the single-shift route still stamps approvedAt itself');
+
+  const period = routeBody(time, /timeTrackingRouter\.post\("\/pay-periods\/:start\/approve"/);
+  assert.match(period, /await approveOneEntry\(entry\)/);
+  assert.doesNotMatch(period, /approved: true/, 'the fortnight route writes its own approval');
+});
+
+test('an already-approved shift is a no-op, not a second approval', () => {
+  /*
+   * `approvedAt` is the one field saying when somebody actually agreed to pay.
+   * The old route re-stamped it on every call, so approving a fortnight twice
+   * would have moved it on every shift in that fortnight.
+   */
+  const fn = time.slice(time.search(/async function approveOneEntry/));
+  const upTo = fn.slice(0, fn.indexOf('\n}'));
+  assert.match(upTo, /if \(entry\?\.approved\) return \{ ok: true, entry, alreadyApproved: true \}/);
+});
+
+/* -- 2. who may approve a fortnight --------------------------------------- */
+
+test('both fortnight routes are administrator-only', () => {
+  for (const matcher of [
+    /timeTrackingRouter\.get\("\/pay-periods\/:start"/,
+    /timeTrackingRouter\.post\("\/pay-periods\/:start\/approve"/,
+  ]) {
+    const body = routeBody(time, matcher);
+    assert.match(body, /const denial = requireAdmin\(c\);\n  if \(denial\) return denial;/,
+      `${matcher} does not refuse a non-admin`);
+  }
+});
+
+/* -- 3. a fortnight refuses as a whole ------------------------------------ */
+
+test('A HELD OR UNSPLIT SHIFT REFUSES THE WHOLE FORTNIGHT', () => {
+  /*
+   * Not some of it. A fortnight half approved is a payment run nobody can
+   * reason about, and the shortfall turns up in a payslip rather than on the
+   * screen. The refusal is a 400 carrying the blockers, so the screen can
+   * name the person and the day.
+   */
+  const period = routeBody(time, /timeTrackingRouter\.post\("\/pay-periods\/:start\/approve"/);
+  assert.match(period, /if \(summary\.blockers\.length > 0\)/);
+  assert.match(period, /\}, 400\)/);
+  /* And the refusal is decided BEFORE anything is written. */
+  assert.ok(
+    period.indexOf('summary.blockers.length > 0') < period.indexOf('await approveOneEntry'),
+    'shifts are approved before the period is checked for blockers',
+  );
+});
+
+test('hours on no job are a blocker, and both directions are caught', () => {
+  /*
+   * `payroll cannot take these` is the existing rule for unallocated hours.
+   * Over-allocation matters as much: a day split across jobs for more hours
+   * than it is long bills a customer for time nobody worked.
+   */
+  assert.match(time, /function unallocatedOf\(entry: any\): number/);
+  assert.match(time, /Math\.abs\(unallocated\) > 0\.01/);
+  assert.match(time, /not on a job yet/);
+  assert.match(time, /MORE than it is long/);
+});
+
+test('the fortnight is gathered once and used for both the view and the write', () => {
+  // Otherwise the screen can show one fortnight while the approval takes another.
+  assert.match(time, /async function entriesInPayPeriod\(period: PayPeriod\): Promise<any\[\]>/);
+  for (const matcher of [
+    /timeTrackingRouter\.get\("\/pay-periods\/:start"/,
+    /timeTrackingRouter\.post\("\/pay-periods\/:start\/approve"/,
+  ]) {
+    assert.match(routeBody(time, matcher), /await entriesInPayPeriod\(period\)/);
+  }
+});
+
+/* -- 4. one copy of the arithmetic and of the sums ------------------------ */
+
+test('the server reads the SAME period module the screen does', () => {
+  assert.match(time, /from "\.\/payPeriod\.ts"/);
+  assert.match(hub, /from '\.\.\/lib\/weekDays'/);
+  /* `weekDays` re-exports it, so a screen still imports the week from where it
+     always did while the server reaches the same code. */
+  const week = read('src/app/lib/weekDays.ts');
+  assert.match(week, /export \{[\s\S]*?payPeriodOf[\s\S]*?\} from '\.\.\/\.\.\/\.\.\/supabase\/functions\/server\/payPeriod\.ts'/);
+});
+
+test('localDayStamp is no longer a second copy of localDay', () => {
+  /*
+   * There were three: `weekDays.ts` for the screens, `time-tracking.tsx` for
+   * the server, and now `payPeriod.ts`. A pay-period boundary that disagrees
+   * with the day a timesheet is filed under gains and loses days at its edges.
+   */
+  assert.match(time, /const localDayStamp = localDay;/);
+  assert.doesNotMatch(time, /function localDayStamp\(when: Date = new Date\(\)\)/);
+});
+
+test('the allocation sum has one home', () => {
+  assert.match(time, /function allocatedOf\(entry: any\): number/);
+  const sums = time.match(/reduce\(\(s: number, a: any\) => s \+ Number\(a\.hours/g) || [];
+  assert.equal(sums.length, 0, `${sums.length} inline allocation sums are left`);
+});
+
+/* -- 5. the screen ------------------------------------------------------- */
+
+test('the payroll screen reads the fortnight from the server and can approve it', () => {
+  assert.match(hub, /\/pay-periods\/\$\{encodeURIComponent\(key\)\}/);
+  assert.match(hub, /\/pay-periods\/\$\{encodeURIComponent\(periodKey\)\}\/approve/);
+  // Disabled rather than hopeful: the server already said whether it is ready.
+  assert.match(hub, /disabled=\{periodBusy \|\| approvingPeriod \|\| !period\?\.readyToApprove\}/);
+  // And the blockers are shown with a name and a day against them.
+  assert.match(hub, /\{b\.employeeName\}/);
+});
+
+test('the payroll run spans the real fortnight, and the July 2026 dates are gone', () => {
+  assert.doesNotMatch(hub, /periodStart: '2026-07-26'/);
+  assert.doesNotMatch(hub, /periodEnd: '2026-08-08'/);
+  assert.match(hub, /const span = payPeriodOf\(periodKey\);/);
+  assert.match(hub, /periodStart: span\.startKey/);
+  assert.match(hub, /periodEnd: span\.endKey/);
+});
+
+test('the Payroll tile lands on the payroll tab', () => {
+  /*
+   * `UnifiedDashboard.handleNavigation` has always sent `?tab=payroll`, and
+   * this page never read it -- so the owner's Payroll tile opened the employee
+   * roster instead.
+   */
+  assert.match(hub, /new URLSearchParams\(window\.location\.search\)\.get\('tab'\)/);
+  assert.match(hub, /if \(asked === 'payroll'\) return 'payroll';/);
+  const dash = read('src/app/pages/UnifiedDashboard.tsx');
+  assert.match(dash, /path: '\/hr-employee-hub', tab: 'payroll'/);
+});
+
+/* -- 6. the page is not for everyone ------------------------------------- */
+
+test('a non-admin is refused the payroll screen', () => {
+  /*
+   * `time-tracking` is in PORTAL_ALLOWED_ROUTES for `employee` and
+   * `routes.tsx` maps that route to this page, so a crew login can open it by
+   * its own allowed route. The server refuses the data; this refuses the
+   * screen.
+   */
+  assert.match(hub, /if \(!isAdmin && !isOwner\) \{/);
+  assert.match(hub, /This screen is for administrators/);
+  /* After `authLoading`, or an administrator is shown a refusal for the one
+     render before their role lands. */
+  assert.ok(
+    hub.indexOf('if (authLoading)') < hub.indexOf('if (!isAdmin && !isOwner)'),
+    'the refusal is decided before the role has loaded',
+  );
+});

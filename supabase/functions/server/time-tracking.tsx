@@ -10,6 +10,13 @@ import { normaliseTrades, sanitiseTrades } from "./employeeTrades.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { shiftStatus, autoClosePunchOut, blockedFromPayroll, reviewReason, AUTO_CLOSE_AFTER_HOURS } from "./shiftLimits.ts";
+/* The fortnight an approval and a payment are built on, and the local-day
+   arithmetic under it. One rule, imported by the screen as well — see the note
+   at the top of payPeriod.ts. */
+import {
+  localDay, payPeriodOf, shiftPayPeriod, payPeriodLabel, isInPayPeriod,
+  type PayPeriod,
+} from "./payPeriod.ts";
 /* The board's own definition of a job somebody is expected to turn up to.
    Imported rather than restated: it is exported, it is asserted in
    tests/workBoard.test.ts, and a second copy here would drift from it. */
@@ -269,10 +276,16 @@ async function appointmentsForEmployee(employeeId: string): Promise<any[]> {
   );
 }
 
-/** Local YYYY-MM-DD, because UTC calls a New Hampshire evening tomorrow. */
-function localDayStamp(when: Date = new Date()): string {
-  return `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, "0")}-${String(when.getDate()).padStart(2, "0")}`;
-}
+/**
+ * Local YYYY-MM-DD, because UTC calls a New Hampshire evening tomorrow.
+ *
+ * This WAS a third copy of that arithmetic — `weekDays.ts` carried one for the
+ * screens and this file carried its own. `payPeriod.ts` holds the one
+ * remaining, because the pay-period boundary has to agree with the day a
+ * timesheet is filed under or a fortnight gains and loses days at its edges.
+ * The name stays: forty-odd call sites in this file read better as a stamp.
+ */
+const localDayStamp = localDay;
 
 /** Shared with the receipts route — six field spellings, copied nowhere. */
 export function assignedToEmployee(request: any, employee: any, user: any): boolean {
@@ -328,6 +341,87 @@ async function historyKeyFor(entry: any): Promise<string> {
   const when = new Date(entry?.punchIn || Date.now());
   const day = Number.isNaN(when.getTime()) ? localDayStamp() : localDayStamp(when);
   return `time_entry_history:${employeeId}:${day}:${id}`;
+}
+
+/**
+ * HOURS ON AN ENTRY THAT ARE ACTUALLY ON A JOB.
+ *
+ * Was written out inline in five places — the allocations route, the manual
+ * entry, the finish-time correction, the shift-times correction and the week
+ * grid's reply. All five did `round(sum * 100) / 100`; one of them disagreeing
+ * about the rounding would be a payroll figure that disagrees with the screen
+ * that produced it.
+ */
+function allocatedOf(entry: any): number {
+  const rows = Array.isArray(entry?.allocations) ? entry.allocations : [];
+  return Math.round(rows.reduce((sum: number, a: any) => sum + Number(a?.hours || 0), 0) * 100) / 100;
+}
+
+/** Hours on an entry that are on no job yet. Payroll cannot take these. */
+function unallocatedOf(entry: any): number {
+  return Math.round((Number(entry?.totalHours || 0) - allocatedOf(entry)) * 100) / 100;
+}
+
+/**
+ * WHEN A SHIFT HAPPENED, for filing it in a week or a pay period.
+ *
+ * Four spellings, in this order, because an entry does not always have the
+ * first: a day typed in as hours has no `punchOut`, and a row rescued from an
+ * old screen may have only `createdAt`. `hours-summary` already chose this
+ * order; a pay period has to agree with it or the same shift lands in one
+ * fortnight on one screen and the next on another.
+ */
+function shiftWhen(entry: any): Date | null {
+  const when = new Date(entry?.punchOut || entry?.completedAt || entry?.punchIn || entry?.createdAt);
+  return Number.isNaN(when.getTime()) ? null : when;
+}
+
+/**
+ * APPROVE ONE SHIFT FOR PAYROLL. The whole of what approval means.
+ *
+ * Extracted from `POST /entries/:id/approve` on 2026-12-12 — the route's body
+ * is this function now, not a copy of it — because bi-weekly approval
+ * approves a fortnight of shifts and must do to each one exactly what the
+ * single-shift button does. Two implementations of "approved" is how a shift
+ * ends up frozen on one screen and payable on another.
+ *
+ * Two things it will not do:
+ *
+ *   • a shift flagged for review is refused, with the reason the screen
+ *     already shows. An auto-closed shift carries a placeholder finish time,
+ *     and paying a placeholder is paying a guess.
+ *   • a shift already approved is left ALONE, and reported as a success. The
+ *     route used to re-stamp `approvedAt` on a second call; a fortnight
+ *     approved twice would have moved the approval time on every shift in it,
+ *     which is the one field saying when somebody actually agreed to pay.
+ */
+interface ApprovalOutcome {
+  ok: boolean;
+  entry?: any;
+  /** True when payroll had already taken this shift, so nothing was written. */
+  alreadyApproved?: boolean;
+  error?: string;
+  needsReview?: boolean;
+}
+
+/*
+ * A FLAT result rather than a discriminated union, deliberately: this server
+ * compiles with `strict: false` and `strictNullChecks: false`
+ * (`tsconfig.server.json`), and without them TypeScript will not narrow
+ * `{ ok: true } | { ok: false }` on a check of `ok` -- every caller then fails
+ * to see `error`. Worth knowing before "improving" this signature.
+ */
+async function approveOneEntry(entry: any): Promise<ApprovalOutcome> {
+  if (blockedFromPayroll(entry)) {
+    return { ok: false, error: reviewReason(entry), needsReview: true };
+  }
+  if (entry?.approved) return { ok: true, entry, alreadyApproved: true };
+
+  const updated = { ...entry, approved: true, approvedAt: new Date().toISOString() };
+  /* The key it is actually filed under — see historyKeyFor. Rebuilding it here
+     is what would have written a second, approved copy of the shift. */
+  await kv.set(await historyKeyFor(entry), updated);
+  return { ok: true, entry: updated, alreadyApproved: false };
 }
 
 /** How recently a row was touched, for picking between two of the same entry. */
@@ -1777,8 +1871,10 @@ timeTrackingRouter.post("/entries/:id/submit", async (c) => {
     }
 
     const total = Math.round(Number(entry.totalHours || 0) * 100) / 100;
+    /* The ROWS, for "nothing is assigned at all" below; the SUM comes from
+       `allocatedOf`, which is the figure that has to agree everywhere. */
     const allocations = Array.isArray(entry.allocations) ? entry.allocations : [];
-    const allocated = Math.round(allocations.reduce((s: number, a: any) => s + Number(a.hours || 0), 0) * 100) / 100;
+    const allocated = allocatedOf(entry);
     const remaining = Math.round((total - allocated) * 100) / 100;
 
     if (Math.abs(remaining) > 0.01) {
@@ -1879,10 +1975,7 @@ timeTrackingRouter.post("/entries/:id/finish-time", async (c) => {
     };
     await kv.set(await historyKeyFor(entry), updated);
 
-    const allocated = Math.round(
-      (Array.isArray(updated.allocations) ? updated.allocations : [])
-        .reduce((s: number, a: any) => s + Number(a.hours || 0), 0) * 100,
-    ) / 100;
+    const allocated = allocatedOf(updated);
 
     return c.json({
       success: true,
@@ -2113,10 +2206,7 @@ timeTrackingRouter.post("/entries/:id/times", async (c) => {
     await kv.set(newKey, updated);
     if (oldKey !== newKey) await kv.del(oldKey);
 
-    const allocated = Math.round(
-      (Array.isArray(updated.allocations) ? updated.allocations : [])
-        .reduce((s: number, a: any) => s + Number(a.hours || 0), 0) * 100,
-    ) / 100;
+    const allocated = allocatedOf(updated);
     const unallocated = Math.round((totalHours - allocated) * 100) / 100;
 
     console.log(
@@ -2143,39 +2233,261 @@ timeTrackingRouter.post("/entries/:id/approve", async (c) => {
   if (denial) return denial;
   try {
     const entryId = c.req.param("id");
-    
+
     // Find entry across all employee histories
     const allEntries = oneRowPerEntry(await kv.getByPrefix("time_entry_history:"));
     const entry = allEntries.find((e: any) => e.id === entryId);
-    
+
     if (!entry) {
       return c.json({ success: false, error: "Time entry not found" }, 404);
     }
-    // The same refusal as submit, repeated here rather than assumed. Approval
-    // is reachable directly from the payroll screen, so a flagged entry that
-    // never went through submit could otherwise be approved straight past it.
-    if (blockedFromPayroll(entry)) {
-      return c.json({ success: false, error: reviewReason(entry), needsReview: true }, 400);
+
+    /* What approval means lives in `approveOneEntry`, which the fortnight
+       route below calls for every shift in a period. The refusal it carries is
+       the same refusal as submit — approval is reachable directly from the
+       payroll screen, so a flagged entry that never went through submit could
+       otherwise be approved straight past it. */
+    const result = await approveOneEntry(entry);
+    if (!result.ok) {
+      return c.json({ success: false, error: result.error, needsReview: result.needsReview }, 400);
     }
 
-    // Update entry approval status
-    entry.approved = true;
-    entry.approvedAt = new Date().toISOString();
-    
-    // The key it is actually filed under — see historyKeyFor. Rebuilding it
-    // here is what would have written a second, approved copy of the shift.
-    const key = await historyKeyFor(entry);
-    
-    await kv.set(key, entry);
-    
     console.log(`✅ Time entry ${entryId} approved for payroll`);
-    
-    return c.json({
-      success: true,
-      entry
-    });
+
+    return c.json({ success: true, entry: result.entry });
   } catch (error) {
     console.error("Error approving time entry:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * -- THE FORTNIGHT ----------------------------------------------------------
+ *
+ * Eric, 2026-12-12: *"add bi weekly approvales"* -- asked right after *"do i
+ * or the admin see the timesheets before submitting them for payment?"*
+ *
+ * Approval was one shift at a time. A fortnight of five people is about
+ * seventy clicks, and nothing anywhere said "this period is done". Everything
+ * else was already bi-weekly: salary divides by 26, and the payroll run spans
+ * fourteen days.
+ *
+ * TWO ROUTES, AND THE ORDER MATTERS. `GET` is what Eric reads before
+ * deciding; `POST` is the decision. Both are built from the same gather, so
+ * the screen cannot show one fortnight while the approval takes another.
+ *
+ * WHAT A PERIOD APPROVAL TAKES -- everything payable in it, whether or not the
+ * employee pressed *Send to payroll*. Eric's choice, 2026-12-12: nobody goes
+ * unpaid for forgetting to submit. The same as the single-shift button has
+ * always allowed.
+ *
+ * WHAT IT REFUSES -- the WHOLE period, while any shift in it is flagged for
+ * review or carries hours on no job. Not some of it: a fortnight half
+ * approved is a payment run nobody can reason about, and the shortfall turns
+ * up in a payslip rather than on this screen. The refusal names the person
+ * and the day, so there is something to go and fix.
+ */
+
+/** Every entry whose shift falls inside this period, counted once each. */
+async function entriesInPayPeriod(period: PayPeriod): Promise<any[]> {
+  const all = oneRowPerEntry((await kv.getByPrefix("time_entry_history:")) || []);
+  return all.filter((e: any) => {
+    const when = shiftWhen(e);
+    return when ? isInPayPeriod(when, period.startKey) : false;
+  });
+}
+
+/**
+ * The period as a screen needs it: who worked, how much, and what is in the
+ * way of approving it.
+ *
+ * `blockers` is the part worth looking at. A shift is in it because payroll
+ * must not take it yet -- flagged for review, or carrying hours that are on no
+ * job. Both are recoverable, both have a screen that fixes them, and neither
+ * is visible from a total.
+ */
+function summarisePayPeriod(period: PayPeriod, entries: any[]) {
+  const byEmployee = new Map<string, any>();
+  const blockers: any[] = [];
+
+  for (const e of entries) {
+    const id = String(e?.employeeId || "");
+    const name = String(e?.employeeName || "").trim() || "(no name on the shift)";
+    if (!byEmployee.has(id)) {
+      byEmployee.set(id, {
+        employeeId: id,
+        employeeName: name,
+        totalHours: 0,
+        approvedHours: 0,
+        payableHours: 0,
+        heldHours: 0,
+        unallocatedHours: 0,
+        shifts: [],
+      });
+    }
+    const row = byEmployee.get(id);
+    const hours = Number(e?.totalHours) || 0;
+    const unallocated = unallocatedOf(e);
+    const held = blockedFromPayroll(e);
+    const when = shiftWhen(e);
+    const day = when ? localDay(when) : "";
+
+    row.totalHours = Math.round((row.totalHours + hours) * 100) / 100;
+    if (e?.approved) row.approvedHours = Math.round((row.approvedHours + hours) * 100) / 100;
+
+    if (held) {
+      row.heldHours = Math.round((row.heldHours + hours) * 100) / 100;
+      blockers.push({ id: e.id, employeeName: name, day, hours, reason: reviewReason(e) });
+    } else {
+      if (!e?.approved) row.payableHours = Math.round((row.payableHours + hours) * 100) / 100;
+      /* Only an unheld shift's split is worth complaining about. A held one is
+         already named above, and saying it twice reads as two problems. */
+      if (Math.abs(unallocated) > 0.01) {
+        row.unallocatedHours = Math.round((row.unallocatedHours + unallocated) * 100) / 100;
+        blockers.push({
+          id: e.id,
+          employeeName: name,
+          day,
+          hours,
+          reason: unallocated > 0
+            ? unallocated + "h of this shift are not on a job yet."
+            : "This shift is split across jobs for " + Math.abs(unallocated) + "h MORE than it is long.",
+        });
+      }
+    }
+
+    row.shifts.push({
+      id: e.id,
+      day,
+      totalHours: hours,
+      allocatedHours: allocatedOf(e),
+      unallocatedHours: unallocated,
+      approved: Boolean(e?.approved),
+      submittedToPayroll: Boolean(e?.submittedToPayroll),
+      needsReview: held,
+    });
+  }
+
+  const employees = [...byEmployee.values()].sort(
+    (a, b) => String(a.employeeName).localeCompare(String(b.employeeName)),
+  );
+  const sum = (pick: (r: any) => number) =>
+    Math.round(employees.reduce((t, r) => t + pick(r), 0) * 100) / 100;
+
+  return {
+    period: {
+      startKey: period.startKey,
+      endKey: period.endKey,
+      label: payPeriodLabel(period),
+      previousKey: shiftPayPeriod(period.start, -1).startKey,
+      nextKey: shiftPayPeriod(period.start, 1).startKey,
+    },
+    employees,
+    blockers: blockers.sort((a, b) => String(a.day).localeCompare(String(b.day))),
+    totals: {
+      employeeCount: employees.length,
+      totalHours: sum((r) => r.totalHours),
+      approvedHours: sum((r) => r.approvedHours),
+      payableHours: sum((r) => r.payableHours),
+      heldHours: sum((r) => r.heldHours),
+      unallocatedHours: sum((r) => r.unallocatedHours),
+    },
+    /* Said plainly, so the screen does not have to work it out from four
+       numbers and get it wrong. */
+    readyToApprove: blockers.length === 0 && sum((r) => r.payableHours) > 0,
+  };
+}
+
+/**
+ * What a fortnight holds, before anybody approves it.
+ *
+ * `:start` may be ANY day in the period -- what comes back is the period that
+ * day belongs to, carrying its own canonical `startKey`. A screen cannot
+ * invent a boundary by asking for an odd date, which is the whole point of the
+ * anchored arithmetic in `payPeriod.ts`.
+ */
+timeTrackingRouter.get("/pay-periods/:start", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    const period = payPeriodOf(String(c.req.param("start") || ""));
+    const entries = await entriesInPayPeriod(period);
+    return c.json({ success: true, ...summarisePayPeriod(period, entries) });
+  } catch (error) {
+    console.error("Error reading pay period:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
+/**
+ * Approve the fortnight.
+ *
+ * Refuses the whole period while anything in it is held or unsplit, and says
+ * which shifts those are. Otherwise every payable shift goes through
+ * `approveOneEntry` -- the same function the single-shift button calls.
+ *
+ * NOT a transaction, because the store has none: each shift is its own write.
+ * So the reply counts what actually happened rather than what was intended. A
+ * shift that fails leaves the rest approved and is named in `failed`, and
+ * approving the period again picks up only what is left -- an already-approved
+ * shift is a no-op, not a second approval.
+ */
+timeTrackingRouter.post("/pay-periods/:start/approve", async (c) => {
+  const denial = requireAdmin(c);
+  if (denial) return denial;
+  try {
+    const period = payPeriodOf(String(c.req.param("start") || ""));
+    const entries = await entriesInPayPeriod(period);
+    const summary = summarisePayPeriod(period, entries);
+
+    if (summary.blockers.length > 0) {
+      return c.json({
+        success: false,
+        error: summary.blockers.length === 1
+          ? "One shift in this fortnight is not ready for payroll."
+          : summary.blockers.length + " shifts in this fortnight are not ready for payroll.",
+        ...summary,
+      }, 400);
+    }
+
+    const payable = entries.filter((e: any) => !e?.approved && !blockedFromPayroll(e));
+    if (payable.length === 0) {
+      return c.json({
+        success: false,
+        error: "There is nothing left to approve in this fortnight.",
+        ...summary,
+      }, 400);
+    }
+
+    let approved = 0;
+    const failed: any[] = [];
+    for (const entry of payable) {
+      const result = await approveOneEntry(entry);
+      if (result.ok) approved += 1;
+      else failed.push({ id: entry.id, employeeName: entry.employeeName, reason: result.error });
+    }
+
+    const hours = Math.round(
+      payable.reduce((t: number, e: any) => t + (Number(e?.totalHours) || 0), 0) * 100,
+    ) / 100;
+    console.log(
+      "[time] pay period " + period.startKey + "-" + period.endKey
+      + ": approved " + approved + " shift(s), " + hours + "h, "
+      + summary.totals.employeeCount + " employee(s)"
+      + (failed.length ? ", " + failed.length + " refused" : ""),
+    );
+
+    /* Re-read, so the screen is told what IS rather than what was asked for. */
+    const after = summarisePayPeriod(period, await entriesInPayPeriod(period));
+    return c.json({
+      success: failed.length === 0,
+      approvedCount: approved,
+      approvedHours: hours,
+      failed,
+      ...after,
+    }, failed.length === 0 ? 200 : 207);
+  } catch (error) {
+    console.error("Error approving pay period:", error);
     return c.json({ success: false, error: String(error) }, 500);
   }
 });
@@ -2367,8 +2679,8 @@ timeTrackingRouter.get("/hours-summary", async (c) => {
     for (const e of entries) {
       const name = String(e?.employeeName || "").trim();
       if (!name) continue;
-      const when = new Date(e?.punchOut || e?.completedAt || e?.punchIn || e?.createdAt);
-      if (isNaN(when.getTime())) continue;
+      const when = shiftWhen(e);
+      if (!when) continue;
       const hrs = Number(e?.totalHours) || 0;
       if (!byName[name]) byName[name] = { hoursThisWeek: 0, hoursThisPeriod: 0, hoursHeld: 0 };
 

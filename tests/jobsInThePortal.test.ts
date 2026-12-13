@@ -71,7 +71,14 @@ test('the portal is told WHEN, not just what', () => {
 });
 
 test('today is the local day, not the UTC one', () => {
-  assert.match(time, /function localDayStamp\(/);
+  /* `localDayStamp` is now `localDay` from `payPeriod.ts` — moved there so the
+     server, the screens and the pay-period boundary share one definition of a
+     local day. The invariant is the same and this is where it lives. */
+  assert.match(time, /const localDayStamp = localDay;/);
+  assert.match(
+    readFileSync(join(root, 'supabase/functions/server/payPeriod.ts'), 'utf8'),
+    /export function localDay[\s\S]{0,200}getFullYear\(\)/,
+  );
   assert.match(workOrders, /const today = localDayStamp\(\);/);
   assert.ok(
     !/toISOString\(\)\.slice\(0, 10\)/.test(workOrders) && !/toISOString\(\)\.split\("T"\)\[0\]/.test(workOrders),

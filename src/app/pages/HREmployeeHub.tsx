@@ -3,11 +3,12 @@ import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { saveDual, loadDual } from '../lib/database';
 import { projectId } from '../utils/supabase/info';
-import { Users, Clock, DollarSign, Plus, Search, Edit2, Trash2, ChevronDown, ChevronUp, CheckCircle, Download, Save, X, AlertTriangle } from 'lucide-react';
+import { Users, Clock, DollarSign, Plus, Search, Edit2, Trash2, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, CheckCircle, Download, Save, X, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import TimeOffApprovals from '../components/schedule/TimeOffApprovals';
 import { TRADE_IDS, TRADE_LABELS } from '../lib/laborTasks';
 import { API_BASE_URL } from '../lib/apiConfig';
+import { payPeriodOf, payPeriodLabel, shiftPayPeriod } from '../lib/weekDays';
 
 type PayType = 'hourly' | 'salary' | 'contract';
 /**
@@ -147,8 +148,33 @@ const STATUS_CLS: Record<Status, string> = {
 };
 
 export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string) => void }) {
-  const { user } = useAuth();
-  const [tab, setTab] = useState<'employees' | 'payroll' | 'time off'>('employees');
+  const { user, isAdmin, isOwner, loading: authLoading } = useAuth();
+  /**
+   * THE TAB THE CALLER ASKED FOR.
+   *
+   * `UnifiedDashboard.handleNavigation` has always sent `?tab=payroll` for its
+   * Payroll tile (and `?tab=directory`, `?tab=mobile`, `?tab=hr-dashboard`
+   * for three others), and this page never read it -- so every one of those
+   * four tiles landed on the employee roster. The three that name tabs this
+   * page does not have fall back to the roster, which is where they were
+   * going anyway.
+   */
+  const [tab, setTab] = useState<'employees' | 'payroll' | 'time off'>(() => {
+    try {
+      const asked = new URLSearchParams(window.location.search).get('tab') || '';
+      if (asked === 'payroll') return 'payroll';
+      if (asked === 'time off' || asked === 'time-off') return 'time off';
+    } catch { /* no URL to read — the default is right */ }
+    return 'employees';
+  });
+
+  /* The fortnight on screen. Any day in it identifies it; the server answers
+     with the period that day belongs to, so the two cannot disagree about
+     where a fortnight starts. */
+  const [periodKey, setPeriodKey] = useState<string>(() => payPeriodOf().startKey);
+  const [period, setPeriod] = useState<any>(null);
+  const [periodBusy, setPeriodBusy] = useState(false);
+  const [approvingPeriod, setApprovingPeriod] = useState(false);
   /* Pending requests, counted here so the badge shows from any tab — a request
      nobody sees is a technician who does not know if they have the day. */
   const [pendingTimeOff, setPendingTimeOff] = useState(0);
@@ -477,6 +503,71 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
   useEffect(() => { if (tab === 'payroll') void loadSheet(); }, [tab]);
 
   /**
+   * THE FORTNIGHT, READ BEFORE IT IS APPROVED.
+   *
+   * Eric, 2026-12-12: *"add bi weekly approvales"*. The shift list below is
+   * still there and still approves one at a time; this is the fortnight as a
+   * whole, which is the unit a payment is actually made in.
+   */
+  async function loadPeriod(key: string) {
+    setPeriodBusy(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Sign in again to read the pay period.');
+      const res = await fetch(`${TIME_API(projectId)}/pay-periods/${encodeURIComponent(key)}`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) throw new Error(json?.error || `Time tracking responded ${res.status}`);
+      setPeriod(json);
+      /* The server's canonical start for this fortnight, which may differ from
+         what we asked with — ask with the 12th, get the 7th. */
+      if (json?.period?.startKey) setPeriodKey(json.period.startKey);
+    } catch (err: any) {
+      setPeriod(null);
+      toast.error(err?.message || 'Could not read that pay period.');
+    } finally {
+      setPeriodBusy(false);
+    }
+  }
+
+  useEffect(() => { if (tab === 'payroll') void loadPeriod(periodKey); }, [tab, periodKey]);
+
+  /**
+   * Approve the fortnight.
+   *
+   * The server refuses the whole period while any shift in it is held or has
+   * hours on no job, and answers with the list — which is already in `period`
+   * before the click, so the button is disabled rather than hopeful.
+   */
+  async function approvePeriod() {
+    setApprovingPeriod(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('Sign in again to approve this.');
+      const res = await fetch(
+        `${TIME_API(projectId)}/pay-periods/${encodeURIComponent(periodKey)}/approve`,
+        { method: 'POST', headers: { Authorization: `Bearer ${session.access_token}` } },
+      );
+      const json = await res.json().catch(() => ({}));
+      /* The reply carries the period as it now stands either way, refusal
+         included — so the blockers on screen are never stale. */
+      if (json?.period) setPeriod(json);
+      if (!res.ok || !json?.success) throw new Error(json?.error || `Time tracking responded ${res.status}`);
+      toast.success(
+        `${json.approvedCount || 0} shift${json.approvedCount === 1 ? '' : 's'}`
+        + ` approved — ${json.approvedHours || 0}h for ${json?.totals?.employeeCount || 0} employee`
+        + `${json?.totals?.employeeCount === 1 ? '' : 's'}.`,
+      );
+      await Promise.all([loadSheet(), refreshHours()]);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not approve this fortnight.');
+    } finally {
+      setApprovingPeriod(false);
+    }
+  }
+
+  /**
    * DELETIONS HAVE TO BE SAID OUT LOUD.
    *
    * The server merges roster writes now, so a browser that loaded before a new
@@ -607,6 +698,57 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
       ...employees.map(e => [e.id, `${e.firstName} ${e.lastName}`, e.role, e.department, e.workerType === 'w9' ? 'W-9' : 'W-2', e.payType, e.payRate, e.status])
     ].map(r => r.join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows], { type: 'text/csv' })); a.download = 'employees.csv'; a.click();
+  }
+
+  /**
+   * THIS PAGE IS NOT FOR EVERY EMPLOYEE.
+   *
+   * `time-tracking` is in `PORTAL_ALLOWED_ROUTES` for `employee`
+   * (`lib/portalAccess.ts`) and `routes.tsx` maps that route to THIS
+   * component, so a crew login has always been able to open the payroll
+   * screen — pay rates, bill rates, approval buttons — by its own allowed
+   * route.
+   *
+   * The server is the real boundary and always was: rates, the payroll report
+   * and approval are all `requireAdmin`, and `hours-summary` returns a
+   * non-admin only their own aggregate. So this is a refusal, not a repair of
+   * one. It stops a screen full of broken calls and empty money columns being
+   * presented to somebody as if it were theirs to use.
+   *
+   * After every hook, deliberately. An early return above them skips hooks on
+   * the render where `isAdmin` resolves, which React counts as a different
+   * component. `authLoading` is the same reason the other way round: `isAdmin`
+   * is false until the role lands, and flashing a refusal at an administrator
+   * is its own kind of wrong.
+   */
+  if (authLoading) {
+    return (
+      <div className="min-h-screen p-6" style={{ background: '#0a0a0a', color: 'white' }}>
+        <p className="text-sm text-gray-500">Checking your access…</p>
+      </div>
+    );
+  }
+  if (!isAdmin && !isOwner) {
+    return (
+      <div className="min-h-screen p-4 sm:p-6" style={{ background: '#0a0a0a', color: 'white' }}>
+        <div className="mx-auto mt-10 max-w-md rounded-2xl p-6 text-center"
+          style={{ background: '#111', border: '1px solid rgba(255,255,255,0.07)' }}>
+          <AlertTriangle className="mx-auto mb-3 h-8 w-8 text-yellow-500" />
+          <h1 className="mb-2 font-black text-white">This screen is for administrators</h1>
+          <p className="mb-5 text-sm text-gray-400">
+            Pay rates and payroll live here. Your own hours, and the timesheet you
+            fill in, are on your portal.
+          </p>
+          <button
+            onClick={() => onNavigate?.('employee-portal')}
+            className="rounded-xl px-4 py-2 text-sm font-black text-white"
+            style={{ background: 'linear-gradient(135deg,#ea580c,#c2410c)' }}
+          >
+            Go to my portal
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -954,6 +1096,121 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
 
         {tab === 'payroll' && (
           <div className="space-y-3">
+            {/* THE FORTNIGHT. What is about to be approved, before approving
+                it — who worked, how much, and anything in the way. */}
+            <div className="rounded-2xl p-4" style={{ background: '#111', border: '1px solid rgba(255,255,255,0.07)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setPeriodKey(shiftPayPeriod(periodKey, -1).startKey)}
+                    disabled={periodBusy || approvingPeriod}
+                    title="The fortnight before"
+                    className="rounded-xl border p-1.5 disabled:opacity-40"
+                    style={{ borderColor: 'rgba(255,255,255,0.12)' }}
+                  >
+                    <ChevronLeft className="h-4 w-4 text-gray-400" />
+                  </button>
+                  <div>
+                    <p className="text-[10px] font-black uppercase tracking-wide text-gray-500">Pay period</p>
+                    <p className="font-black text-white">
+                      {period?.period?.label || payPeriodLabel(payPeriodOf(periodKey))}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setPeriodKey(shiftPayPeriod(periodKey, 1).startKey)}
+                    disabled={periodBusy || approvingPeriod}
+                    title="The fortnight after"
+                    className="rounded-xl border p-1.5 disabled:opacity-40"
+                    style={{ borderColor: 'rgba(255,255,255,0.12)' }}
+                  >
+                    <ChevronRight className="h-4 w-4 text-gray-400" />
+                  </button>
+                </div>
+
+                <button
+                  onClick={() => void approvePeriod()}
+                  disabled={periodBusy || approvingPeriod || !period?.readyToApprove}
+                  title={
+                    period?.blockers?.length
+                      ? 'Some shifts in this fortnight are not ready — see below.'
+                      : !period?.totals?.payableHours
+                        ? 'Nothing is waiting to be approved in this fortnight.'
+                        : 'Approve every shift in this fortnight for payroll'
+                  }
+                  className="flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-black text-white disabled:opacity-40"
+                  style={{ background: 'linear-gradient(135deg,#ea580c,#c2410c)' }}
+                >
+                  <CheckCircle className="h-4 w-4" />
+                  {approvingPeriod ? 'Approving…' : 'Approve this fortnight'}
+                </button>
+              </div>
+
+              {periodBusy && !period && (
+                <p className="mt-3 text-xs text-gray-500">Reading the fortnight…</p>
+              )}
+
+              {period && (
+                <>
+                  <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {[
+                      { label: 'Hours in period', value: period.totals?.totalHours ?? 0 },
+                      { label: 'Waiting on you', value: period.totals?.payableHours ?? 0 },
+                      { label: 'Already approved', value: period.totals?.approvedHours ?? 0 },
+                      { label: 'Held back', value: period.totals?.heldHours ?? 0 },
+                    ].map(stat => (
+                      <div key={stat.label}>
+                        <p className="text-[10px] font-black uppercase tracking-wide text-gray-500">{stat.label}</p>
+                        <p className="font-black text-white tabular-nums">{stat.value}h</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Why the button is refusing. Named, with the day, because a
+                      total cannot show you which shift to go and fix. */}
+                  {period.blockers?.length > 0 && (
+                    <div className="mt-4 rounded-xl p-3" style={{ background: 'rgba(245,158,11,0.06)', border: '1px solid rgba(245,158,11,0.25)' }}>
+                      <p className="flex items-center gap-1.5 text-xs font-black text-amber-300">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        {period.blockers.length} shift{period.blockers.length === 1 ? '' : 's'} not ready — the fortnight cannot be approved yet
+                      </p>
+                      <ul className="mt-2 space-y-1">
+                        {period.blockers.slice(0, 8).map((b: any) => (
+                          <li key={b.id} className="text-xs text-gray-400">
+                            <span className="font-bold text-white">{b.employeeName}</span>
+                            {b.day ? ` · ${b.day}` : ''} — {b.reason}
+                          </li>
+                        ))}
+                      </ul>
+                      {period.blockers.length > 8 && (
+                        <p className="mt-1 text-[11px] text-gray-600">
+                          And {period.blockers.length - 8} more.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {period.employees?.length > 0 ? (
+                    <div className="mt-4 space-y-1.5">
+                      {period.employees.map((row: any) => (
+                        <div key={row.employeeId || row.employeeName}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2"
+                          style={{ background: '#0d0d0d' }}>
+                          <span className="text-sm font-bold text-white">{row.employeeName}</span>
+                          <span className="text-xs text-gray-400 tabular-nums">
+                            {row.totalHours}h · {row.shifts?.length || 0} shift{row.shifts?.length === 1 ? '' : 's'}
+                            {row.approvedHours > 0 && ` · ${row.approvedHours}h approved`}
+                            {row.heldHours > 0 && ` · ${row.heldHours}h held`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-4 text-xs text-gray-500">No hours were worked in this fortnight.</p>
+                  )}
+                </>
+              )}
+            </div>
+
             {/* Held shifts come first. Their hours are missing from the estimate
                 above, and a payroll run that is short by a day's labour should
                 say so before somebody approves it. */}
@@ -1205,7 +1462,17 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
             </div>
 
             <button onClick={() => {
-              const run: PayrollRun = { id: `PAY-${Date.now()}`, periodStart: '2026-07-26', periodEnd: '2026-08-08', status: 'draft', totalGross: Math.round(periodPay), employeeCount: active.length };
+              /* The fortnight on screen, not the two dates in July 2026 that
+                 were typed in here and never moved. */
+              const span = payPeriodOf(periodKey);
+              const run: PayrollRun = {
+                id: `PAY-${Date.now()}`,
+                periodStart: span.startKey,
+                periodEnd: span.endKey,
+                status: 'draft',
+                totalGross: Math.round(periodPay),
+                employeeCount: active.length,
+              };
               setPayroll(prev => [run, ...prev]);
               toast.success('Payroll run created');
             }} className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-black text-white" style={{ background: 'linear-gradient(135deg,#ea580c,#c2410c)' }}>
