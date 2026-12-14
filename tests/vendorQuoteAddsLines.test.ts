@@ -126,7 +126,10 @@ test('the read control no longer requires the quote to have materials first', ()
   );
   /* And it says what it does, and that a document is welcome. */
   assert.match(attachments, /Read into materials/);
-  assert.match(attachments, /Add photos, video or a supplier quote/);
+  /* The one button became two on 2026-12-14 — an iPhone hides a PDF behind
+     its media action sheet, so the document picker is its own control. */
+  assert.match(attachments, /Add photos or video/);
+  assert.match(attachments, /Add a PDF/);
   /* Outside edit mode there is no control, so the panel says where it went. */
   assert.match(attachments, /to read a supplier&apos;s quote into the materials/);
 });

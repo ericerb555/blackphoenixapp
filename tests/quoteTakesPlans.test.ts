@@ -90,10 +90,30 @@ test('the refusal message no longer says documents are unwelcome', () => {
   assert.match(server, /Plans: PDF/);
 });
 
-test('the picker offers PDFs, by MIME and by extension', () => {
-  /* Some Android pickers match on extension and offer nothing for a bare
-     `application/pdf`, which greys out the plan the user came to attach. */
-  assert.match(panel, /const ACCEPT = 'image\/\*,video\/\*,application\/pdf,\.pdf'/);
+test('the PDF picker is its own control, and PDF only', () => {
+  /*
+   * Eric, 2026-12-14: *"i uploaded it from the quote editor on my iphone,
+   * pdf"* — and the server never saw a POST, only the GET that listed the
+   * attachments. One mixed `accept` makes iOS show its media action sheet, and
+   * a PDF saved out of an email lives in Files, which is behind the third
+   * option. Tapping Photo Library shows nothing and looks like an attach that
+   * worked.
+   *
+   * So the document picker is separate and carries `application/pdf` alone,
+   * which opens the Files browser with no sheet. The extension stays beside the
+   * MIME type for the Android pickers that match on it.
+   */
+  assert.match(panel, /const ACCEPT_MEDIA = 'image\/\*,video\/\*'/);
+  assert.match(panel, /const ACCEPT_DOC = 'application\/pdf,\.pdf'/);
+  assert.ok(
+    !/const ACCEPT = 'image\/\*,video\/\*,application\/pdf/.test(panel),
+    'one mixed accept is back, and on iOS that hides the PDF behind a sheet',
+  );
+  /* Two inputs, two refs, and the document button reaches the second. */
+  assert.match(panel, /accept=\{ACCEPT_MEDIA\}/);
+  assert.match(panel, /accept=\{ACCEPT_DOC\}/);
+  assert.match(panel, /onClick=\{\(\) => docRef\.current\?\.click\(\)\}/);
+  assert.match(panel, /Add a PDF/);
 });
 
 test('the device re-encode leaves a PDF alone', () => {

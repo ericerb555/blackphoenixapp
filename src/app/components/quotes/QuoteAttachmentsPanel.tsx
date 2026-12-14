@@ -69,7 +69,28 @@ export interface QuoteAttachment {
  * non-image untouched, which matters more than it looks: re-encoding a PDF
  * through a canvas would upload a picture of its first page, or nothing.
  */
-const ACCEPT = 'image/*,video/*,application/pdf,.pdf';
+/**
+ * TWO PICKERS, BECAUSE AN IPHONE DOES NOT OFFER ONE CHOOSER.
+ *
+ * Eric, 2026-12-14, asked where his materials quote went: *"i uploaded it from
+ * the quote editor on my iphone, pdf"*. The server never saw a POST — only the
+ * GET that listed the attachments — so the file was never handed to `upload`
+ * at all. Nothing failed; nothing was ever chosen.
+ *
+ * That is what one mixed `accept` does on iOS. `image/*,video/*,application/pdf`
+ * makes Safari show its media action sheet — Photo Library, Take Photo or
+ * Video, Choose File — and a PDF saved from an email lives in **Files**, which
+ * is only behind the third option. Tap the obvious one and the chooser has
+ * nothing to show you, because a PDF is not in the photo library. You come away
+ * believing you attached it.
+ *
+ * So the document picker is its own control with `application/pdf` alone, which
+ * opens the Files browser directly with no sheet in between. The extension is
+ * kept beside the MIME type for the Android pickers that match on it, which is
+ * why the single `ACCEPT` this replaced carried both.
+ */
+const ACCEPT_MEDIA = 'image/*,video/*';
+const ACCEPT_DOC = 'application/pdf,.pdf';
 
 /** Matches the server's cap, so an oversized file is refused before the upload. */
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
@@ -228,6 +249,9 @@ export function QuoteAttachmentsPanel({
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  /* The document picker's own input — see `ACCEPT_DOC` for why it is separate
+     from the media one rather than a second type on the same `accept`. */
+  const docRef = useRef<HTMLInputElement>(null);
 
   const base = `${SERVER}/quotes/${encodeURIComponent(quoteId)}/attachments`;
 
@@ -417,26 +441,49 @@ export function QuoteAttachmentsPanel({
           <p className="mt-1 max-w-xl text-xs text-gray-400">{hint}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => fileRef.current?.click()}
-          disabled={busy || !quoteId}
-          // min-h-11: pressed outdoors, often with gloves on. Apple's 44pt
-          // minimum is a floor here rather than a default.
-          className="flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold text-white transition-opacity disabled:opacity-40"
-          style={{ background: 'linear-gradient(135deg,#7c3aed,#ea580c)' }}
-        >
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
-          {busy && progress
-            ? `Uploading ${progress.done + 1} of ${progress.total}…`
-            : 'Add photos, video or a supplier quote'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            disabled={busy || !quoteId}
+            // min-h-11: pressed outdoors, often with gloves on. Apple's 44pt
+            // minimum is a floor here rather than a default.
+            className="flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold text-white transition-opacity disabled:opacity-40"
+            style={{ background: 'linear-gradient(135deg,#7c3aed,#ea580c)' }}
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
+            {busy && progress
+              ? `Uploading ${progress.done + 1} of ${progress.total}…`
+              : 'Add photos or video'}
+          </button>
+
+          {/* Its own button, and its own picker — see `ACCEPT_DOC`. On a phone
+              this is the one that reaches a supplier's PDF. */}
+          <button
+            type="button"
+            onClick={() => docRef.current?.click()}
+            disabled={busy || !quoteId}
+            className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-blue-500/50 px-4 py-2 text-sm font-semibold text-blue-100 transition-colors hover:bg-blue-500/10 disabled:opacity-40"
+          >
+            <FileText className="h-4 w-4" />
+            Add a PDF
+          </button>
+        </div>
       </div>
 
       <input
         ref={fileRef}
         type="file"
-        accept={ACCEPT}
+        accept={ACCEPT_MEDIA}
+        multiple
+        className="hidden"
+        onChange={(e) => void upload(e.target.files)}
+      />
+
+      <input
+        ref={docRef}
+        type="file"
+        accept={ACCEPT_DOC}
         multiple
         className="hidden"
         onChange={(e) => void upload(e.target.files)}
