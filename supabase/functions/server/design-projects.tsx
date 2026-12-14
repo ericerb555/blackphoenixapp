@@ -21,6 +21,8 @@ import { Hono } from 'npm:hono@4.13.19';
 import { cors } from 'npm:hono@4.13.19/cors';
 import { createClient } from 'npm:@supabase/supabase-js@2.39.7';
 import * as kv from './kv_store.tsx';
+/* Both records, one writer. See quoteStore.ts. */
+import { writeQuote } from "./quoteStore.ts";
 import { trustedRole } from './trustedRole.ts';
 
 const designProjectsRouter = new Hono();
@@ -322,7 +324,7 @@ async function markQuotesStale(designId: string, version: number): Promise<numbe
       if (typeof from !== 'number' || !Number.isFinite(from) || from >= version) continue;
       if (q.designStale === true) continue;
       const at = new Date().toISOString();
-      await kv.set(`quote:${q.id}`, { ...q, designStale: true, designStaleAt: at });
+      await writeQuote(q.id, { ...q, designStale: true, designStaleAt: at });
       marked++;
 
       // The board keeps its own copy of the quote, and the board is what

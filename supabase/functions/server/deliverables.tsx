@@ -15,6 +15,8 @@ import { Hono } from "npm:hono@4.13.19";
 import { cors } from "npm:hono@4.13.19/cors";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
+/* Both records, one writer. See quoteStore.ts. */
+import { writeQuote } from "./quoteStore.ts";
 import { verifiedActor } from "./requireStaff.ts";
 import { quoteBelongsTo } from "./quotes.tsx";
 
@@ -127,7 +129,7 @@ deliverablesRouter.post("/make-server-3eae23a6/quotes/:id/deliverables", async (
     const deliverable = { id: did, name, kind, path, contentType, createdAt: new Date().toISOString() };
     const deliverables = Array.isArray(quote.deliverables) ? quote.deliverables : [];
     deliverables.push(deliverable);
-    await kv.set(`quote:${quoteId}`, { ...quote, deliverables, updatedAt: new Date().toISOString() });
+    await writeQuote(quoteId, { ...quote, deliverables, updatedAt: new Date().toISOString() });
 
     const { data: signed } = await supabase.storage.from(BUCKET_NAME).createSignedUrl(path, 86400);
     console.log(`[Deliverables] Saved ${kind} "${name}" to quote ${quoteId}`);
@@ -198,7 +200,7 @@ deliverablesRouter.delete("/make-server-3eae23a6/quotes/:id/deliverables/:did", 
         console.error("[Deliverables] Storage remove error:", e));
     }
     const remaining = deliverables.filter((d: any) => d.id !== did);
-    await kv.set(`quote:${quoteId}`, { ...quote, deliverables: remaining, updatedAt: new Date().toISOString() });
+    await writeQuote(quoteId, { ...quote, deliverables: remaining, updatedAt: new Date().toISOString() });
     return c.json({ success: true });
   } catch (error) {
     console.error("[Deliverables] Error deleting deliverable:", error);

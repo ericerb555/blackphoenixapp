@@ -30,6 +30,8 @@
  * somebody did not want and a draft nobody reads.
  */
 import * as kv from "./kv_store.tsx";
+/* Both records, one writer. See quoteStore.ts. */
+import { writeQuote } from "./quoteStore.ts";
 import { findLeadByEmail, putLead } from "./leadsStore.ts";
 import type { ActionRisk } from "./actionQueueRules.ts";
 
@@ -529,7 +531,7 @@ export const ACTIONS: Record<string, ActionHandler> = {
         createdBy: ctx.approvedBy,
         createdVia: 'assistant',
       };
-      await kv.set(`quote:${id}`, quote);
+      await writeQuote(id, quote);
       return `Draft quote ${quote.number} for ${quote.clientName || wrId} at ${quote.total}, from the estimate generated ${cached.generatedAt || 'earlier'}. It is a draft — review and send it from the quote screen.`;
     },
   },

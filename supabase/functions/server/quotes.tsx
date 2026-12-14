@@ -12,6 +12,8 @@ import { Hono } from "npm:hono@4.13.19";
 import { cors } from "npm:hono@4.13.19/cors";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
+/* Both records, one writer. See quoteStore.ts. */
+import { writeQuote } from "./quoteStore.ts";
 import { ensureJobId } from "./jobs.tsx";
 import { customerQuoteSummary } from "./customerQuoteView.ts";
 import { ADMIN_ROLE_SET } from "./trustedRole.ts";
@@ -340,7 +342,7 @@ quotesRouter.post("/make-server-3eae23a6/quotes", async (c) => {
       actorEmail: email,
     });
 
-    await kv.set(`quote:${doc.id}`, doc);
+    await writeQuote(doc.id, doc);
     console.log(`[Quotes] Saved ${doc.type} ${doc.number} (${doc.id})${doc.customerId ? " → customer " + doc.customerId : " (unassigned)"}`);
     return c.json({ success: true, quote: doc });
   } catch (error) {
@@ -409,7 +411,7 @@ quotesRouter.post("/make-server-3eae23a6/quotes/:id/assign", async (c) => {
       clientPhone: body.clientPhone ?? existing.clientPhone,
       clientAddress: body.clientAddress ?? existing.clientAddress,
     });
-    await kv.set(`quote:${id}`, doc);
+    await writeQuote(id, doc);
     console.log(`[Quotes] Assigned quote ${id} to customer ${doc.customerId || "(cleared)"}`);
     return c.json({ success: true, quote: doc });
   } catch (error) {
