@@ -49,8 +49,25 @@ export interface QuoteDelete {
   step: number;
   deleting: boolean;
   blockers: DeleteBlocker[];
-  /** Call on each click. Nothing is sent before step 2. */
+  /**
+   * Call on each click of a BARE button that arms itself and relabels.
+   * Nothing is sent before step 2.
+   *
+   * Prefer `send`, behind a dialog. Eric, 2026-12-13: *"i just deleted 5
+   * quotes and they are still there why?"* — he pressed a relabelling button
+   * once per quote. Nothing was sent, and nothing said so.
+   */
   press: () => void;
+  /**
+   * Delete now, because the caller has already asked.
+   *
+   * A dialog that names the quote, its customer and its value IS the
+   * confirmation; asking for two more clicks of a button inside it is how five
+   * deletions became none. The server's own gate is untouched — a signed or
+   * contracted quote still answers 409 and still needs one more deliberate
+   * click with its reasons echoed back.
+   */
+  send: () => void;
   /** Back to idle, for a cancel button or a closing panel. */
   reset: () => void;
   /** What the button should say right now. */
@@ -62,6 +79,16 @@ export interface QuoteDelete {
 export function useQuoteDelete(
   quoteId: string | null | undefined,
   onDeleted?: () => void,
+  /**
+   * `removeFromPipeline` — whether the opportunity goes with its price.
+   *
+   * Eric, 2026-12-02, on four rows left behind: *"denise can be closed out and
+   * the other three are open"*. The quote always goes; the job only goes if the
+   * caller asks. A function rather than a value, so a checkbox ticked while the
+   * dialog is open is the one that counts rather than whatever it was when the
+   * hook last rendered.
+   */
+  options?: { removeFromPipeline?: () => boolean },
 ): QuoteDelete {
   const [step, setStep] = useState(0);
   const [blockers, setBlockers] = useState<DeleteBlocker[]>([]);
@@ -88,12 +115,15 @@ export function useQuoteDelete(
      far were about a different quote. */
   useEffect(() => { reset(); }, [quoteId, reset]);
 
-  const press = useCallback(async () => {
+  /**
+   * The request itself, with no opinion about how many clicks came first.
+   *
+   * Split out of `press` on 2026-12-13 so that a dialog can send on its own
+   * confirmation rather than arming a button twice more behind it.
+   */
+  const dispatch = useCallback(async () => {
     if (!quoteId) { toast.error('This job has no saved quote to delete.'); return; }
     if (deleting) return;
-
-    /* Two confirmations before anything is sent at all. */
-    if (step < 2) { setStep(step + 1); return; }
 
     setDeleting(true);
     try {
@@ -112,7 +142,13 @@ export function useQuoteDelete(
            * the point is that deleting a signed quote requires the word
            * "signed" to have been shown to somebody and sent back on purpose.
            */
-          body: JSON.stringify({ acknowledge: blockers.map((b) => b.reason) }),
+          body: JSON.stringify({
+            acknowledge: blockers.map((b) => b.reason),
+            /* The field name the route actually reads. It was written as
+               `removePipelineRow` once and the checkbox never reached the
+               server, so every delete silently kept the row. */
+            removeFromPipeline: options?.removeFromPipeline?.() === true,
+          }),
         },
       );
       const data = await res.json().catch(() => ({} as any));
@@ -148,8 +184,26 @@ export function useQuoteDelete(
     } finally {
       setDeleting(false);
     }
-  }, [quoteId, step, blockers, deleting, reset, onDeleted]);
+  }, [quoteId, blockers, deleting, reset, onDeleted, options]);
 
+  /* A bare button arms itself: two clicks, then the request. */
+  const press = useCallback(() => {
+    if (!quoteId) { toast.error('This job has no saved quote to delete.'); return; }
+    if (deleting) return;
+    if (step < 2) { setStep(step + 1); return; }
+    void dispatch();
+  }, [quoteId, deleting, step, dispatch]);
+
+  /* A dialog has already asked. Send, and let the server's 409 be the only
+     thing that asks again. */
+  const send = useCallback(() => { void dispatch(); }, [dispatch]);
+
+  /*
+   * `label` describes the ARMING flow, which only `press` uses. A dialog
+   * supplies its own wording for the first click — it has the quote's name and
+   * value in front of the reader, which no button label can carry — and falls
+   * back to this one once the server has named a blocker.
+   */
   const label = deleting
     ? 'Deleting…'
     : step === 0 ? 'Delete'
@@ -168,5 +222,5 @@ export function useQuoteDelete(
       ? blockers.map((b) => b.detail).join(' ')
       : 'Click again to continue — nothing is deleted until the last step';
 
-  return { step, deleting, blockers, press, reset, label, title };
+  return { step, deleting, blockers, press, send, reset, label, title };
 }

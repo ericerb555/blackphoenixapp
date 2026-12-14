@@ -10,6 +10,7 @@
  */
 
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import DeleteQuoteButton from './quotes/DeleteQuoteButton';
 import {
   X,
   FileText,
@@ -3015,10 +3016,7 @@ export function QuoteToContractEditor({
    * A step counter rather than a pile of booleans, so there is exactly one
    * place that says how far through somebody is and no way to be half-armed.
    */
-  const [deleteStep, setDeleteStep] = useState(0);
-  const [alsoRemoveJob, setAlsoRemoveJob] = useState(false);
   /** What the server told us must be accepted by name. */
-  const [deleteBlockers, setDeleteBlockers] = useState<Array<{ reason: string; detail: string }>>([]);
 
   /**
    * An armed delete lapses rather than cancelling on blur.
@@ -3029,11 +3027,6 @@ export function QuoteToContractEditor({
    * Twelve seconds here rather than six — there are more steps to get
    * through, and nothing is destroyed by the timer running out.
    */
-  useEffect(() => {
-    if (deleteStep === 0) return;
-    const timer = setTimeout(() => { setDeleteStep(0); setDeleteBlockers([]); }, 12000);
-    return () => clearTimeout(timer);
-  }, [deleteStep]);
   const [confirmingRebuild, setConfirmingRebuild] = useState(false);
 
   /**
@@ -3048,82 +3041,7 @@ export function QuoteToContractEditor({
     const timer = setTimeout(() => setConfirmingRebuild(false), 6000);
     return () => clearTimeout(timer);
   }, [confirmingRebuild]);
-  const [deleting, setDeleting] = useState(false);
 
-  const handleDeleteQuote = async () => {
-    /*
-     * THE SAME ID EVERY OTHER ACTION USES.
-     *
-     * This read only workRequest.quote?.id, so a quote saved in this session
-     * — where the id lives on currentQuote until the parent resyncs — had no
-     * delete at all: the button was not rendered and the handler would have
-     * refused anyway. Convert, send and price all resolve it as
-     * currentQuote?.id || workRequest.quote?.id; so does this now.
-     *
-     * Eric, 2026-12-03: "make sure that any quote in the quote editor can be
-     * deleted".
-     */
-    const quoteId = (currentQuote as any)?.id || workRequest.quote?.id;
-    if (!quoteId) { toast.error('This work request has no saved quote to delete.'); return; }
-
-    // Two confirmations before anything is sent at all.
-    if (deleteStep < 2) { setDeleteStep(deleteStep + 1); return; }
-
-    setDeleting(true);
-    try {
-      const response = await fetch(
-        `${API_BASE_URL}/make-server-3eae23a6/quotes/${quoteId}`,
-        {
-          method: 'DELETE',
-          headers: { ...(await quoteAuthHeaders(true)) },
-          /*
-           * Only ever the reasons the SERVER named, echoed back. Sending a
-           * blanket "yes to everything" would make the acknowledgement
-           * meaningless — the point is that deleting a signed quote
-           * requires the word "signed" to have been shown to somebody and
-           * sent back deliberately.
-           */
-          body: JSON.stringify({
-            acknowledge: deleteBlockers.map((b) => b.reason),
-            removeFromPipeline: alsoRemoveJob,
-          }),
-        },
-      );
-      const data = await response.json().catch(() => ({}));
-      /*
-       * Not a failure — the server is telling us this quote is one of the
-       * dangerous ones and naming what has to be accepted. Arm the extra
-       * step with its words on the button; the next click sends them back.
-       */
-      if (response.status === 409 && data?.code === 'QUOTE_DELETE_NEEDS_ACKNOWLEDGEMENT') {
-        setDeleteBlockers(Array.isArray(data.details) ? data.details : []);
-        setDeleteStep(3);
-        toast.warning(data?.error || 'This quote needs one more confirmation.');
-        return;
-      }
-
-      if (!response.ok || data?.success === false) {
-        toast.error(data?.error || `Could not delete the quote (HTTP ${response.status}).`);
-        setDeleteStep(0);
-        setDeleteBlockers([]);
-        return;
-      }
-      /* Say what actually happened to the job, because the two outcomes
-         look identical from the editor once it closes. */
-      const bits = [];
-      if (data?.tokensRevoked) bits.push(`${data.tokensRevoked} share link${data.tokensRevoked === 1 ? '' : 's'} revoked`);
-      if (data?.pipelineRemoved) bits.push('the job was removed from the pipeline');
-      else if (data?.pipelineCleared) bits.push('the job stays on the pipeline, without a quote');
-      toast.success('Quote deleted.', { description: bits.length ? bits.join(' · ') : undefined });
-      onClose();
-    } catch (error: any) {
-      toast.error(`Could not delete the quote: ${error?.message || error}`);
-      setDeleteStep(0);
-      setDeleteBlockers([]);
-    } finally {
-      setDeleting(false);
-    }
-  };
 
   /**
    * The brief the quote was priced from — editable, and re-runnable.
@@ -5015,54 +4933,33 @@ export function QuoteToContractEditor({
               and it is off by default: the safer of the two, and the one that
               cannot lose work nobody meant to lose.
             */}
-            {((currentQuote as any)?.id || workRequest.quote?.id) && deleteStep > 0 && (
-              <label className="flex items-center gap-2 text-xs text-gray-400 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={alsoRemoveJob}
-                  onChange={(e) => setAlsoRemoveJob(e.target.checked)}
-                  className="h-4 w-4 accent-red-500"
-                />
-                Remove the job from the pipeline too
-              </label>
-            )}
+            {/*
+              DELETE, THROUGH THE DIALOG EVERY OTHER SURFACE USES.
+
+              This was a tile that armed itself and relabelled: Delete →
+              "are you sure?" → "Permanently delete", sending nothing until the
+              third click and lapsing after twelve seconds. Eric, 2026-12-13:
+              *"i just deleted 5 quotes and they are still there why?"* — he
+              pressed it once per quote. Nothing was sent, nothing failed, and
+              the logs show no request ever arrived.
+
+              `DeleteQuoteButton`'s own header predicted this in October: "a
+              button that changes under the cursor is read as a glitch as often
+              as a warning", and said the editor's toolbar should move onto the
+              same hook. It has. The dialog names the quote, its customer and
+              its value, carries the "remove the job too" choice, and sends on
+              one deliberate press.
+            */}
             {((currentQuote as any)?.id || workRequest.quote?.id) && (
               <span className="ml-auto h-7 w-px shrink-0 bg-[#2A2A2A]" aria-hidden="true" />
             )}
-            {((currentQuote as any)?.id || workRequest.quote?.id) && (
-              <button
-                onClick={handleDeleteQuote}
-                disabled={deleting}
-                title={
-                  deleteStep === 0 ? 'Delete this quote'
-                    : deleteStep === 3
-                      ? deleteBlockers.map((b) => b.detail).join(' ')
-                      : 'Click again to continue — nothing is deleted until the last step'
-                }
-                className={`${TOOLBAR_CARD} ${
-                  deleteStep === 0
-                    ? 'border-red-500/30 from-red-600/15 to-red-700/5 text-red-300'
-                    : deleteStep === 1
-                      ? 'border-red-500/60 from-red-600/40 to-red-700/20 text-red-200'
-                      /* Armed. A tile that still looked like its neighbours
-                         at the last step would be the wrong kind of calm. */
-                      : 'border-red-500 from-red-600 to-red-600 text-white'
-                }`}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {deleting ? 'Deleting…'
-                  : deleteStep === 0 ? 'Delete'
-                  : deleteStep === 1 ? 'Delete — are you sure?'
-                  : deleteStep === 2 ? 'Permanently delete'
-                  /*
-                    The last step NAMES what it is overriding. "Are you sure?"
-                    a third time teaches people to click through it; "Delete a
-                    SIGNED quote" is the only wording that can actually stop
-                    the hand that should stop.
-                  */
-                  : `Delete a ${deleteBlockers.map((b) => b.reason === 'signed' ? 'SIGNED' : 'CONTRACTED').join(' + ')} quote`}
-              </button>
-            )}
+            <DeleteQuoteButton
+              quote={(currentQuote as any)?.id ? (currentQuote as any) : workRequest.quote}
+              customerName={workRequest.customerName}
+              onDeleted={onClose}
+              triggerClassName={`${TOOLBAR_CARD} border-red-500/30 from-red-600/15 to-red-700/5 text-red-300`}
+              triggerLabel="Delete"
+            />
             <button
               onClick={onClose}
               className="p-2 hover:bg-white/5 rounded-lg transition-colors"

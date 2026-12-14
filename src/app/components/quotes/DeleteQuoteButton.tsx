@@ -39,15 +39,32 @@ import { useQuoteDelete } from '../../lib/useQuoteDelete';
 const money = (n: unknown) =>
   Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export default function DeleteQuoteButton({ quote, customerName, onDeleted }: {
+export default function DeleteQuoteButton({ quote, customerName, onDeleted, triggerClassName, triggerLabel }: {
   /** The quote being deleted. No id means nothing to delete and nothing is drawn. */
   quote: { id?: string; number?: string; quoteNumber?: string; totalCost?: number; status?: string } | null | undefined;
   customerName?: string;
   /** Called after the server confirms. The caller closes its own panel. */
   onDeleted?: () => void;
+  /**
+   * How the trigger should look, for a caller whose chrome is not a side
+   * panel — the quote editor's toolbar wears tiles. The DIALOG is the same
+   * everywhere, which is the point of moving the editor onto this.
+   */
+  triggerClassName?: string;
+  triggerLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const del = useQuoteDelete(quote?.id, () => { setOpen(false); onDeleted?.(); });
+  /*
+   * Off by default, and only offered inside the dialog: the quote always goes,
+   * the opportunity only if it is ticked. Eric, 2026-12-02: *"denise can be
+   * closed out and the other three are open"*.
+   */
+  const [alsoRemoveJob, setAlsoRemoveJob] = useState(false);
+  const del = useQuoteDelete(
+    quote?.id,
+    () => { setOpen(false); setAlsoRemoveJob(false); onDeleted?.(); },
+    { removeFromPipeline: () => alsoRemoveJob },
+  );
 
   /* Nothing to delete, nothing to show. A disabled delete invites a click and
      then explains why it could not have worked. */
@@ -55,7 +72,7 @@ export default function DeleteQuoteButton({ quote, customerName, onDeleted }: {
 
   const name = quote.number || quote.quoteNumber || 'this quote';
 
-  const close = () => { setOpen(false); del.reset(); };
+  const close = () => { setOpen(false); setAlsoRemoveJob(false); del.reset(); };
 
   return (
     <>
@@ -63,11 +80,11 @@ export default function DeleteQuoteButton({ quote, customerName, onDeleted }: {
         type="button"
         onClick={() => setOpen(true)}
         title="Delete this quote"
-        className="w-full rounded-lg border border-red-500/40 bg-red-500/5 px-3 py-2 text-sm font-bold text-red-300 transition hover:border-red-500 hover:bg-red-500/15"
+        className={triggerClassName || "w-full rounded-lg border border-red-500/40 bg-red-500/5 px-3 py-2 text-sm font-bold text-red-300 transition hover:border-red-500 hover:bg-red-500/15"}
       >
         <span className="inline-flex items-center justify-center gap-2">
           <Trash2 className="h-3.5 w-3.5" />
-          Delete quote
+          {triggerLabel || 'Delete quote'}
         </span>
       </button>
 
@@ -122,6 +139,20 @@ export default function DeleteQuoteButton({ quote, customerName, onDeleted }: {
               </div>
             )}
 
+            {/* The opportunity, which is a separate decision from its price.
+                Off by default: losing a live job nobody meant to lose is the
+                worse of the two mistakes. */}
+            <label className="mt-4 flex cursor-pointer select-none items-center gap-2 text-[13px] text-gray-400">
+              <input
+                type="checkbox"
+                checked={alsoRemoveJob}
+                onChange={(e) => setAlsoRemoveJob(e.target.checked)}
+                disabled={del.deleting}
+                className="h-4 w-4 accent-red-500"
+              />
+              Remove the job from the pipeline too
+            </label>
+
             <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button" onClick={close} disabled={del.deleting}
@@ -131,7 +162,15 @@ export default function DeleteQuoteButton({ quote, customerName, onDeleted }: {
               </button>
               <button
                 type="button"
-                onClick={del.press}
+                /*
+                 * SEND, not arm. This dialog has already named the quote, its
+                 * customer and its value — that is the confirmation Eric asked
+                 * for ("a second prompt to confirm for fail safe"), and
+                 * `del.press` would have wanted two more clicks of this very
+                 * button before sending anything. On 2026-12-13 five
+                 * deletions were lost to exactly that.
+                 */
+                onClick={del.send}
                 disabled={del.deleting}
                 title={del.title}
                 className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-4 text-sm font-bold text-white transition disabled:opacity-60 ${
@@ -140,7 +179,13 @@ export default function DeleteQuoteButton({ quote, customerName, onDeleted }: {
               >
                 {del.deleting
                   ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Deleting…</>
-                  : <><Trash2 className="h-3.5 w-3.5" /> {del.label}</>}
+                  : <><Trash2 className="h-3.5 w-3.5" /> {
+                      /* Once the server has named a blocker, `del.label` says
+                         which — "Delete a SIGNED quote". Before that this
+                         dialog has already asked, so the button simply says
+                         what it will do. */
+                      del.step === 3 ? del.label : (alsoRemoveJob ? 'Delete quote and job' : 'Delete quote')
+                    }</>}
               </button>
             </div>
           </div>

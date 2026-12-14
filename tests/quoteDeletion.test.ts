@@ -336,13 +336,22 @@ test('THE ROUTE READS THE FIELD THE EDITOR ACTUALLY SENDS', () => {
    * took the default that KEEPS the row, and the item reappeared the moment
    * the list refetched. A route written without reading its only caller.
    */
+  /*
+   * The caller is `useQuoteDelete` as of 2026-12-13. The editor had its own
+   * copy of this request and its own three-click arming; it now opens the same
+   * dialog as the pipeline's side panel, so there is ONE place that names this
+   * field. Asserted at its new home, plus the absence of the old copy.
+   */
+  const hook = readFileSync('src/app/lib/useQuoteDelete.ts', 'utf8');
   const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8');
   const route = deleteRoute();
 
-  const sent = editor.match(/removeFromPipeline: (\w+),/);
-  assert.ok(sent, 'the editor still sends removeFromPipeline — re-read this test');
+  assert.match(hook, /removeFromPipeline: options\?\.removeFromPipeline\?\.\(\) === true/,
+    'the hook no longer sends removeFromPipeline — re-read this test');
   assert.match(route, /body\?\.removeFromPipeline === true/,
     'and the route has to read that name');
+  assert.doesNotMatch(editor, /method: 'DELETE'/,
+    'the editor has its own delete request again, beside the shared one');
 
   /* The old spelling stays accepted: a cached bundle must not take the wrong
      branch in silence. */
@@ -357,17 +366,62 @@ test('A 409 IS SHAPED THE WAY THE EDITOR READS IT', () => {
    * failure — the step never armed and a signed quote could not be deleted at
    * all, rather than deliberately.
    */
-  const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8');
-  assert.match(editor, /data\?\.code === 'QUOTE_DELETE_NEEDS_ACKNOWLEDGEMENT'/);
-  assert.match(editor, /Array\.isArray\(data\.details\)/);
+  /* Read by `useQuoteDelete` now — see the note above. */
+  const hook = readFileSync('src/app/lib/useQuoteDelete.ts', 'utf8');
+  assert.match(hook, /data\?\.code === 'QUOTE_DELETE_NEEDS_ACKNOWLEDGEMENT'/);
+  assert.match(hook, /Array\.isArray\(data\.details\)/);
 
   const route = deleteRoute();
   assert.match(route, /code: "QUOTE_DELETE_NEEDS_ACKNOWLEDGEMENT"/);
   assert.match(route, /details: outstanding/);
 });
 
-test('the editor echoes back only the reasons the server named', () => {
+test('only the reasons the server named are echoed back', () => {
   /* A blanket "yes to everything" would make the acknowledgement meaningless. */
+  const hook = readFileSync('src/app/lib/useQuoteDelete.ts', 'utf8');
+  assert.match(hook, /acknowledge: blockers\.map\(\(b\) => b\.reason\)/);
+});
+
+test('A DIALOG SENDS ON ITS OWN CONFIRMATION, NOT TWO CLICKS LATER', () => {
+  /*
+   * Eric, 2026-12-13: *"i just deleted 5 quotes and they are still there
+   * why?"*
+   *
+   * The editor's toolbar armed and relabelled — Delete, "are you sure?",
+   * "Permanently delete" — sending nothing before the third click and lapsing
+   * after twelve seconds. He pressed it once per quote. No request reached the
+   * server for any of them, and nothing said so: the function logs for that
+   * day carry no quote deletion at all.
+   *
+   * `DeleteQuoteButton`'s own header had predicted it in October — "a button
+   * that changes under the cursor is read as a glitch as often as a warning" —
+   * and its dialog still called `press`, so the side panel wanted three clicks
+   * of a confirm button too.
+   */
+  const hook = readFileSync('src/app/lib/useQuoteDelete.ts', 'utf8');
+  const dialog = readFileSync('src/app/components/quotes/DeleteQuoteButton.tsx', 'utf8');
+
+  /* `send` goes straight out; `press` keeps arming for a bare button. */
+  assert.match(hook, /const send = useCallback\(\(\) => \{ void dispatch\(\); \}/);
+  assert.match(hook, /if \(step < 2\) \{ setStep\(step \+ 1\); return; \}/);
+
+  /* The dialog, which has already named the quote, sends. */
+  assert.match(dialog, /onClick=\{del\.send\}/);
+  assert.doesNotMatch(dialog, /onClick=\{del\.press\}/,
+    'the dialog arms a button again instead of sending');
+
+  /* And the server's gate is the only thing that asks twice. */
+  assert.match(hook, /setStep\(3\)/);
+  assert.match(deleteRoute(), /QUOTE_DELETE_NEEDS_ACKNOWLEDGEMENT/);
+});
+
+test('the editor opens the shared dialog rather than its own control', () => {
   const editor = readFileSync('src/app/components/QuoteToContractEditor.tsx', 'utf8');
-  assert.match(editor, /acknowledge: deleteBlockers\.map\(\(b\) => b\.reason\)/);
+  assert.match(editor, /<DeleteQuoteButton/);
+  /* The three-click machinery is GONE, not merely unused: a second
+     implementation beside the shared one is how the two surfaces came to
+     behave differently in the first place. */
+  for (const ghost of ['deleteStep', 'handleDeleteQuote', 'setDeleteBlockers', 'alsoRemoveJob']) {
+    assert.doesNotMatch(editor, new RegExp(ghost), `${ghost} is still in the editor`);
+  }
 });

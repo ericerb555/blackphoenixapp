@@ -290,12 +290,19 @@ test('THE TOP ROW HAS ONE SHAPE AND ONE EMPHASIS', () => {
   assert.ok(!/blue-500\/40|blue-600\/10/.test(row), 'no blue for the customer view');
 
   // Red survives, because it is the only destructive control here.
-  /* Red survives on the delete, now as a gradient tint like the rest of the
-     row rather than a flat fill — and its armed step still goes solid, because
-     a tile that looked like its neighbours at the last step would be the
-     wrong kind of calm. */
+  /*
+   * Red survives on the delete, as a gradient tint like the rest of the row.
+   *
+   * It USED to go solid at its armed step, and that assertion lived here. On
+   * 2026-12-13 the tile stopped arming altogether: it opens the shared
+   * `DeleteQuoteButton` dialog instead, because the three-click relabelling
+   * sent nothing on the first two presses and Eric lost five deletions to it
+   * — *"i just deleted 5 quotes and they are still there why?"*. There is no
+   * armed state left to be emphatic about, which is the point.
+   */
   assert.match(row, /from-red-600/, 'delete stays red');
-  assert.match(row, /'border-red-500 from-red-600 to-red-600 text-white'/, 'and goes solid when armed');
+  assert.match(row, /<DeleteQuoteButton/, 'the delete opens the shared dialog');
+  assert.doesNotMatch(row, /deleteStep/, 'the tile arms itself again instead of asking once');
 });
 
 test('AND THE BUTTONS INSIDE THE SCREEN, NOT JUST THE SEVEN AT THE TOP', () => {
