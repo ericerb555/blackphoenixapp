@@ -100,11 +100,23 @@ test('THE ACCEPTED SHAPE CARRIES A COST AND NOT A PRICE', () => {
    * editor's quote state. If a price field ever appears on it, the editor would
    * have one to apply — so the shape itself is the gate.
    */
-  const shape = /export interface AcceptedCost \{([\s\S]*?)\}/.exec(reviewer);
+  /*
+   * It became a UNION on 2026-12-13, when a line on their quote that matched
+   * nothing of ours stopped being a read-only list and could be added:
+   *
+   *   { materialId: string, ... }   change what that material costs us
+   *   { materialId: null, ... }     add the line, at cost
+   *
+   * Both arms still carry `unitCost` and neither carries a price. A new line
+   * needs none: the markup in `quoteCustomerPrice.ts` is a flat fraction of
+   * direct cost, so the quote prices it the moment it is on there.
+   */
+  const shape = /export type AcceptedCost =([\s\S]*?)export interface/.exec(reviewer);
   assert.ok(shape, 'AcceptedCost is the contract and must stay declared here');
   const fields = shape![1];
-  assert.match(fields, /unitCost: number/);
+  assert.equal((fields.match(/unitCost: number/g) || []).length, 2, 'both arms carry a cost');
   assert.equal(/unitPrice/.test(fields), false, 'a price must not cross this boundary');
+  assert.match(fields, /materialId: null;/, 'a line to add has no material of ours');
 });
 
 /* ── the screen cannot offer what it cannot do ──────────────────────────── */
@@ -112,11 +124,18 @@ test('THE ACCEPTED SHAPE CARRIES A COST AND NOT A PRICE', () => {
 test('PRICING IS OFFERED ONLY WHERE IT CAN ACTUALLY BE APPLIED', () => {
   const body = code(panel);
   /*
-   * `StartQuoteModal` mounts this same panel before a quote has any materials.
-   * Both halves are required — a list to price against and a handler to apply
-   * to — so the button is absent there rather than present and unable to work.
+   * `StartQuoteModal` mounts this same panel and passes NO `onApplyCosts`, so
+   * the button is absent there rather than present and unable to work. That is
+   * still the whole gate — but requiring materials as well was dropped on
+   * 2026-12-13: it hid the control on exactly the quote that needs it, the one
+   * where the supply house has priced a job nobody has itemised yet. The
+   * reader has always returned unmatched lines, and they can now be added.
    */
-  assert.match(body, /const canPrice = !!onApplyCosts && !!materials\?\.length/);
+  assert.match(body, /const canPrice = !!onApplyCosts;/);
+  assert.ok(
+    !/const canPrice = !!onApplyCosts && !!materials\?\.length/.test(body),
+    'requiring existing materials hides the control on the quote that needs it',
+  );
   /* And the button and the reviewer are both behind it. */
   const buttons = body.match(/canPrice &&/g) || [];
   assert.ok(buttons.length >= 2, 'both the button and the review panel sit behind canPrice');

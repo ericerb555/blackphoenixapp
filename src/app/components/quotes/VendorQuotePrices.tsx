@@ -34,6 +34,41 @@ import { API_BASE_URL } from '../../lib/apiConfig';
 const SERVER = `${API_BASE_URL}/make-server-3eae23a6`;
 
 /** One row the server proposed. Shaped by `vendorQuoteLines.ts`. */
+/**
+ * WHAT THE EDITOR IS ASKED TO DO WITH A TICKED ROW.
+ *
+ * Eric, 2026-12-13: *"why didnt the scan read the materials and add the into
+ * the correct location in the materials section with each line item?"*
+ *
+ * Until now it could only ever REPRICE a material already on the quote — a
+ * line on the supplier's quote that was not on ours was listed under "add them
+ * by hand". On a gate job quoted before the supply house priced it, that is
+ * every line, which is why the feature read as not working at all.
+ *
+ * So an accepted row is one of two things, and the editor can tell them apart
+ * by `materialId`:
+ *
+ *   a cost      materialId set — change what that material costs us
+ *   a line      materialId null — ADD it, at cost, with the supplier stamped
+ *
+ * A new line goes in AT COST and carries no customer price of its own: the
+ * quote's markup is a flat fraction of direct cost (`quoteCustomerPrice.ts`),
+ * so the usual overhead, profit and contingency apply to it the moment it is
+ * on the quote. Nothing here invents a price, and our negotiated rate still
+ * never reaches the customer's copy.
+ */
+export type AcceptedCost =
+  | { materialId: string; unitCost: number; supplier: string }
+  | {
+    materialId: null;
+    unitCost: number;
+    supplier: string;
+    description: string;
+    quantity: number | null;
+    unit: string | null;
+    sku: string | null;
+  };
+
 export interface CostProposal {
   materialId: string | null;
   materialName: string;
@@ -62,13 +97,6 @@ interface Reading {
   statedTotal: number | null;
   lineCount: number;
   notes: string[];
-}
-
-/** What the caller gets back, and the only thing it is asked to apply. */
-export interface AcceptedCost {
-  materialId: string;
-  unitCost: number;
-  supplier: string;
 }
 
 const dollars = (n: number | null | undefined): string =>
@@ -160,7 +188,9 @@ export function VendorQuotePrices({
     });
   };
 
-  const accepted = proposals.filter((p) => p.materialId && chosen.has(p.theirIndex));
+  const accepted = proposals.filter((p) => chosen.has(p.theirIndex));
+  const acceptedCosts = accepted.filter((p) => p.materialId);
+  const acceptedLines = accepted.filter((p) => !p.materialId);
 
   const apply = async () => {
     if (!accepted.length) return;
@@ -172,11 +202,23 @@ export function VendorQuotePrices({
      * record fails he should still have the prices, told plainly that the
      * second half did not happen — not lose both to one failed request.
      */
-    onApply(accepted.map((p) => ({
-      materialId: p.materialId!,
-      unitCost: p.proposedUnitCost,
-      supplier: reading?.vendor || '',
-    })));
+    onApply(accepted.map((p) => (p.materialId
+      ? {
+        materialId: p.materialId,
+        unitCost: p.proposedUnitCost,
+        supplier: reading?.vendor || '',
+      }
+      : {
+        /* A line to ADD. Everything the supplier's quote says about it, so the
+           editor does not have to guess a name or a unit. */
+        materialId: null as null,
+        unitCost: p.proposedUnitCost,
+        supplier: reading?.vendor || '',
+        description: p.theirDescription,
+        quantity: p.quantity ?? null,
+        unit: p.unit ?? null,
+        sku: p.sku ?? null,
+      })));
     setApplied(true);
 
     try {
@@ -190,8 +232,12 @@ export function VendorQuotePrices({
       );
       const body = await res.json().catch(() => null);
       const squeezed = Array.isArray(body?.varianceNotes) ? body.varianceNotes.length : 0;
+      const said = [
+        acceptedCosts.length ? `${acceptedCosts.length} cost${acceptedCosts.length === 1 ? '' : 's'} updated` : '',
+        acceptedLines.length ? `${acceptedLines.length} line${acceptedLines.length === 1 ? '' : 's'} added` : '',
+      ].filter(Boolean).join(' and ');
       toast.success(
-        `${accepted.length} cost${accepted.length === 1 ? '' : 's'} updated on the quote.`,
+        `${said} on the quote.`,
         {
           description: squeezed
             ? `${squeezed} line${squeezed === 1 ? '' : 's'} now cost at least what the customer is charged — noted, and the customer's price was left alone.`
@@ -383,26 +429,63 @@ export function VendorQuotePrices({
       {/* ── their lines that matched nothing ─────────────────────────────── */}
 
       {!!brandNew.length && (
-        <div className="border-t border-gray-700 pt-3">
+        <div className="border-t border-gray-700 pt-3 space-y-2">
           <p className="text-xs font-semibold text-gray-300">
             On their quote and not on ours — {brandNew.length} line{brandNew.length === 1 ? '' : 's'}
           </p>
-          <p className="text-xs text-gray-500 mt-0.5 mb-2">
-            These may be work nobody scoped. Add them to the materials by hand if they belong —
-            they are listed rather than applied because adding a line changes what we are
-            offering to build.
+          {/*
+            TICKABLE, AND NEVER PRE-TICKED.
+
+            Eric, 2026-12-13: *"why didnt the scan read the materials and add
+            the into the correct location in the materials section with each
+            line item?"*. These used to be a read-only list with "add them by
+            hand if they belong" written underneath — and on a job quoted
+            before the supply house priced it, that is every line.
+
+            Still unticked when they arrive, for the reason `preselect` gives:
+            adding a line changes what we are OFFERING TO BUILD, which is a
+            different decision from correcting what something costs. It goes on
+            at cost; the quote's markup prices it.
+          */}
+          <p className="text-xs text-gray-500 mb-1">
+            Tick the ones that belong on this job. They go on at cost — the quote&apos;s markup
+            prices them, and the customer never sees our rate.
           </p>
-          <ul className="space-y-1">
-            {brandNew.map((p) => (
-              <li key={p.theirIndex} className="text-xs text-gray-400 flex items-baseline justify-between gap-3">
-                <span className="truncate">
-                  {p.theirDescription}
-                  {p.quantity ? ` · ${p.quantity}${p.unit ? ` ${p.unit}` : ''}` : ''}
-                </span>
-                <span className="text-gray-300 shrink-0">{dollars(p.proposedUnitCost)}</span>
-              </li>
-            ))}
-          </ul>
+          {brandNew.map((p) => {
+            const ticked = chosen.has(p.theirIndex);
+            return (
+              <label
+                key={p.theirIndex}
+                className={`block rounded-lg border p-3 cursor-pointer transition-colors ${
+                  ticked ? 'border-emerald-600/70 bg-emerald-950/20' : 'border-gray-700 bg-black/20'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={ticked}
+                    onChange={() => toggle(p.theirIndex)}
+                    disabled={applied}
+                    className="mt-1 w-4 h-4 accent-emerald-500 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm text-white font-medium truncate">{p.theirDescription}</p>
+                    <p className="text-xs text-gray-400">
+                      {p.quantity ? `${p.quantity}${p.unit ? ` ${p.unit}` : ''} · ` : ''}
+                      {dollars(p.proposedUnitCost)}{p.unit ? ` per ${p.unit}` : ' each'}
+                      {p.sku ? ` · ${p.sku}` : ''}
+                    </p>
+                    {p.holdReason && (
+                      <p className="text-xs text-amber-300 mt-1.5 flex items-start gap-1.5">
+                        <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{p.holdReason}</span>
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </label>
+            );
+          })}
         </div>
       )}
 
@@ -412,8 +495,11 @@ export function VendorQuotePrices({
         <div className="flex items-center justify-between gap-3 border-t border-gray-700 pt-3">
           <p className="text-xs text-gray-400">
             {accepted.length
-              ? `${accepted.length} cost${accepted.length === 1 ? '' : 's'} will change. The customer's prices will not.`
-              : 'Tick the costs to take.'}
+              ? `${[
+                acceptedCosts.length ? `${acceptedCosts.length} cost${acceptedCosts.length === 1 ? '' : 's'} will change` : '',
+                acceptedLines.length ? `${acceptedLines.length} line${acceptedLines.length === 1 ? '' : 's'} will be added at cost` : '',
+              ].filter(Boolean).join(', ')}. The customer's prices are not set from this.`
+              : 'Tick what to take.'}
           </p>
           <button
             type="button"
@@ -422,14 +508,14 @@ export function VendorQuotePrices({
             className="px-3 py-1.5 bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 shrink-0"
           >
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-            Update costs
+            {acceptedLines.length && !acceptedCosts.length ? 'Add to materials' : 'Apply to the quote'}
           </button>
         </div>
       ) : (
         <p className="text-xs text-green-300 border-t border-gray-700 pt-3 flex items-start gap-1.5">
           <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <span>
-            Costs updated on the quote. <strong>Save the quote</strong> to keep them.
+            On the quote. <strong>Save the quote</strong> to keep it.
           </span>
         </p>
       )}

@@ -232,11 +232,18 @@ export function QuoteAttachmentsPanel({
   const base = `${SERVER}/quotes/${encodeURIComponent(quoteId)}/attachments`;
 
   /*
-   * Both halves are required: a materials list to price against AND somewhere
-   * for the accepted costs to go. A button that reads a document and then has
-   * nothing to apply it to would be worse than no button.
+   * SOMEWHERE FOR THE LINES TO GO IS THE ONLY REQUIREMENT.
+   *
+   * It used to also require that the quote ALREADY HAD MATERIALS, because all
+   * the reader could do was reprice them. That hid the button on exactly the
+   * quote that needs it most — Eric, 2026-12-13, on a gate job: *"why didnt
+   * the scan read the materials and add the into the correct location in the
+   * materials section with each line item?"*. The reader has always returned
+   * unmatched lines (`buildProposals` returns every line unmatched when there
+   * is nothing to match), and now they can be added, so an empty materials
+   * list is the start of the job rather than a reason to hide the control.
    */
-  const canPrice = !!onApplyCosts && !!materials?.length;
+  const canPrice = !!onApplyCosts;
 
   const load = useCallback(async () => {
     if (!quoteId) return;
@@ -422,7 +429,7 @@ export function QuoteAttachmentsPanel({
           {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
           {busy && progress
             ? `Uploading ${progress.done + 1} of ${progress.total}…`
-            : 'Add photos or video'}
+            : 'Add photos, video or a supplier quote'}
         </button>
       </div>
 
@@ -461,7 +468,21 @@ export function QuoteAttachmentsPanel({
 
       {!loading && !loadError && items.length === 0 && (
         <p className="py-4 text-xs text-gray-500">
-          Nothing attached yet. On a phone, “Add photos or video” opens the camera.
+          Nothing attached yet. On a phone that button opens the camera; a supplier&apos;s quote
+          can be a PDF or a photograph of one, and it can be read into the materials.
+        </p>
+      )}
+
+      {/*
+        SAID WHERE THE BUTTON WOULD BE, because its absence is not obvious.
+        Reading is offered only while the quote is being edited — applying a
+        cost to a quote nobody is editing would change figures behind the back
+        of whoever is reading it — and somebody who has just attached a
+        supplier's quote and sees no "read" control has no way to know that.
+      */}
+      {!canPrice && !loading && !loadError && items.some((a) => a.kind !== 'video') && (
+        <p className="pb-2 text-xs text-gray-500">
+          Press <strong>Edit</strong> on the quote to read a supplier&apos;s quote into the materials.
         </p>
       )}
 
@@ -625,7 +646,7 @@ export function QuoteAttachmentsPanel({
 
                 {/*
                   * Offered on documents and photographs, never on video, and
-                  * only when the caller gave us materials to price against.
+                  * only when there is somewhere for the lines to go.
                   * A PDF is the usual case and a photograph of one is the
                   * other — Eric: "yes pdf sometime photos of them".
                   */}
@@ -636,7 +657,7 @@ export function QuoteAttachmentsPanel({
                     className="mt-1 flex w-full items-center justify-center gap-1 rounded-md border border-blue-500/40 px-2 py-1 text-[10px] font-semibold text-blue-200 transition hover:bg-blue-500/10 hover:text-white"
                   >
                     <FileSearch className="h-3 w-3" />
-                    {pricingFrom === a.id ? 'Hide prices' : 'Read prices'}
+                    {pricingFrom === a.id ? 'Hide' : 'Read into materials'}
                   </button>
                 )}
               </div>

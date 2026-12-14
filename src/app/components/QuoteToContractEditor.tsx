@@ -3677,11 +3677,36 @@ export function QuoteToContractEditor({
    * server cannot even propose one (see `vendorQuoteLines.ts`).
    */
   const applyVendorCosts = (
-    accepted: Array<{ materialId: string; unitCost: number; supplier: string }>,
+    accepted: Array<{
+      materialId: string | null;
+      unitCost: number;
+      supplier: string;
+      description?: string;
+      quantity?: number | null;
+      unit?: string | null;
+      sku?: string | null;
+    }>,
   ) => {
     if (!editedQuote || !accepted.length) return;
 
-    const byId = new Map(accepted.map((a) => [a.materialId, a]));
+    /*
+     * TWO THINGS COME BACK FROM THE REVIEW, and they are not the same act.
+     *
+     * Eric, 2026-12-13: *"why didnt the scan read the materials and add the
+     * into the correct location in the materials section with each line
+     * item?"*. It could only reprice what was already on the quote, so a
+     * supply-house quote for a job nobody had itemised yet produced a list to
+     * retype. Now a ticked line with no `materialId` is ADDED.
+     *
+     * A new line goes on AT COST. It carries no customer price of its own
+     * because it does not need one: the markup in `quoteCustomerPrice.ts` is a
+     * flat fraction of direct cost, so the quote's own overhead, profit and
+     * contingency price it the moment it is on there. Nothing here invents a
+     * price and nothing exposes what we negotiated.
+     */
+    const byId = new Map(
+      accepted.filter((a) => a.materialId).map((a) => [a.materialId as string, a]),
+    );
     let changed = 0;
 
     const updated = (editedQuote.materials || []).map((m, i) => {
@@ -3700,12 +3725,64 @@ export function QuoteToContractEditor({
       };
     });
 
-    if (!changed) {
+    /*
+     * THE PHASE, which decides when the customer is billed for the line.
+     *
+     * The payment schedule draws one invoice per phase weighted by what each
+     * phase is worth, and an untagged line is spread across every phase by
+     * weight instead of sitting in its own. When the quote has exactly one
+     * phase there is no question to ask; when it has several, the line goes on
+     * untagged and the toast says to set it, because guessing which phase a
+     * supplier's line belongs to would move money between invoices.
+     */
+    const phases = Array.from(new Set(
+      (editedQuote.materials || [])
+        .map((m) => String((m as any).phase || '').trim())
+        .filter(Boolean),
+    ));
+    const onlyPhase = phases.length === 1 ? phases[0] : '';
+
+    const added: MaterialItem[] = accepted
+      .filter((a) => !a.materialId)
+      .map((a, i) => {
+        const quantity = Number(a.quantity) || 1;
+        const unitCost = Number(a.unitCost) || 0;
+        const name = String(a.description || 'Material').slice(0, 120);
+        return {
+          id: `m-${Date.now()}-${i}`,
+          name,
+          /* The supplier's own wording, kept beside the name rather than
+             instead of it — their line is the evidence for the figure. */
+          description: a.sku ? `${name} · ${a.sku}` : '',
+          quantity,
+          unit: String(a.unit || 'unit'),
+          unitCost,
+          totalCost: Math.round(quantity * unitCost * 100) / 100,
+          category: 'Materials',
+          visible: true,
+          ...(a.supplier ? { supplier: a.supplier } : {}),
+          ...(onlyPhase ? { phase: onlyPhase } : {}),
+        };
+      });
+
+    if (!changed && !added.length) {
       toast.error('Those costs no longer match the materials on this quote.');
       return;
     }
 
-    recalculateTotals({ ...editedQuote, materials: updated });
+    recalculateTotals({ ...editedQuote, materials: [...updated, ...added] });
+
+    if (added.length) {
+      toast.success(
+        `${added.length} material line${added.length === 1 ? '' : 's'} added at cost.`,
+        {
+          description: onlyPhase || !phases.length
+            ? 'Save the quote to keep them.'
+            : `This quote has ${phases.length} phases — set the phase on the new lines so they bill at the right milestone.`,
+          duration: 9000,
+        },
+      );
+    }
   };
 
   // Materials Hub Integration Functions
