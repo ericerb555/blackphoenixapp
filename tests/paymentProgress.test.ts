@@ -284,7 +284,11 @@ test('A SETTLED PAYMENT UPDATES BOTH COPIES OF THE QUOTE', () => {
    */
   const settle = server.slice(server.indexOf('async function settleQuotePayment('));
   const body = settle.slice(0, settle.indexOf('\n  return out;\n}'));
-  assert.match(body, /kv\.set\(`quote:\$\{quote\.id\}`/, 'the canonical copy');
+  /* The canonical copy, through the one writer as of 2026-12-13 — and with
+     `mirror: false`, because the targeted mirror below is this function's own
+     and is the whole point of the assertions that follow. */
+  assert.match(body, /writeQuote\(quote\.id,/, 'the canonical copy');
+  assert.match(body, /mirror: false/, 'the store would overwrite the pipeline copy wholesale');
   assert.match(body, /kv\.getByPrefix\('pipeline_'\)/, 'and the pipeline copy');
   assert.match(body, /String\(row\?\.quote\?\.id \|\| ''\) !== String\(quote\.id\)/, 'matched by quote id');
 

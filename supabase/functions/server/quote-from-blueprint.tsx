@@ -15,6 +15,8 @@ import { resolveCatalogue } from './rateLearning.ts';
 import { estimateTaskLabor } from './laborMath.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.39.7';
 import * as kv from './kv_store.tsx';
+/* Both records, one writer. See quoteStore.ts. */
+import { writeQuote } from "./quoteStore.ts";
 
 const quoteFromBlueprintRouter = new Hono();
 
@@ -399,7 +401,7 @@ quoteFromBlueprintRouter.post('/generate-from-blueprint', async (c) => {
      * the pipeline and the customer portal. It went unnoticed because the route
      * was never mounted, so it has never actually written one.
      */
-    await kv.set(`quote:${quoteNumber}`, { ...quote, id: quoteNumber });
+    await writeQuote(quoteNumber, { ...quote, id: quoteNumber });
 
     console.log('[Quote from Blueprint] Quote generated successfully');
     console.log(`- Quote Number: ${quoteNumber}`);

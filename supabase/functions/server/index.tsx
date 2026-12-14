@@ -10,6 +10,8 @@ import { cors } from "npm:hono@4.13.19/cors";
 import { logger } from "npm:hono@4.13.19/logger";
 import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
+/* Both records, one writer. See quoteStore.ts. */
+import { writeQuote } from "./quoteStore.ts";
 import {
   clientIp, decide, record as recordReputation, freshReputation, presentedCredential,
   tokenClaims,
@@ -7576,7 +7578,7 @@ app.post('/make-server-3eae23a6/quotes/:id/request-payment', async (c) => {
         ? { ...d, requestedAt: nowIso, requestedBy: String(user.email || '') }
         : d
     ));
-    await kv.set(`quote:${quoteId}`, { ...quote, paymentSchedule: markedSchedule, updatedAt: nowIso });
+    await writeQuote(quoteId, { ...quote, paymentSchedule: markedSchedule, updatedAt: nowIso });
     try {
       const rows = (await kv.getByPrefix('pipeline_')) as any[] || [];
       for (const row of rows) {
@@ -7646,7 +7648,7 @@ app.post('/make-server-3eae23a6/quotes/generate-link', async (c) => {
     const nowIso = new Date().toISOString();
     const { token, hash } = await mintShareToken();
     await kv.set(`quote_token:${hash}`, shareTokenRecord(quoteId, nowIso, String(actorEmail || '')));
-    await kv.set(`quote:${quoteId}`, {
+    await writeQuote(quoteId, {
       ...quote,
       shareTokenHash: hash,
       shareTokenIssuedAt: nowIso,
@@ -16073,7 +16075,7 @@ app.post('/make-server-3eae23a6/quotes/:id/convert-to-contract', async (c) => {
 
     const contract = { id, quoteId: quote.id, planId: body.planId || quote.planId || null, customerId: quote.customerId || null, customerEmail: quote.clientEmail || body.customerEmail || null, clientEmail: quote.clientEmail || body.customerEmail || null, clientName: quote.clientName || body.clientName || null, title: body.title || quote.number || 'Service Contract', amount, terms: body.terms || quote.notes || '', status: 'pending_signature', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), createdBy: user.email };
     await kv.set(`contract:${id}`, contract);
-    await kv.set(`quote:${quote.id}`, { ...quote, contractId: id, status: 'sent', updatedAt: new Date().toISOString() });
+    await writeQuote(quote.id, { ...quote, contractId: id, status: 'sent', updatedAt: new Date().toISOString() });
     return c.json({ success: true, contract }, 201);
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to convert quote to contract.' }, 500); }
 });
@@ -16151,7 +16153,7 @@ app.delete('/make-server-3eae23a6/invoices/:id', async (c) => {
       if (quote) {
         const out = withDrawsFreedForInvoice(quote.paymentSchedule, id, stamp);
         if (out) {
-          await kv.set(`quote:${quoteId}`, {
+          await writeQuote(quoteId, {
             ...quote, paymentSchedule: out.schedule, updatedAt: stamp.at,
           });
           freedFrom.push(...out.freed);
@@ -17402,11 +17404,16 @@ async function settleQuotePayment(payment: any): Promise<{ accepted: boolean; dr
       : null;
     if (!stamp && !paidSchedule) return out;
 
-    await kv.set(`quote:${quote.id}`, {
+    await writeQuote(quote.id, {
       ...quote,
       ...(stamp || {}),
       ...(paidSchedule ? { paymentSchedule: paidSchedule } : {}),
       updatedAt: paidAt,
+    }, {
+      /* This function carries only `paymentSchedule` to the pipeline copy,
+         a few lines below, and that restraint is deliberate — see the note
+         on `mirror` in quoteStore.ts. */
+      mirror: false,
     });
     out.accepted = !!stamp;
     out.drawPaid = paidSchedule ? String(payment.drawId) : null;
@@ -18471,7 +18478,7 @@ async function approveQuoteOnActivation(
   if (!quoteId || !quote?.id) return false;
   const approval = String(quote.approvalStatus || '').trim().toLowerCase();
   if (approval === 'approved' || approval === 'rejected') return false;
-  await kv.set(`quote:${quoteId}`, {
+  await writeQuote(quoteId, {
     ...quote,
     approvalStatus: 'approved',
     approvedAt: quote.approvedAt || now,
@@ -22279,7 +22286,7 @@ app.post('/make-server-3eae23a6/quotes/:id/send-to-customer', async (c) => {
       updatedAt: now,
     };
 
-    await kv.set(`quote:${quote.id}`, sent);
+    await writeQuote(quote.id, sent);
     return c.json({ success: true, quote: sent });
   } catch (error: any) {
     return c.json({ error: error.message }, 500);
@@ -22372,7 +22379,7 @@ app.put('/make-server-3eae23a6/quotes/:id', async (c) => {
     const maintained = Number(updated.totalCost);
     if (Number.isFinite(maintained) && maintained > 0) updated.total = maintained;
 
-    await kv.set(`quote:${id}`, updated);
+    await writeQuote(id, updated);
     return c.json({ success: true, quote: updated });
   } catch (error: any) { return c.json({ success: false, error: error.message || 'Unable to update quote.' }, 500); }
 });
@@ -22456,7 +22463,7 @@ app.post('/make-server-3eae23a6/quotes/:id/draws/:drawId/recall', async (c) => {
     const freed = withDrawRecalled(quote.paymentSchedule, drawId, stamp);
     if (!freed) return c.json({ success: false, error: 'That payment could not be changed.' }, 409);
 
-    await kv.set(`quote:${id}`, {
+    await writeQuote(id, {
       ...quote, paymentSchedule: freed.schedule, updatedAt: stamp.at,
     });
 
@@ -23514,7 +23521,7 @@ app.post('/make-server-3eae23a6/quotes/by-token/:token/sign', async (c) => {
      * the editor gates on it had never once been true.
      */
     const updated = { ...quote, ...agreed, status: decision, approvalStatus: decision, signature: { signerName: body.signerName || quote.customerName || 'Customer', signatureData: body.signatureData || null, signedAt: now, decision }, updatedAt: now };
-    await kv.set(`quote:${quote.id}`, updated);
+    await writeQuote(quote.id, updated);
 
     /**
      * AND THE COPY THE EDITOR READS, which this route used to leave behind.
@@ -23640,7 +23647,7 @@ app.post('/make-server-3eae23a6/quotes/:id/revoke-link', async (c) => {
     if (record) {
       await kv.set(`quote_token:${hash}`, { ...record, revokedAt: now, revokedBy: user.email });
     }
-    await kv.set(`quote:${quoteId}`, { ...quote, shareTokenHash: null, shareTokenRevokedAt: now, updatedAt: now });
+    await writeQuote(quoteId, { ...quote, shareTokenHash: null, shareTokenRevokedAt: now, updatedAt: now });
 
     console.log(`[Quotes] share link for ${quoteId} revoked by ${user.email}`);
     return c.json({ success: true, revokedAt: now });
