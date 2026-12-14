@@ -14,6 +14,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 /* Both records, one writer. See quoteStore.ts. */
 import { writeQuote } from "./quoteStore.ts";
+import { resolveQuotePair, COMPARED_FIELDS } from "./quoteMerge.ts";
 import { ensureJobId } from "./jobs.tsx";
 import { customerQuoteSummary } from "./customerQuoteView.ts";
 import { ADMIN_ROLE_SET } from "./trustedRole.ts";
@@ -462,6 +463,82 @@ quotesRouter.post("/make-server-3eae23a6/quotes/:id/assign", async (c) => {
  * the job is. `removePipelineRow` takes the row off the board as well, and is
  * asked for rather than assumed.
  */
+/**
+ * WHICH QUOTES DISAGREE WITH THEMSELVES. Reads; writes nothing.
+ *
+ * Stage C of `tasks/one-quote-not-two.md` needs Eric to settle a handful of
+ * records by hand, and he cannot settle what he cannot see. A quote lives in
+ * two places — `quote:<id>` and `pipeline_<wr>.quote` — and until 2026-12-13
+ * eighteen routes wrote the first while each was supposed to remember the
+ * second.
+ *
+ * Measured the day this was written: `qt-1796768339361` ("Add Gate with a lock
+ * off top deck") held **$0** on the record and **$2,677.50** on the pipeline
+ * copy. The office reads the pipeline copy; the customer's link reads the
+ * record. Nobody would have found that by looking at either screen.
+ *
+ * READ-ONLY ON PURPOSE. A route that "fixed" these would be picking a price,
+ * and which figure is right is a question about the job, not about the data.
+ */
+quotesRouter.get("/make-server-3eae23a6/quotes/audit/copies", async (c) => {
+  const refused = await requireQuoteStaff(c);
+  if (refused) return refused;
+
+  try {
+    const records = new Map<string, any>();
+    for (const row of ((await kv.getByPrefix("quote:")) as any[]) || []) {
+      const id = String(row?.id || "").trim();
+      if (id) records.set(id, row);
+    }
+
+    const pipelineCopies = new Map<string, { key: string; quote: any }>();
+    for (const { key, value } of await kv.entriesByPrefix("pipeline_")) {
+      const quote = (value as any)?.quote;
+      const id = String(quote?.id || "").trim();
+      if (id) pipelineCopies.set(id, { key, quote });
+    }
+
+    const rows: any[] = [];
+    for (const id of new Set([...records.keys(), ...pipelineCopies.keys()])) {
+      const record = records.get(id) ?? null;
+      const copy = pipelineCopies.get(id) ?? null;
+      const resolution = resolveQuotePair(record, copy?.quote ?? null);
+
+      /* A tombstone that was never a deletion is its own kind of wrong — see
+         Sarah's Q-2026-0008, tombstoned 2026-12-02 with the record left in
+         place, which cost her a quote for eleven days. */
+      const tombstone = await kv.get(`quote_deleted:${id}`).catch(() => null) as any;
+
+      rows.push({
+        quoteId: id,
+        number: String(record?.number || copy?.quote?.number || ""),
+        customer: String(record?.clientName || copy?.quote?.clientName || ""),
+        recordTotal: record ? Number(record.totalCost ?? record.total ?? 0) : null,
+        pipelineTotal: copy ? Number(copy.quote?.totalCost ?? copy.quote?.total ?? 0) : null,
+        onlyIn: !record ? "pipeline" : !copy ? "record" : null,
+        disagrees: resolution.disagrees,
+        differences: resolution.differences,
+        wouldRead: resolution.source,
+        pipelineKey: copy?.key || null,
+        tombstoned: Boolean(tombstone),
+        tombstoneReversed: Boolean(tombstone?.reversedAt),
+      });
+    }
+
+    const needsEric = rows.filter((r) => r.disagrees || r.onlyIn || (r.tombstoned && !r.tombstoneReversed));
+    return c.json({
+      success: true,
+      comparedFields: COMPARED_FIELDS,
+      total: rows.length,
+      needsAttention: needsEric.length,
+      quotes: rows.sort((a, b) => Number(b.disagrees) - Number(a.disagrees)),
+    });
+  } catch (error) {
+    console.error("Error auditing quote copies:", error);
+    return c.json({ success: false, error: String(error) }, 500);
+  }
+});
+
 quotesRouter.delete("/make-server-3eae23a6/quotes/:id", async (c) => {
   const refused = await requireQuoteStaff(c);
   if (refused) return refused;

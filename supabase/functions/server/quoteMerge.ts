@@ -119,3 +119,87 @@ export function resolvePipelineQuote(existing: any, incoming: any): QuoteWriteDe
 
   return { quote: merged, action: 'merged', reason: 'merged over the pipeline copy' };
 }
+
+/**
+ * WHICH COPY IS THE QUOTE, when the two disagree.
+ *
+ * Stage B of `tasks/one-quote-not-two.md`. Writing is settled — one writer, no
+ * new drift. This is the reading half, and it is the dangerous half, because
+ * the two copies are read by two different audiences:
+ *
+ *     the customer    `GET /quotes/by-token/:token` -> `quote:<id>`
+ *     the office      the editor and the PDF        -> `pipeline_<wr>.quote`
+ *
+ * So a quote that disagrees with itself shows one price to Eric and another to
+ * the person being quoted. Measured 2026-12-13: `qt-1796768339361` held $0 on
+ * the record and $2,677.50 on the pipeline copy.
+ *
+ * NEWER WINS, AND A DISAGREEMENT IS REPORTED RATHER THAN SWALLOWED. The point
+ * is not to pick cleverly — it is to make the pair visible, so the handful of
+ * records that disagree can be settled by somebody who knows which figure is
+ * right. A resolver that quietly picked would hide exactly the fault it was
+ * written to end.
+ */
+export interface QuoteResolution {
+  /** The copy to read. Null when neither exists. */
+  quote: any | null;
+  source: 'record' | 'pipeline' | 'neither';
+  /** True when both exist and differ on something that matters. */
+  disagrees: boolean;
+  /** What differs, for the audit and for a log line. Empty when they agree. */
+  differences: string[];
+}
+
+/**
+ * Fields worth comparing.
+ *
+ * The MONEY and the state, not every key — the two copies legitimately differ
+ * on bookkeeping (`quoteSyncedAt`, `updatedAt`) and on fields one side has
+ * never carried. A diff of everything would cry wolf on every quote and teach
+ * everybody to ignore it.
+ */
+export const COMPARED_FIELDS = [
+  'totalCost',
+  'total',
+  'preTaxTotal',
+  'agreedTotal',
+  'status',
+  'approvalStatus',
+  'laborSubtotal',
+  'materialsSubtotal',
+] as const;
+
+export function resolveQuotePair(record: any, pipelineCopy: any): QuoteResolution {
+  const haveRecord = Boolean(record && typeof record === 'object');
+  const havePipeline = Boolean(pipelineCopy && typeof pipelineCopy === 'object');
+
+  if (!haveRecord && !havePipeline) {
+    return { quote: null, source: 'neither', disagrees: false, differences: [] };
+  }
+  if (!havePipeline) return { quote: record, source: 'record', disagrees: false, differences: [] };
+  if (!haveRecord) return { quote: pipelineCopy, source: 'pipeline', disagrees: false, differences: [] };
+
+  const differences: string[] = [];
+  for (const field of COMPARED_FIELDS) {
+    const a = record[field];
+    const b = pipelineCopy[field];
+    /* Absent on one side is not a disagreement: one copy carrying a field the
+       other has never had is the normal state of these two records. */
+    if (a === undefined || b === undefined) continue;
+    if (JSON.stringify(a) !== JSON.stringify(b)) {
+      differences.push(`${field}: record ${JSON.stringify(a)} vs pipeline ${JSON.stringify(b)}`);
+    }
+  }
+
+  const mine = touchedAt(record);
+  const theirs = touchedAt(pipelineCopy);
+  const source: 'record' | 'pipeline' = theirs > mine ? 'pipeline' : 'record';
+
+  return {
+    quote: source === 'pipeline' ? pipelineCopy : record,
+    source,
+    disagrees: differences.length > 0,
+    differences,
+  };
+}
+

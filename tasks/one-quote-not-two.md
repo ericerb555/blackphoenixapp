@@ -49,17 +49,17 @@ own and each leaves the app working.
 
 ### Stage A — ONE WRITER (the change that stops new divergence)
 
-- [ ] A1. `quoteStore.ts`, generalising `acceptanceMirror.ts` rather than
+- [x] A1. `quoteStore.ts`, generalising `acceptanceMirror.ts` rather than
       sitting beside it: `writeQuote(id, quote, { workRequestId })` writes
       `quote:<id>` and merges the same fields into `pipeline_<wr>.quote`,
       stamping `quoteSyncedAt` on both. The acceptance stamp keeps its own
       rules — it is about what somebody agreed to and must not be overwritten
       by a later edit — so `acceptanceMirror` is CALLED by this, not replaced.
-- [ ] A2. Point all 18 `kv.set(\`quote:...\`)` sites at it. Mechanical, but it
+- [x] A2. Point all 18 `kv.set(\`quote:...\`)` sites at it. Mechanical, but it
       is the whole of "each route has to remember the other".
-- [ ] A3. Pipeline writers that touch `.quote` go through it too, so the
+- [x] A3. Pipeline writers that touch `.quote` go through it too, so the
       merge cannot be bypassed from the other side.
-- [ ] A4. A test that FAILS on a new `kv.set(\`quote:` outside the store —
+- [x] A4. A test that FAILS on a new `kv.set(\`quote:` outside the store —
       the only thing that keeps this true in six months.
 
 **Read paths are untouched in Stage A.** Nothing on screen changes; the two
@@ -67,7 +67,21 @@ copies simply stop drifting apart from today.
 
 ### Stage B — ONE READER
 
-- [ ] B1. `readQuote(idOrWorkRequestId)` resolves the pair, prefers the newer
+**REORDERED, 2026-12-14.** B2 said "point the PDF, the editor and the customer
+view at it". Tracing the readers first showed why that cannot be one step:
+
+    the customer    GET /quotes/by-token/:token  ->  quote:<id>
+    the office      the editor and the PDF       ->  pipeline_<wr>.quote
+
+Pointing the customer's link at a resolver would have changed Add Gate from $0
+to $2,677.50 **on a link already sent**, as a side effect of a refactor rather
+than a decision anybody took. So the resolver and the audit shipped first, the
+office's readers move next, and the customer's path moves only once Stage C has
+settled the records — which is now a one-line change with nothing hiding
+behind it. C1 was brought forward for the same reason: Eric cannot settle what
+he cannot see.
+
+- [x] B1. `readQuote(idOrWorkRequestId)` resolves the pair, prefers the newer
       by `updatedAt`, and REPORTS a disagreement rather than silently picking.
 - [ ] B2. Point the PDF, the editor and the customer view at it. These are the
       three projections already known to drop fields silently — `quoteDoc`,
@@ -76,7 +90,7 @@ copies simply stop drifting apart from today.
 
 ### Stage C — the records that already disagree
 
-- [ ] C1. A READ-ONLY audit route listing every quote whose copies differ,
+- [x] C1. A READ-ONLY audit route listing every quote whose copies differ,
       with both figures. No writes.
 - [ ] C2. Eric decides each one. The Add Gate quote is a price: $0 or
       $2,677.50 is his call, not a merge rule's.

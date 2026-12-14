@@ -6,7 +6,10 @@
  * tested. This is the part that touches the store.
  */
 import * as kv from "./kv_store.tsx";
-import { resolvePipelineQuote, type QuoteWriteAction } from "./quoteMerge.ts";
+import {
+  resolvePipelineQuote, resolveQuotePair,
+  type QuoteWriteAction, type QuoteResolution,
+} from "./quoteMerge.ts";
 
 const str = (v: unknown): string => String(v ?? '').trim();
 
@@ -71,3 +74,43 @@ export async function writeQuote(
   });
   return { action: decision.action, reason: decision.reason, pipelineKey };
 }
+
+/**
+ * READ a quote, from both of its records, and say whether they agree.
+ *
+ * `workRequestId` is needed to find the pipeline copy and is read off the
+ * record when it carries one, so most callers pass only an id.
+ *
+ * WHO SHOULD USE THIS, AND WHO MUST NOT YET. The office's screens should: they
+ * are the ones Eric works from and the ones that were showing a figure the
+ * ledger disagreed with. `GET /quotes/by-token/:token` — the CUSTOMER's view —
+ * deliberately still reads `quote:<id>` alone. Pointing it here would change
+ * the price on a link already sent to somebody, as a side effect of a
+ * refactor. The records that disagree get settled first (Stage C), by Eric,
+ * and the customer path moves after that and on purpose.
+ */
+export async function readQuotePair(
+  id: string,
+  options?: { workRequestId?: string },
+): Promise<QuoteResolution & { pipelineKey: string | null }> {
+  const quoteId = str(id);
+  const record = quoteId ? await kv.get(`quote:${quoteId}`).catch(() => null) as any : null;
+
+  const wrId = str(options?.workRequestId) || str(record?.workRequestId);
+  if (!wrId) {
+    return { ...resolveQuotePair(record, null), pipelineKey: null };
+  }
+
+  const pipelineKey = `pipeline_${wrId}`;
+  const row = await kv.get(pipelineKey).catch(() => null) as any;
+  const resolution = resolveQuotePair(record, row?.quote ?? null);
+
+  if (resolution.disagrees) {
+    console.log(
+      `[quotes] ${quoteId}: the two copies disagree — ${resolution.differences.join('; ')}`
+      + ` (reading the ${resolution.source})`,
+    );
+  }
+  return { ...resolution, pipelineKey };
+}
+

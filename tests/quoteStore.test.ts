@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { resolvePipelineQuote } from '../supabase/functions/server/quoteMerge.ts';
+import { resolvePipelineQuote, resolveQuotePair } from '../supabase/functions/server/quoteMerge.ts';
 
 const root = join(import.meta.dirname, '..');
 const read = (p: string) => readFileSync(join(root, p), 'utf8').split('\r\n').join('\n');
@@ -213,3 +213,73 @@ test('a caller that mirrors its own fields can opt out', () => {
   assert.match(settle.slice(0, settle.indexOf('\n  return out;\n}')), /mirror: false/);
 });
 
+
+/* ── Stage B: reading the pair ────────────────────────────────────────────── */
+
+test('A DISAGREEMENT IS REPORTED, NOT SWALLOWED', () => {
+  /*
+   * The whole point of the reader. `qt-1796768339361` held $0 on the record and
+   * $2,677.50 on the pipeline copy, and neither screen could show that: the
+   * office reads one copy, the customer's link reads the other.
+   */
+  const record = { id: 'q', totalCost: 0, status: 'draft', updatedAt: '2026-12-10T00:00:00Z' };
+  const copy = { id: 'q', totalCost: 2677.5, status: 'draft', updatedAt: '2026-12-11T00:00:00Z' };
+
+  const r = resolveQuotePair(record, copy);
+  assert.equal(r.disagrees, true);
+  assert.equal(r.source, 'pipeline', 'the newer copy is the one to read');
+  assert.equal(r.quote.totalCost, 2677.5);
+  assert.match(r.differences.join(' '), /totalCost: record 0 vs pipeline 2677\.5/);
+});
+
+test('agreeing copies are not a disagreement', () => {
+  const both = { id: 'q', totalCost: 53545.47, status: 'approved', updatedAt: '2026-12-01T00:00:00Z' };
+  const r = resolveQuotePair(both, { ...both });
+  assert.equal(r.disagrees, false);
+  assert.deepEqual(r.differences, []);
+});
+
+test('a field only one copy has ever carried is not a disagreement', () => {
+  /* The normal state of these two records. Crying wolf on every quote is how
+     a warning gets ignored. */
+  const r = resolveQuotePair(
+    { id: 'q', totalCost: 100, status: 'sent', updatedAt: '2026-12-01T00:00:00Z' },
+    { id: 'q', totalCost: 100, updatedAt: '2026-12-01T00:00:00Z' },
+  );
+  assert.equal(r.disagrees, false);
+});
+
+test('one copy missing is reported as a source, not a conflict', () => {
+  assert.deepEqual(
+    resolveQuotePair({ id: 'q', totalCost: 1 }, null),
+    { quote: { id: 'q', totalCost: 1 }, source: 'record', disagrees: false, differences: [] },
+  );
+  assert.equal(resolveQuotePair(null, { id: 'q' }).source, 'pipeline');
+  assert.equal(resolveQuotePair(null, null).source, 'neither');
+});
+
+test("THE CUSTOMER'S LINK IS DELIBERATELY NOT MOVED YET", () => {
+  /*
+   * `GET /quotes/by-token/:token` reads `quote:<id>` alone, and must keep doing
+   * so until the records that disagree have been settled. Pointing it at the
+   * resolver would change the price on a link already sent — Add Gate would go
+   * from $0 to $2,677.50 — as a side effect of a refactor rather than as a
+   * decision somebody took.
+   */
+  const index = strip(read('supabase/functions/server/index.tsx'));
+  const token = index.slice(index.indexOf("app.get('/make-server-3eae23a6/quotes/by-token/:token'"));
+  const body = token.slice(0, token.indexOf('\n});'));
+  assert.match(body, /await kv\.get\(`quote:\$\{record\.quoteId\}`\)/, 'the customer path changed source');
+  assert.doesNotMatch(body, /readQuotePair/, 'the customer path was moved onto the resolver before Stage C');
+});
+
+test('the audit route reads and writes nothing', () => {
+  const quotes = strip(read('supabase/functions/server/quotes.tsx'));
+  const route = quotes.slice(quotes.indexOf('quotesRouter.get("/make-server-3eae23a6/quotes/audit/copies"'));
+  const body = route.slice(0, route.indexOf('\n});'));
+  assert.match(body, /requireQuoteStaff/, 'the audit is open to anybody');
+  assert.doesNotMatch(body, /kv\.set\(|kv\.del\(/, 'the audit writes');
+  /* It names what differs rather than summarising, because which figure is
+     right is a question about the job. */
+  assert.match(body, /differences: resolution\.differences/);
+});
