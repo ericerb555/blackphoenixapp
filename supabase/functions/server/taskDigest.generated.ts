@@ -12,7 +12,7 @@
  * PlanSnapshot type and casts on load.
  */
 
-export const GENERATED_AT = "2026-12-14T02:40:09.923Z";
+export const GENERATED_AT = "2026-12-14T23:13:58.872Z";
 export const PLANS = [
   {
     "file": "todo.md",
@@ -85,13 +85,6 @@ export const PLANS = [
     "lastTouched": "2026-10-02T08:35:48-04:00"
   },
   {
-    "file": "one-quote-not-two.md",
-    "title": "PLAN — one quote, not two copies of one",
-    "open": 9,
-    "done": 0,
-    "lastTouched": "2026-12-13T21:39:52-05:00"
-  },
-  {
     "file": "condo-master-account-plan.md",
     "title": "Plan — a master condo account that issues its own sub-portals",
     "open": 8,
@@ -153,6 +146,13 @@ export const PLANS = [
     "open": 5,
     "done": 0,
     "lastTouched": "2026-09-21T20:46:09-04:00"
+  },
+  {
+    "file": "one-quote-not-two.md",
+    "title": "PLAN — one quote, not two copies of one",
+    "open": 3,
+    "done": 6,
+    "lastTouched": "2026-12-14T18:07:42-05:00"
   },
   {
     "file": "biweekly-payroll-approvals.md",
