@@ -19,7 +19,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   payPeriodOf, shiftPayPeriod, isInPayPeriod, payPeriodLabel,
-  payPeriodWeeks, payPeriodWeekOf, payDayFor, payDayLabel,
+  payPeriodWeeks, payPeriodWeekOf, payDayFor, payDayLabel, payDayMovedFrom,
+  PAY_DAY_HOLIDAYS,
   localDay, PAY_PERIOD_DAYS,
 } from '../supabase/functions/server/payPeriod.ts';
 
@@ -211,19 +212,33 @@ test('PAY WAS LAST FRIDAY, AND THE ARITHMETIC AGREES', () => {
    * he said, and it confirms the anchor he chose.
    */
   assert.equal(localDay(payDayFor(payPeriodOf('2026-11-23'))), '2026-12-11');
-  // And the one he is standing in is paid a fortnight after that.
-  assert.equal(localDay(payDayFor(payPeriodOf('2026-12-07'))), '2026-12-25');
+  /*
+   * The one he is standing in would be Friday the 25th — Christmas Day — so
+   * Eric moved it: *"move the pay day to thursday the 24th"*. The planned
+   * Friday is still what the arithmetic produces, and `payDayMovedFrom` is
+   * what says so.
+   */
+  assert.equal(payDayMovedFrom(payPeriodOf('2026-12-07')), '2026-12-25');
+  assert.equal(localDay(payDayFor(payPeriodOf('2026-12-07'))), '2026-12-24');
   assert.equal(localDay(payDayFor(payPeriodOf('2026-12-21'))), '2027-01-08');
 });
 
-test('every pay day is a Friday, for two years', () => {
-  /* The period always ends on a Sunday, so five days later is always a
-     Friday. Asserted across clock changes, where day arithmetic usually
-     breaks. */
+test('every pay day is a Friday unless a holiday moved it', () => {
+  /*
+   * The period always ends on a Sunday, so five days later is always a Friday
+   * — asserted across clock changes, where day arithmetic usually breaks. The
+   * exception is a Friday in `PAY_DAY_HOLIDAYS`, which pays earlier, and that
+   * is the only thing allowed to produce another weekday.
+   */
   let p = payPeriodOf('2026-01-05');
   for (let i = 0; i < 52; i++) {
     const day = payDayFor(p);
-    assert.equal(day.getDay(), 5, `${localDay(day)} is not a Friday`);
+    const moved = payDayMovedFrom(p);
+    if (moved) {
+      assert.ok(day.getTime() < new Date(`${moved}T12:00:00`).getTime(), `${localDay(day)} did not move earlier`);
+    } else {
+      assert.equal(day.getDay(), 5, `${localDay(day)} is not a Friday and nothing moved it`);
+    }
     assert.equal(day.getHours(), 0, `${localDay(day)} is not at local midnight`);
     p = shiftPayPeriod(p.start, 1);
   }
@@ -236,8 +251,56 @@ test('the pay day comes after the period it pays for', () => {
   assert.ok(payDayFor(p).getTime() < payDayFor(shiftPayPeriod(p.start, 1)).getTime());
 });
 
-test('the label says which Friday', () => {
-  assert.equal(payDayLabel(payPeriodOf('2026-12-07')), 'Fri, Dec 25');
+test('the label says which day, moved or not', () => {
+  assert.equal(payDayLabel(payPeriodOf('2026-12-07')), 'Thu, Dec 24');
   assert.equal(payDayLabel(payPeriodOf('2026-11-23')), 'Fri, Dec 11');
 });
 
+
+/* ── pay day avoids the days nobody can be paid on ───────────────────────── */
+
+test('CHRISTMAS DAY MOVES PAY TO THE THURSDAY BEFORE', () => {
+  /*
+   * Eric, 2026-12-13: *"move the pay day to thursday the 24th"*. The current
+   * fortnight closes on Sunday 20 December and would otherwise pay on Friday
+   * the 25th.
+   */
+  const p = payPeriodOf('2026-12-07');
+  assert.equal(localDay(payDayFor(p)), '2026-12-24');
+  assert.equal(payDayLabel(p), 'Thu, Dec 24');
+  /* And it says what it moved from, so a Thursday is explained rather than
+     looking like an arithmetic slip. */
+  assert.equal(payDayMovedFrom(p), '2026-12-25');
+});
+
+test('pay moves EARLIER, never later', () => {
+  /* A crew waiting on money over a holiday weekend is the thing to avoid, and
+     paying a day early costs nothing. */
+  const p = payPeriodOf('2026-12-07');
+  assert.ok(payDayFor(p).getTime() < new Date(2026, 11, 25).getTime());
+  // Still after the work it pays for.
+  assert.ok(payDayFor(p).getTime() > p.end.getTime());
+});
+
+test('an ordinary fortnight is untouched and says so', () => {
+  for (const k of ['2026-11-23', '2026-12-21', '2027-01-04']) {
+    assert.equal(payDayMovedFrom(payPeriodOf(k)), null, k);
+    assert.equal(payDayFor(payPeriodOf(k)).getDay(), 5, `${k} no longer pays on a Friday`);
+  }
+});
+
+test('the walk back is bounded, and never lands on a weekend', () => {
+  /*
+   * Stepping repeatedly handles a holiday whose previous day is also one. The
+   * bound stops a bad list walking backwards for ever and paying a period
+   * before it began.
+   */
+  let p = payPeriodOf('2026-01-05');
+  for (let i = 0; i < 60; i++) {
+    const day = payDayFor(p);
+    assert.ok(day.getDay() !== 0 && day.getDay() !== 6, `${localDay(day)} is a weekend`);
+    assert.ok(!PAY_DAY_HOLIDAYS.includes(localDay(day)), `${localDay(day)} is a holiday`);
+    assert.ok(day.getTime() > p.end.getTime(), `${localDay(day)} pays before the period ends`);
+    p = shiftPayPeriod(p.start, 1);
+  }
+});

@@ -45,7 +45,8 @@ import { localDay, mondayOf } from '../../../supabase/functions/server/payPeriod
 /** The fortnight, for the screens that page through pay periods. */
 export {
   payPeriodOf, shiftPayPeriod, payPeriodLabel, isInPayPeriod,
-  payPeriodWeeks, payPeriodWeekOf, payDayFor, payDayLabel,
+  payPeriodWeeks, payPeriodWeekOf, payDayFor, payDayLabel, payDayMovedFrom,
+  PAY_DAY_HOLIDAYS,
   DAYS_FROM_PERIOD_END_TO_PAY_DAY,
   PAY_PERIOD_ANCHOR, PAY_PERIOD_DAYS, type PayPeriod, type PayPeriodWeek,
 } from '../../../supabase/functions/server/payPeriod.ts';

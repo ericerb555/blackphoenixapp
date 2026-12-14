@@ -229,11 +229,61 @@ export function payPeriodWeekOf(p: PayPeriod, when: Date | string | number): 0 |
  */
 export const DAYS_FROM_PERIOD_END_TO_PAY_DAY = 5;
 
+/**
+ * DAYS NOBODY CAN BE PAID ON, so pay happens BEFORE them.
+ *
+ * Eric, 2026-12-13: *"move the pay day to thursday the 24th"* — the current
+ * fortnight's pay day computed to Friday 25 December, which is Christmas Day.
+ *
+ * Pay moves EARLIER, never later: a crew waiting on money over a holiday
+ * weekend is the thing to avoid, and paying a day early costs nothing.
+ *
+ * A short list rather than a full federal-holiday calendar, because periods
+ * are paid on FRIDAYS: a Tuesday holiday never moves anything. Of the three
+ * below, only two can bite under the current anchor — 25 December 2026 (this
+ * fortnight) and 24 December 2027, which is the observed holiday because
+ * Christmas Day falls on a Saturday. New Year's Day 2027 is listed anyway: it
+ * is a Friday, and if the anchor is ever moved it would start landing on a pay
+ * day.
+ *
+ * Add to it as the years come round. A date that is missing simply pays on its
+ * own Friday, which is the safe way for this list to be out of date.
+ */
+export const PAY_DAY_HOLIDAYS: string[] = [
+  '2026-12-25',  // Christmas Day — Eric moved this one to Thursday the 24th
+  '2027-01-01',  // New Year's Day
+  '2027-12-24',  // Christmas Eve, observed for Christmas Day (a Saturday)
+];
+
+/**
+ * The day a period is actually paid.
+ *
+ * Five days after the period closes — a Sunday end makes that a Friday — and
+ * then back a day at a time past anything in `PAY_DAY_HOLIDAYS` or any weekend
+ * it would otherwise land on. Stepping repeatedly rather than once handles the
+ * case where the day before is also a holiday.
+ */
 export function payDayFor(p: PayPeriod): Date {
-  return addDays(p.end, DAYS_FROM_PERIOD_END_TO_PAY_DAY);
+  const day = addDays(p.end, DAYS_FROM_PERIOD_END_TO_PAY_DAY);
+  /* Bounded, so a mistake in the list cannot walk backwards for ever and
+     start paying for a period before it began. */
+  for (let i = 0; i < 7; i++) {
+    const weekend = day.getDay() === 0 || day.getDay() === 6;
+    if (!weekend && !PAY_DAY_HOLIDAYS.includes(localDay(day))) break;
+    day.setDate(day.getDate() - 1);
+    day.setHours(0, 0, 0, 0);
+  }
+  return day;
 }
 
-/** `Fri 25 Dec` — what a screen says next to the fortnight. */
+/** The Friday it WOULD have been, when a holiday moved it. */
+export function payDayMovedFrom(p: PayPeriod): string | null {
+  const planned = addDays(p.end, DAYS_FROM_PERIOD_END_TO_PAY_DAY);
+  const actual = payDayFor(p);
+  return localDay(planned) === localDay(actual) ? null : localDay(planned);
+}
+
+/** `Thu, Dec 24` — what a screen says next to the fortnight. */
 export function payDayLabel(p: PayPeriod): string {
   return payDayFor(p).toLocaleDateString('en-US', {
     weekday: 'short', day: 'numeric', month: 'short',

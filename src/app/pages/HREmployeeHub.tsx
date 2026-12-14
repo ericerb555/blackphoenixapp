@@ -1308,7 +1308,13 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
                         last friday" — the fortnight ends on a Sunday and is
                         paid five days later. */}
                     {period?.period?.payDayLabel && (
-                      <p className="text-[11px] text-gray-500">Paid {period.period.payDayLabel}</p>
+                      <p className="text-[11px] text-gray-500">
+                        Paid {period.period.payDayLabel}
+                        {/* A Thursday with no explanation looks like a slip. */}
+                        {period.period.payDayMovedFrom && (
+                          <span className="text-gray-600"> · moved up from {period.period.payDayMovedFrom}</span>
+                        )}
+                      </p>
                     )}
                   </div>
                   <button

@@ -15,7 +15,7 @@ import { shiftStatus, autoClosePunchOut, blockedFromPayroll, reviewReason, AUTO_
    at the top of payPeriod.ts. */
 import {
   localDay, payPeriodOf, shiftPayPeriod, payPeriodLabel, isInPayPeriod,
-  payPeriodWeeks, payPeriodWeekOf, payDayFor, payDayLabel,
+  payPeriodWeeks, payPeriodWeekOf, payDayFor, payDayLabel, payDayMovedFrom,
   type PayPeriod,
 } from "./payPeriod.ts";
 /* Which jobs may carry hours, and what happens to a quoted one when they do. */
@@ -2537,6 +2537,9 @@ function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map
          paid five days later. Eric, 2026-12-13: "pay was last friday". */
       payDayKey: localDay(payDayFor(period)),
       payDayLabel: payDayLabel(period),
+      /* Set when a holiday moved it earlier, so the screen can say why rather
+         than showing a Thursday with no explanation. */
+      payDayMovedFrom: payDayMovedFrom(period),
       previousKey: shiftPayPeriod(period.start, -1).startKey,
       nextKey: shiftPayPeriod(period.start, 1).startKey,
     },
