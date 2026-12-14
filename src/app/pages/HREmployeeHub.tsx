@@ -1304,6 +1304,12 @@ export default function HREmployeeHub({ onNavigate }: { onNavigate?: (p: string)
                     <p className="font-black text-white">
                       {period?.period?.label || payPeriodLabel(payPeriodOf(periodKey))}
                     </p>
+                    {/* The Friday it is paid on. Eric, 2026-12-13: "pay was
+                        last friday" — the fortnight ends on a Sunday and is
+                        paid five days later. */}
+                    {period?.period?.payDayLabel && (
+                      <p className="text-[11px] text-gray-500">Paid {period.period.payDayLabel}</p>
+                    )}
                   </div>
                   <button
                     onClick={() => setPeriodKey(shiftPayPeriod(periodKey, 1).startKey)}

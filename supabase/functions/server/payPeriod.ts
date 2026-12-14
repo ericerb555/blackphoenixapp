@@ -208,3 +208,35 @@ export function payPeriodWeekOf(p: PayPeriod, when: Date | string | number): 0 |
   return 0;
 }
 
+/**
+ * THE FRIDAY A PERIOD IS PAID ON.
+ *
+ * Eric, 2026-12-13: *"you can set pay periods to pay was last friday"*.
+ *
+ * Last Friday was 11 December. The period before this one ran 23 November to
+ * Sunday 6 December, so it was paid on the Friday five days after it closed.
+ * That is the rule, and it confirms the anchor he chose: periods end on a
+ * Sunday and are paid the Friday of the following week.
+ *
+ *     Mon 23 Nov  ──►  Sun 6 Dec    paid Fri 11 Dec   (last Friday)
+ *     Mon 7 Dec   ──►  Sun 20 Dec   paid Fri 25 Dec
+ *     Mon 21 Dec  ──►  Sun 3 Jan    paid Fri 8 Jan
+ *
+ * FIVE DAYS, NOT "THE NEXT FRIDAY", deliberately. Both give the same answer
+ * every week of the year, but the five-day form cannot land on the period's
+ * own last day if the anchor is ever moved off Monday, and it needs no
+ * weekday arithmetic to read.
+ */
+export const DAYS_FROM_PERIOD_END_TO_PAY_DAY = 5;
+
+export function payDayFor(p: PayPeriod): Date {
+  return addDays(p.end, DAYS_FROM_PERIOD_END_TO_PAY_DAY);
+}
+
+/** `Fri 25 Dec` — what a screen says next to the fortnight. */
+export function payDayLabel(p: PayPeriod): string {
+  return payDayFor(p).toLocaleDateString('en-US', {
+    weekday: 'short', day: 'numeric', month: 'short',
+  });
+}
+

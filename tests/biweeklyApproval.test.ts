@@ -307,3 +307,60 @@ test('the screen shows both weeks and the fortnight, and each person’s own', (
   assert.match(hub, /\{row\.weekOneHours \?\? 0\} \+ \{row\.weekTwoHours \?\? 0\} = /);
 });
 
+/* ── the authoritative job record ────────────────────────────────────────── */
+
+test('THE JOB STATUS COMES FROM THE RECORD THAT OWNS IT', () => {
+  /*
+   * Eric, 2026-12-13: *"i want to add a active job why are the all quoted?"*,
+   * then *"fix the stale array everywhere else too"*.
+   *
+   * A work request exists twice — `wr:<id>`, which `persistWorkRequest` writes
+   * and `advanceJobToActive` stamps, and the legacy `all_work_requests` array
+   * beside it. Production, 2026-12-13: `wr_1795195448482_1wag8` was `approved`
+   * on the record and `pending` in the array. Every screen reading this
+   * function saw a live deposit-paid job as a pending enquiry.
+   */
+  const fn = time.slice(time.indexOf('export async function allWorkRequests('));
+  const body = fn.slice(0, fn.indexOf('\n}\n'));
+
+  // The legacy sources first, the authoritative record merged over the top.
+  assert.match(body, /kv\.getByPrefix\("wr:"\)/);
+  assert.ok(
+    body.indexOf('kv.get("all_work_requests")') < body.indexOf('kv.getByPrefix("wr:")'),
+    'the array is merged over the authoritative record, which is backwards',
+  );
+  assert.match(body, /byId\.set\(id, \{ \.\.\.\(byId\.get\(id\) \|\| \{\}\), \.\.\.r \}\)/);
+
+  /*
+   * A row that only ever reached the array must still be listed — two AUDIT
+   * rows in production have no `wr:` record, and dropping them would change
+   * what a receipt can be matched to.
+   */
+  assert.match(body, /if \(id && !byId\.has\(id\)\) byId\.set\(id, r\)/);
+});
+
+test('there is ONE answer to a job status, not two', () => {
+  /*
+   * The payroll picker had its own narrow version of this merge for about an
+   * hour. It is folded back in, not left beside it: two answers to "what is
+   * this job's status" is the fault being fixed.
+   */
+  assert.doesNotMatch(time, /workRequestsForBilling/, 'the narrow copy is still there');
+  assert.match(time, /billableJobsFrom\(await allWorkRequests\(\), await pipelineRows\(\)\)/);
+});
+
+test('finished work is still excluded, by one test not three', () => {
+  assert.match(time, /function jobIsFinished\(status: unknown\): boolean/);
+  assert.match(time, /CLOSED_JOB_STATUSES\.includes\(s\)/);
+  /* Covering the spellings the two lists use between them, rather than a third
+     private copy of the list. */
+  assert.match(time, /s\.startsWith\("complet"\)/);
+  assert.match(time, /s\.startsWith\("cancel"\)/);
+  assert.doesNotMatch(time, /new Set\(\["completed", "complete", "closed"/, 'the old private list is back');
+});
+
+test('the pay day reaches the screen', () => {
+  assert.match(time, /payDayKey: localDay\(payDayFor\(period\)\)/);
+  assert.match(hub, /Paid \{period\.period\.payDayLabel\}/);
+});
+

@@ -15,7 +15,7 @@ import { shiftStatus, autoClosePunchOut, blockedFromPayroll, reviewReason, AUTO_
    at the top of payPeriod.ts. */
 import {
   localDay, payPeriodOf, shiftPayPeriod, payPeriodLabel, isInPayPeriod,
-  payPeriodWeeks, payPeriodWeekOf,
+  payPeriodWeeks, payPeriodWeekOf, payDayFor, payDayLabel,
   type PayPeriod,
 } from "./payPeriod.ts";
 /* Which jobs may carry hours, and what happens to a quoted one when they do. */
@@ -217,6 +217,50 @@ function requireAdmin(c: any) {
  * Completed requests are dropped for that reason.
  */
 /** Shared with the receipts route: four stores, derived in one place. */
+/**
+ * Finished, or never going to happen. Not a job to book hours against.
+ *
+ * The prefix test covers the spellings the two lists use between them —
+ * `completed` and `complete`, `cancelled` and `canceled` — on top of the
+ * board's own `CLOSED_JOB_STATUSES`, rather than keeping a private copy of
+ * the list to fall out of step with it.
+ */
+function jobIsFinished(status: unknown): boolean {
+  const s = String(status || "").toLowerCase();
+  return CLOSED_JOB_STATUSES.includes(s) || s.startsWith("complet") || s.startsWith("cancel");
+}
+
+/**
+ * EVERY WORK REQUEST, WITH THE AUTHORITATIVE RECORD WINNING.
+ *
+ * Eric, 2026-12-13: *"i want to add a active job why are the all quoted?"*,
+ * then *"fix the stale array everywhere else too"*.
+ *
+ * A work request exists TWICE. `wr:<id>` is the record `persistWorkRequest`
+ * writes and `advanceJobToActive` stamps. `all_work_requests` is a legacy
+ * array beside it, and it does not always catch up. This function read the
+ * ARRAY and the `work_request:` prefix, and never the `wr:` keys — so it
+ * answered with whatever the array last happened to hold.
+ *
+ * Measured in production, 2026-12-13:
+ *
+ *     wr_1795195448482_1wag8    wr: approved    array: pending
+ *
+ * Michael's job, activated by his own deposit. Every screen reading this
+ * function saw it as a pending enquiry: the payroll picker called it quoted
+ * and offered to activate it again, and the crew's own job list left it out
+ * because it only shows active jobs.
+ *
+ * SO THE `wr:` RECORD IS READ LAST AND WINS. The array is still read first,
+ * because a row that only ever reached the array — two AUDIT test rows in
+ * production — must not vanish from the list that decides what a receipt can
+ * be matched to. Nothing disappears; the status simply comes from the record
+ * that owns it.
+ *
+ * This replaces a narrow version of the same merge that served the payroll
+ * picker alone for about an hour. Folded back in rather than left beside it:
+ * two answers to "what is this job's status" is the fault being fixed.
+ */
 export async function allWorkRequests(): Promise<any[]> {
   const buckets = await Promise.all([
     kv.get("all_work_requests"),
@@ -228,15 +272,21 @@ export async function allWorkRequests(): Promise<any[]> {
   const prefixed = (await kv.getByPrefix("work_request:")) as any[] | null;
   if (Array.isArray(prefixed)) rows.push(...prefixed);
 
-  const finished = new Set(["completed", "complete", "closed", "cancelled", "canceled"]);
-  const seen = new Set<string>();
-  return rows.filter((r) => {
+  /* First copy of an id wins among the legacy sources, as it always has. */
+  const byId = new Map<string, any>();
+  for (const r of rows) {
     const id = String(r?.id || "");
-    if (!id || seen.has(id)) return false;
-    if (finished.has(String(r?.status || "").toLowerCase())) return false;
-    seen.add(id);
-    return true;
-  });
+    if (id && !byId.has(id)) byId.set(id, r);
+  }
+
+  /* Then the authoritative record, merged over the top. */
+  for (const r of (((await kv.getByPrefix("wr:")) as any[]) || [])) {
+    const id = String(r?.id || "");
+    if (!id) continue;
+    byId.set(id, { ...(byId.get(id) || {}), ...r });
+  }
+
+  return [...byId.values()].filter((r) => !jobIsFinished(r?.status));
 }
 
 /** A work request's title, which is spelled differently depending on its origin. */
@@ -2483,6 +2533,10 @@ function summarisePayPeriod(period: PayPeriod, entries: any[], customerById: Map
       weeks: payPeriodWeeks(period).map((w) => ({
         index: w.index, startKey: w.startKey, endKey: w.endKey,
       })),
+      /* And the Friday it is paid on — the fortnight ends on a Sunday and is
+         paid five days later. Eric, 2026-12-13: "pay was last friday". */
+      payDayKey: localDay(payDayFor(period)),
+      payDayLabel: payDayLabel(period),
       previousKey: shiftPayPeriod(period.start, -1).startKey,
       nextKey: shiftPayPeriod(period.start, 1).startKey,
     },
@@ -2729,60 +2783,9 @@ async function pipelineRows(): Promise<{ keyId: string; item: any }[]> {
   return rows.filter((row) => row.item);
 }
 
-/**
- * THE WORK REQUESTS, WITH THE AUTHORITATIVE RECORD WINNING.
- *
- * Eric, 2026-12-13, looking at the live picker: *"i want to add a active job
- * why are the all quoted?"*
- *
- * Because every work request exists TWICE and the two disagree. `wr:<id>` is
- * the record `persistWorkRequest` writes and `advanceJobToActive` stamps; the
- * legacy `all_work_requests` array is a copy beside it. `allWorkRequests()`
- * reads the ARRAY and the `work_request:` prefix — never the `wr:` keys.
- *
- * Measured in production on 2026-12-13:
- *
- *     wr_1795195448482_1wag8    wr: approved    array: pending
- *
- * That is Michael's job, activated by his own deposit. The array never caught
- * up, so the picker called a live deposit-paid job "quoted" and offered to
- * activate it again.
- *
- * NARROW ON PURPOSE — Eric's call, 2026-12-13. `allWorkRequests()` is read by
- * the crew's job list, scheduling, dispatch and more; changing its source
- * changes all of them at once on a live app. This fixes the one list that was
- * wrong in front of him. The root cause — two copies of every job and a
- * reader that prefers the stale one — is written up as its own change.
- */
-async function workRequestsForBilling(): Promise<any[]> {
-  const byId = new Map<string, any>();
-  for (const r of await allWorkRequests()) {
-    if (r?.id) byId.set(String(r.id), r);
-  }
-  /* The authoritative record last, so its status wins where both exist, and
-     so a job that never made it into the array is still offered. */
-  for (const r of (((await kv.getByPrefix("wr:")) as any[]) || [])) {
-    if (r?.id) byId.set(String(r.id), { ...(byId.get(String(r.id)) || {}), ...r });
-  }
-
-  /*
-   * And finished work is still not somewhere to book this fortnight's hours.
-   * `allWorkRequests` filtered that out and this must not undo it by reading
-   * a `wr:` record it had deliberately dropped.
-   *
-   * The prefix test covers the spellings both lists use — `completed` and
-   * `complete`, `cancelled` and `canceled` — rather than keeping a third
-   * private copy of the list to fall out of step with the other two.
-   */
-  const finished = (status: string) =>
-    CLOSED_JOB_STATUSES.includes(status) || status.startsWith("complet") || status.startsWith("cancel");
-
-  return [...byId.values()].filter((r) => !finished(String(r?.status || "").toLowerCase()));
-}
-
 /** Every job an administrator may book hours against, quoted ones included. */
 async function billableJobs(): Promise<BillableJob[]> {
-  return billableJobsFrom(await workRequestsForBilling(), await pipelineRows());
+  return billableJobsFrom(await allWorkRequests(), await pipelineRows());
 }
 
 /**

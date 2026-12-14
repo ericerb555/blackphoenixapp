@@ -19,7 +19,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   payPeriodOf, shiftPayPeriod, isInPayPeriod, payPeriodLabel,
-  payPeriodWeeks, payPeriodWeekOf,
+  payPeriodWeeks, payPeriodWeekOf, payDayFor, payDayLabel,
   localDay, PAY_PERIOD_DAYS,
 } from '../supabase/functions/server/payPeriod.ts';
 
@@ -199,5 +199,45 @@ test('a fortnight containing a clock change still has two seven-day weeks', () =
     dayAfterWeekOne.setDate(dayAfterWeekOne.getDate() + 1);
     assert.equal(two.startKey, localDay(dayAfterWeekOne));
   }
+});
+
+/* ── the Friday it is paid on ────────────────────────────────────────────── */
+
+test('PAY WAS LAST FRIDAY, AND THE ARITHMETIC AGREES', () => {
+  /*
+   * Eric, 2026-12-13: *"you can set pay periods to pay was last friday"*.
+   * Last Friday was 11 December. The period before the current one closed on
+   * Sunday 6 December, so it was paid five days later — which is exactly what
+   * he said, and it confirms the anchor he chose.
+   */
+  assert.equal(localDay(payDayFor(payPeriodOf('2026-11-23'))), '2026-12-11');
+  // And the one he is standing in is paid a fortnight after that.
+  assert.equal(localDay(payDayFor(payPeriodOf('2026-12-07'))), '2026-12-25');
+  assert.equal(localDay(payDayFor(payPeriodOf('2026-12-21'))), '2027-01-08');
+});
+
+test('every pay day is a Friday, for two years', () => {
+  /* The period always ends on a Sunday, so five days later is always a
+     Friday. Asserted across clock changes, where day arithmetic usually
+     breaks. */
+  let p = payPeriodOf('2026-01-05');
+  for (let i = 0; i < 52; i++) {
+    const day = payDayFor(p);
+    assert.equal(day.getDay(), 5, `${localDay(day)} is not a Friday`);
+    assert.equal(day.getHours(), 0, `${localDay(day)} is not at local midnight`);
+    p = shiftPayPeriod(p.start, 1);
+  }
+});
+
+test('the pay day comes after the period it pays for', () => {
+  const p = payPeriodOf('2026-12-07');
+  assert.ok(payDayFor(p).getTime() > p.end.getTime(), 'a period is paid before it ends');
+  // And before the next period's own pay day, obviously, but worth pinning.
+  assert.ok(payDayFor(p).getTime() < payDayFor(shiftPayPeriod(p.start, 1)).getTime());
+});
+
+test('the label says which Friday', () => {
+  assert.equal(payDayLabel(payPeriodOf('2026-12-07')), 'Fri, Dec 25');
+  assert.equal(payDayLabel(payPeriodOf('2026-11-23')), 'Fri, Dec 11');
 });
 
