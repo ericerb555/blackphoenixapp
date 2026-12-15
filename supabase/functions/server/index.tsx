@@ -174,6 +174,8 @@ import rateLearningRouter from "./rateLearningRoutes.tsx";
 import { approvalAfterSave as dealApprovalAfterSave, isPublishable as dealIsPublishable, decide as dealDecide } from "./publishApproval.ts";
 import { learnAfterPayment } from "./rateLearningRoutes.tsx";
 import quotesRouter, { quoteBelongsTo } from "./quotes.tsx";
+import portalNoticesRouter from "./portal-notices.tsx";
+import { paymentRequestNotice, noticeKey } from "./portalNotices.ts";
 import quoteAttachmentsRouter from "./quoteAttachments.ts";
 import unavailabilityRouter from "./unavailability.tsx";
 import scheduleAssistantRouter from "./scheduleAssistant.tsx";
@@ -2304,6 +2306,8 @@ app.route("/", rateLearningRouter);
  */
 app.route("/", quoteAttachmentsRouter);
 app.route("/", quotesRouter);
+/* A customer's own notices — the payment request that reaches their portal. */
+app.route("/", portalNoticesRouter);
 // Time off and call-outs. See unavailability.tsx — one record type, because the
 // scheduler asks it one question and two stores means two places to forget.
 app.route("/", unavailabilityRouter);
@@ -7570,6 +7574,40 @@ app.post('/make-server-3eae23a6/quotes/:id/request-payment', async (c) => {
       }
     }
 
+    /*
+     * AND IN THEIR OWN PORTAL. Eric, 2026-12-15: *"when i request a payment can
+     * you please add a notification in the customer portal as well with a link
+     * to pay?"*
+     *
+     * The SAME link the email carries, deliberately — a second token would be
+     * a second thing to revoke and one of them would be forgotten.
+     *
+     * A failure here must not fail the request: the ask has already gone out
+     * by email and SMS, and reporting failure would be a lie about the part
+     * that matters. It is reported as its own channel instead, beside the
+     * other two.
+     */
+    let notified: { sent: boolean; to?: string; error?: string } = { sent: false };
+    try {
+      const notice = paymentRequestNotice({
+        owner: sendTo,
+        quoteId,
+        quoteNumber: quote.quoteNumber || quote.number || '',
+        drawLabel: draw.label,
+        amount: draw.amount,
+        link,
+        now: nowIso,
+      });
+      if (!notice) {
+        notified = { sent: false, error: 'This quote has no customer email, so there is no portal to notify.' };
+      } else {
+        await kv.set(noticeKey(notice.owner, notice.id), notice);
+        notified = { sent: true, to: notice.owner };
+      }
+    } catch (err: any) {
+      notified = { sent: false, to: sendTo, error: String(err?.message || err).slice(0, 200) };
+    }
+
     /* Recorded on the draw in BOTH copies of the quote — the editor reads the
        pipeline's copy, and an ask that only one of them knows about is how
        somebody asks twice. */
@@ -7596,7 +7634,8 @@ app.post('/make-server-3eae23a6/quotes/:id/request-payment', async (c) => {
     console.log(
       `[RequestPayment] ${quoteId} ${draw.drawId} ($${draw.amount.toFixed(2)})`
       + ` → ${emailed.sent ? `emailed ${emailed.to}` : `not emailed (${emailed.error})`}`
-      + ` · ${texted.sent ? `texted ${texted.to}` : `not texted (${texted.error})`}`,
+      + ` · ${texted.sent ? `texted ${texted.to}` : `not texted (${texted.error})`}`
+      + ` · ${notified.sent ? `in ${notified.to}'s portal` : `no portal notice (${notified.error})`}`,
     );
 
     return c.json({
@@ -7604,7 +7643,7 @@ app.post('/make-server-3eae23a6/quotes/:id/request-payment', async (c) => {
       drawId: draw.drawId, drawLabel: draw.label, amount: draw.amount,
       cardFee, chargedTotal: Math.round((draw.amount + cardFee) * 100) / 100,
       remainingAfter, link, expiresInDays: QUOTE_LINK_DAYS,
-      emailed, texted, requestedAt: nowIso,
+      emailed, texted, notified, requestedAt: nowIso,
     });
   } catch (error: any) {
     return c.json({ success: false, error: error.message || 'Unable to request that payment.' }, 500);

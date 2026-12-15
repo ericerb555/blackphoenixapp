@@ -29,6 +29,16 @@ class Safe extends Component<{children:ReactNode},{e:boolean}> {
 }
 
 // Module-level constant — prevents inline array causing render loops
+/*
+ * THE FALLBACK, for somebody with nothing waiting.
+ *
+ * This used to be the whole of it: the portal drew notices and nothing ever
+ * filled them, so every customer saw "Welcome!" and nothing else for ever.
+ * Eric, 2026-12-15: *"when i request a payment can you please add a
+ * notification in the customer portal as well with a link to pay?"* — real
+ * notices now come from `GET /portal/notices`, and this is what shows when
+ * there are none.
+ */
 const DEFAULT_NOTICES = [
   { id: 'n1', title: 'Welcome!', message: 'Submit a work request to get started.', type: 'announcement', dismissible: true },
 ];
@@ -452,7 +462,35 @@ export default function CustomerPortalView() {
   };
 
   // Active notices
-  const [activeNotices, setActiveNotices] = useState(DEFAULT_NOTICES);
+  const [activeNotices, setActiveNotices] = useState<any[]>(DEFAULT_NOTICES);
+
+  /**
+   * What is actually waiting for this customer.
+   *
+   * The route takes no address — it serves whatever the signed-in token owns,
+   * which is the only way one customer cannot read another's.
+   */
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) return;
+        const res = await fetch(`${API_BASE_URL}/make-server-3eae23a6/portal/notices`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        const json = await res.json().catch(() => ({}));
+        if (cancelled || !res.ok || !json?.success) return;
+        const notices = Array.isArray(json.notices) ? json.notices : [];
+        /* The welcome row only while there is nothing real to say. */
+        setActiveNotices(notices.length ? notices : DEFAULT_NOTICES);
+      } catch {
+        /* A portal that cannot reach the server still shows the rest of itself;
+           a missing notice is not worth an error in front of a customer. */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [user?.email]);
 
   // Stats - calculate from real data
   const pendingQuotesCount = quotes.filter(q => q.status === 'pending').length;
@@ -814,8 +852,28 @@ export default function CustomerPortalView() {
     finally { setSubmittingQuoteRequest(false); }
   };
 
-  const dismissNotice = (noticeId: string) => {
-    setActiveNotices(activeNotices.filter(n => n.id !== noticeId));
+  /**
+   * Put a notice away, and have it stay away.
+   *
+   * This was local state alone, so a dismissed notice came back on the next
+   * load — which for a payment request means being asked again for money you
+   * have already dealt with. The screen clears immediately and the server is
+   * told; a failed write leaves it dismissed for this visit rather than
+   * arguing with somebody who has already decided.
+   */
+  const dismissNotice = async (noticeId: string) => {
+    setActiveNotices(prev => prev.filter(n => n.id !== noticeId));
+    if (noticeId === 'n1') return;  // the local welcome row has nothing to tell
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) return;
+      await fetch(
+        `${API_BASE_URL}/make-server-3eae23a6/portal/notices/${encodeURIComponent(noticeId)}/dismiss`,
+        { method: 'POST', headers: { Authorization: `Bearer ${session.access_token}` } },
+      );
+    } catch {
+      /* Dismissed here regardless — see above. */
+    }
   };
 
   const getNoticeStyle = (type: string) => {
@@ -1071,6 +1129,20 @@ export default function CustomerPortalView() {
                       <h4 className="font-semibold">{notice.title}</h4>
                     </div>
                     <p className="text-sm opacity-90 mb-2">{notice.message}</p>
+                    {/* A BUTTON, NOT A BARE URL. Eric, 2026-12-15: a payment
+                        request should carry "a link to pay" — and a customer
+                        on a phone should not be copying one out of a
+                        paragraph. The amount is already in the title, so this
+                        says what it does rather than how much. */}
+                    {notice.link && (
+                      <a
+                        href={notice.link}
+                        className="inline-flex items-center gap-2 rounded-lg bg-white/15 px-3 py-2 text-sm font-bold transition hover:bg-white/25"
+                      >
+                        <CreditCard className="h-4 w-4" />
+                        {notice.linkLabel || 'Open'}
+                      </a>
+                    )}
                   </div>
                   {notice.dismissible && (
                     <button

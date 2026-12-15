@@ -316,10 +316,17 @@ test('THERE IS NOW A STEP TO ASK FOR THE NEXT PAYMENT', () => {
   // the figure asked for is the figure that will be charged.
   assert.match(block, /quoteDrawPrice\(quote, wanted \|\| null\)/);
   assert.match(block, /draw\.error \|\| draw\.amount <= 0/, 'an already-paid draw is refused');
-  // Both channels, reported separately.
+  /* THREE channels now, each reported separately — the portal notice was added
+     on 2026-12-15: Eric, *"when i request a payment can you please add a
+     notification in the customer portal as well with a link to pay?"*. The
+     reply still names each one so a send that failed is visible rather than
+     folded into a single "sent". */
   assert.match(block, /buildPaymentRequestEmail\(/);
   assert.match(block, /buildPaymentRequestSms\(/);
-  assert.match(block, /emailed, texted, requestedAt: nowIso/);
+  assert.match(block, /paymentRequestNotice\(/);
+  assert.match(block, /emailed, texted, notified, requestedAt: nowIso/);
+  /* And all three carry the SAME link: one token to mint, one to revoke. */
+  assert.equal((block.match(/mintShareToken\(\)/g) || []).length, 1, 'a second token was minted');
   // The ask is recorded on the draw, in BOTH copies — an ask only one copy
   // knows about is how somebody asks the same customer twice.
   assert.match(block, /requestedAt: nowIso, requestedBy: String\(user\.email \|\| ''\)/);
