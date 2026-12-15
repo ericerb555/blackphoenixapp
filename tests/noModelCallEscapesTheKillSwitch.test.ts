@@ -111,28 +111,27 @@ test('every agent writing to the ledger is declared', () => {
 
   const undeclared = [...used].filter((a) => !declared.has(a)).sort();
   /*
-   * A BASELINE, NOT A PASS.
+   * THE LIST IS EMPTY, AND 2026-12-15 IS WHEN IT GOT THERE.
    *
-   * Twelve agents write ledger rows under names this registry does not
-   * declare. They are all STOPPABLE — each goes through `recordedAnthropic`
+   * It carried twelve names: advertising, bid-intake, content-studio,
+   * creative-studio, house-capture, marketplace, page-pilot, plan-catalog,
+   * project-vision, property-inspections, seo-engine and store-ai-pricing.
+   * All twelve were always STOPPABLE — each goes through `recordedAnthropic`
    * or `recordedOpenAIFetch`, which assert the kill switch before the request
-   * leaves — so the protection Eric asked for holds. What they are not is
-   * VISIBLE: `agent_registry` does not list them, so asking Phoenix what
-   * agents exist still under-reports, and none can be stopped by name.
+   * leaves — but they wrote ledger rows under names `agentRegistry.ts` did not
+   * declare, so the registry under-reported, asking Phoenix what agents exist
+   * missed them, and none could be stopped by name.
    *
-   * Listed rather than waved through, and the gate is shut behind them: a
-   * THIRTEENTH undeclared name fails this test immediately. Declaring these
-   * twelve needs each one's real route read off its router mount, and a wrong
-   * route here is worse than a missing one — Phoenix would delegate into a
-   * 404. Seven are resolved already; see tasks/found-not-fixed.md.
+   * Each one's route was read off its router mount and declared. The reason
+   * that took a separate change is worth keeping: a WRONG route is worse than
+   * a missing one, because `delegable` resolves the route from the registry
+   * and never from the model, so a wrong entry sends Phoenix into a 404 and
+   * the failure reads as the agent being broken.
    *
-   * Shrink this list, never grow it.
+   * It stays empty. A new agent writing rows under an undeclared name fails
+   * this test the moment it is written, which is the whole point of the gate.
    */
-  const KNOWN_UNDECLARED = [
-    'advertising', 'bid-intake', 'content-studio', 'creative-studio',
-    'house-capture', 'marketplace', 'page-pilot', 'plan-catalog',
-    'project-vision', 'property-inspections', 'seo-engine', 'store-ai-pricing',
-  ];
+  const KNOWN_UNDECLARED: string[] = [];
 
   const unexpected = undeclared.filter((a) => !KNOWN_UNDECLARED.includes(a));
   assert.deepEqual(

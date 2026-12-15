@@ -50,7 +50,14 @@ export type AgentDomain =
    * A domain that nearly fits is worse than a new one here, because the
    * grouping IS the answer Phoenix gives.
    */
-  | 'money' | 'design';
+  | 'money' | 'design'
+  /*
+   * Added 2026-12-15 with `property-inspections`, which belongs to none of the
+   * others: an inspection is not a permit, not a plan and not a quote. The
+   * grouping IS the answer Phoenix gives when Eric asks what the agents do, so
+   * a domain that nearly fits is worse than a new one.
+   */
+  | 'property';
 
 export interface Delegation {
   /** Path under the edge function. Resolved from here, NEVER from the model. */
@@ -362,6 +369,122 @@ export const AGENTS: readonly DeclaredAgent[] = [
     route: '/bid-router/ai-analyze', ui: [], state: 'unwired',
     note: 'Three routes exist and BidRoom.tsx reaches none of them. Unfinished, not abandoned — '
       + 'see tasks/bid-room-marketplace-plan.md.',
+  },
+
+  /* ── The twelve that were running undeclared, declared 2026-12-15. ─────── */
+  /*
+   * `tasks/found-not-fixed.md`, 2026-12-07: each of these goes through
+   * `recordedAnthropic` or `recordedOpenAIFetch`, so the GLOBAL kill switch has
+   * always halted them — the protection was never the problem. What they were
+   * not is VISIBLE: they wrote `ai_call_log` rows under names this file did not
+   * declare, so `agent_registry` under-reported, asking Phoenix what agents
+   * exist missed them, and none could be stopped by name.
+   *
+   * EVERY ROUTE BELOW WAS READ OFF ITS ROUTER MOUNT, not guessed. A wrong route
+   * is worse than a missing one: `delegable` resolves the route from this file
+   * and never from the model, so a wrong entry sends Phoenix into a 404 and the
+   * failure reads as the agent being broken. Where a file holds several AI
+   * routes, the one named here is the one that call site sits in; the rest
+   * share the name and therefore the switch.
+   *
+   * NONE IS DELEGABLE. Being visible and being Phoenix's to call are different
+   * decisions and this change is only the first. Every one of them either
+   * spends money on an image, writes something that goes out under the company
+   * name, or prices something.
+   *
+   * ALL TWELVE ARE SILENT. Checked against `ai_call_log` on 2026-12-15: not one
+   * has ever written a row. They are `live` rather than `unwired` because a
+   * screen does call each of them, and `reconcile()` reports a live agent with
+   * no calls as silent — which is the question worth asking. `unwired` would
+   * answer it wrongly, by claiming nothing reaches them.
+   */
+  {
+    agent: 'advertising', domain: 'marketing',
+    does: "Generates the artwork for an advertiser's placement.",
+    route: '/advertising/images/generate', ui: ['AdvertiserTabs'], state: 'live',
+    note: 'Spends on image generation per call. Never run in production.',
+  },
+  {
+    agent: 'bid-intake', domain: 'bids',
+    does: 'Reads an incoming subcontractor bid and lines it up against our scope.',
+    route: '/bid-intake/read', ui: ['BidIntakePanel'], state: 'live',
+    note: "Fences the bidder's own text as untrusted content before the model sees it — "
+      + 'their quote is a document a stranger wrote. Never run in production.',
+  },
+  {
+    agent: 'content-studio', domain: 'content',
+    does: 'Writes and illustrates a content package — script, images, voice-over.',
+    route: '/content-studio/package',
+    ui: ['ContentPackageGenerator', 'BeforeAfterCreator', 'EnterpriseContentCenter'],
+    state: 'live',
+    note: 'The broadest of the twelve: the same agent name also covers '
+      + '/content-studio/ad-direction and /content-studio/pick-before-after, so stopping it '
+      + 'by name stops all three. Never run in production.',
+  },
+  {
+    agent: 'creative-studio', domain: 'content',
+    does: 'Generates a creative image from a brief, with a fallback model behind it.',
+    route: '/creative-studio/generate', ui: ['CreativeStudio'], state: 'live',
+    note: 'Two model attempts per call when the first refuses. Never run in production.',
+  },
+  {
+    agent: 'house-capture', domain: 'design',
+    does: 'Reads photographs of a real house into the measurements the design centre builds from.',
+    route: '/house-capture/analyze', ui: ['HouseCapture', 'RoomCapture', 'SidingTakeoff'],
+    state: 'live',
+    note: 'The same name also covers the image edits behind /render and /photoreal. A render '
+      + 'is produced from measured geometry, and this is what measures it. '
+      + 'Never run in production.',
+  },
+  {
+    agent: 'marketplace', domain: 'store',
+    does: 'Generates product imagery for a marketplace listing.',
+    route: '/marketplace/generate-image', ui: ['MarketplaceAdmin'], state: 'live',
+    note: 'Never run in production.',
+  },
+  {
+    agent: 'page-pilot', domain: 'marketing',
+    does: 'Drafts a campaign landing page around chosen products.',
+    route: '/page-pilot/generate', ui: ['CampaignPage', 'ProductPagePilot'], state: 'live',
+    note: 'Writes copy that goes on a public page under the company name, which is why it is '
+      + 'not delegable. Never run in production.',
+  },
+  {
+    agent: 'plan-catalog', domain: 'plans',
+    does: 'Drafts a subscription plan tier for the catalogue.',
+    route: '/plan-draft', ui: ['PlanTierAdmin'], state: 'live',
+    note: 'A draft only: plans are the money spine and a tier reaches cohorts, so a person '
+      + 'approves it. Never run in production.',
+  },
+  {
+    agent: 'project-vision', domain: 'quoting',
+    does: 'Reads site notes and photographs into a change order.',
+    route: '/project-vision/analyze', ui: ['ChangeOrderCameraApp'], state: 'live',
+    note: 'A change order is money on a signed job, so it proposes and a person signs. '
+      + 'Never run in production.',
+  },
+  {
+    agent: 'property-inspections', domain: 'property',
+    does: 'Drafts an inspection plan for a rental property from its media and history.',
+    route: '/inspection-plan/:id', ui: ['PropertyInspections'], state: 'live',
+    note: "Reads property photographs, which carry a tenant's home. Never run in production.",
+  },
+  {
+    agent: 'seo-engine', domain: 'marketing',
+    does: 'Discovers keywords, writes articles against them and checks AI visibility.',
+    route: '/seo-engine/articles/generate', ui: ['AiSeoEngine'], state: 'live',
+    note: 'One name across three routes — keywords/discover, articles/generate and '
+      + 'visibility/check. This whole engine was built and had zero rows in production on '
+      + '2026-12-02, which is why a second one was nearly written beside it. Declared, it is '
+      + 'at least visibly silent rather than apparently absent.',
+  },
+  {
+    agent: 'store-ai-pricing', domain: 'store',
+    does: 'Suggests a price for a store product.',
+    route: '/store-ai-pricing/suggest', ui: ['ProductCatalogAdmin'], state: 'live',
+    note: 'A SUGGESTION on something we sell. A price here is the market average plus ten '
+      + "percent, which is a rule rather than a model's opinion, so a person decides. "
+      + 'Never run in production.',
   },
 ] as const;
 

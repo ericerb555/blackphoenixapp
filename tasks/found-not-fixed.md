@@ -2874,7 +2874,46 @@ screen is fine. So 25 crashes and 12 bleeds are a floor, not a total.
 floor sits behind `@media (pointer: coarse)`, which a desktop browser never
 matches. Confirming tap sizes needs a real device, which is Eric's phone and
 not this harness.
-## Twelve agents are stoppable but invisible — 2026-12-07
+## ~~Twelve agents are stoppable but invisible~~ — FIXED 2026-12-15
+
+> **All twelve are declared.** Each route was read off its router mount, which
+> is why this waited for a change of its own: a wrong route is worse than a
+> missing one, because `delegable` resolves it from the registry and never from
+> the model, so a wrong entry sends Phoenix into a 404 and reads as the agent
+> being broken.
+>
+> | agent | route |
+> |---|---|
+> | advertising | `/advertising/images/generate` |
+> | bid-intake | `/bid-intake/read` |
+> | content-studio | `/content-studio/package` |
+> | creative-studio | `/creative-studio/generate` |
+> | house-capture | `/house-capture/analyze` |
+> | marketplace | `/marketplace/generate-image` |
+> | page-pilot | `/page-pilot/generate` |
+> | plan-catalog | `/plan-draft` |
+> | project-vision | `/project-vision/analyze` |
+> | property-inspections | `/inspection-plan/:id` |
+> | seo-engine | `/seo-engine/articles/generate` |
+> | store-ai-pricing | `/store-ai-pricing/suggest` |
+>
+> `KNOWN_UNDECLARED` in `tests/noModelCallEscapesTheKillSwitch` is now empty and
+> stays that way: a new agent writing rows under an undeclared name fails that
+> test the moment it is written.
+>
+> **None is delegable**, deliberately — being visible and being Phoenix's to
+> call are different decisions, and every one of these spends on an image,
+> publishes under the company name, or prices something.
+>
+> **And the thing the registry exists to surface, surfaced: all twelve have
+> NEVER RUN.** Zero `ai_call_log` rows between them, checked 2026-12-15. They
+> are declared `live` because a screen calls each one, so `reconcile()` now
+> reports twelve silent agents — which is the question worth asking, and
+> exactly the condition that nearly got a second SEO engine built on 2026-12-02.
+> `property-inspections` brought a new domain, `property`, because an
+> inspection is not a permit, a plan or a quote.
+
+## The original entry, kept — 2026-12-07
 
 Found while closing the kill-switch gaps Eric asked for: *"lets put a kill
 swich in to protect from ai also i dont want my buisness to be leaked out of
