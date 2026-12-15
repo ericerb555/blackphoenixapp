@@ -168,6 +168,35 @@ const STAGE_LOOK: Record<string, { spine: string; glow: string; text: string; ch
 };
 const lookFor = (stage: string) => STAGE_LOOK[stage] || STAGE_LOOK['quote-draft'];
 
+/**
+ * A DELETED QUOTE IS NOT A QUOTE NOBODY HAS WRITTEN YET.
+ *
+ * Eric, 2026-12-15: *"why do i still see quotes i deleted?"* — and he was
+ * looking at six rows whose quotes really had been deleted. Deleting a quote
+ * keeps the opportunity on purpose (`quoteDeletion.ts`: a dead price is not a
+ * dead job), and the row it leaves carries `quoteDeletedAt` and no `quote`.
+ *
+ * Nothing read that field. So the row kept the customer, the job title and —
+ * through the `?? estimatedValue` fallback below — a dollar figure, which is
+ * every visible property of a live quote. Wanda Atherton's read $7,577.60 and
+ * the kitchen row $77,401 with no quote behind either, and the six of them put
+ * $152,203 of phantom money into the header total.
+ *
+ * `estimatedValue` is the customer's BUDGET, which is the right answer for an
+ * ordinary un-quoted row — Jessica Parker's and Denise's are exactly that — so
+ * the test is the deletion, not the absence of a quote.
+ */
+const quoteWasDeleted = (item: any) => Boolean(item?.quoteDeletedAt) && !item?.quote;
+
+/**
+ * What this row contributes to a total, a rollup or a sort.
+ *
+ * The quote if there is one; the budget if nobody has quoted yet; nothing at
+ * all once the quote has been deleted.
+ */
+const boardValue = (item: any) =>
+  quoteTotal(item?.quote) ?? (quoteWasDeleted(item) ? 0 : Number(item?.estimatedValue) || 0);
+
 /* A third implementation of "what does this quote come to" lived here and
    knew about two of the six spellings. It is one import now. */
 
@@ -1679,7 +1708,7 @@ export default function UnifiedProjectPipeline() {
   };
 
   const getTotalValue = (stageItems: PipelineItem[]) => {
-    return stageItems.reduce((sum, item) => sum + (quoteTotal(item.quote) ?? item.estimatedValue), 0);
+    return stageItems.reduce((sum, item) => sum + boardValue(item), 0);
   };
 
   // Show loading state
@@ -1851,7 +1880,7 @@ export default function UnifiedProjectPipeline() {
 
       {/* Per-source value rollup */}
       {(() => {
-        const valOf = (i: any) => quoteTotal(i.quote) ?? (Number(i.estimatedValue) || 0);
+        const valOf = (i: any) => boardValue(i);
         const rollup = (pred: (i: any) => boolean) => {
           const list = items.filter(pred);
           return { count: list.length, value: list.reduce((s, i) => s + valOf(i), 0) };
@@ -2165,7 +2194,7 @@ export default function UnifiedProjectPipeline() {
               ) : (
                 [...filteredItems]
                   .sort((a, b) => {
-                    if (sortBy === 'value') return (quoteTotal(b.quote) ?? b.estimatedValue ?? 0) - (quoteTotal(a.quote) ?? a.estimatedValue ?? 0);
+                    if (sortBy === 'value') return boardValue(b) - boardValue(a);
                     if (sortBy === 'customer') return String(a.customerName || '').localeCompare(String(b.customerName || ''));
                     // Oldest first: the point of this screen is what has been waiting.
                     return new Date(a.createdDate || 0).getTime() - new Date(b.createdDate || 0).getTime();
@@ -2247,6 +2276,16 @@ export default function UnifiedProjectPipeline() {
                           })()}
                           <span className="flex items-center gap-2 truncate text-[11px] text-gray-500">
                             {item.title}
+                            {/* Says why this row has no money on it, so it is not
+                                read as a quote somebody still owes. */}
+                            {quoteWasDeleted(item) && (
+                              <span
+                                title={`Quote deleted ${new Date((item as any).quoteDeletedAt).toLocaleDateString()}. The job is still open.`}
+                                className="shrink-0 rounded border border-gray-500/30 bg-gray-500/10 px-1.5 py-0.5 text-[10px] font-bold text-gray-400"
+                              >
+                                quote deleted
+                              </span>
+                            )}
                             {worst && (
                               <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${worst.severity === 'urgent' ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/15 text-amber-300'}`}>
                                 {worst.label}
@@ -2362,7 +2401,15 @@ export default function UnifiedProjectPipeline() {
 
                 <dl className="space-y-1.5 text-sm">
                   <div className="flex justify-between"><dt className="text-gray-500">Quoted</dt>
-                    <dd className="font-bold tabular-nums text-white">{quoteTotal(selectedItem.quote) != null ? `$${(quoteTotal(selectedItem.quote) as number).toLocaleString()}` : 'Not quoted'}</dd></div>
+                    <dd className="font-bold tabular-nums text-white">
+                      {quoteTotal(selectedItem.quote) != null
+                        ? `$${(quoteTotal(selectedItem.quote) as number).toLocaleString()}`
+                        /* "Not quoted" and "the quote was deleted" are different
+                           facts about a job, and only one of them is waiting on us. */
+                        : quoteWasDeleted(selectedItem)
+                          ? `Quote deleted ${new Date((selectedItem as any).quoteDeletedAt).toLocaleDateString()}`
+                          : 'Not quoted'}
+                    </dd></div>
                   <div className="flex justify-between"><dt className="text-gray-500">Their budget</dt>
                     <dd className="tabular-nums text-gray-300">{selectedItem.estimatedValue ? `$${Number(selectedItem.estimatedValue).toLocaleString()}` : '—'}</dd></div>
                   <div className="flex justify-between"><dt className="text-gray-500">Owner</dt>

@@ -3278,6 +3278,16 @@ progress ([[onboarding-state-belongs-to-the-account]]); three `email_log:`
 entries recording mail actually sent to real addresses; the dated
 `storage_backup:` snapshots and `data_backup_anonymous`.
 
+### Done since
+
+**The display half is fixed** (2026-12-15). `UnifiedProjectPipeline.tsx` now has
+`quoteWasDeleted` and `boardValue`: a row carrying `quoteDeletedAt` with no
+`quote` contributes nothing to the header total, the stage totals, the per-source
+rollups or the value sort, and it carries a *quote deleted* chip on the row with
+the deletion date in the detail panel instead of "Not quoted". A row that simply
+has not been quoted yet still shows the customer's budget, which is the right
+answer for it - the test is the deletion, not the missing quote.
+
 ### Still outstanding
 
 **12 orphaned storage objects.** Jason Fiore's 6 JPEGs (~5.2 MB) under
@@ -3289,3 +3299,10 @@ attachment DELETE route at `quoteAttachments.ts:596` reads the kv record before
 removing the file, so it can no longer find them either. Purging them needs
 either a one-off call with the service key or a small admin purge-by-path route.
 Eric's call.
+
+**A one-off function is deployed and has not been run**:
+`purge-orphan-attachments-20261215` on project plzsvzwwcdopnawtiwzm. It deletes
+those twelve paths and nothing else - they are hardcoded, and it reads nothing
+from the request. It needs one authenticated POST, which this session was not
+permitted to make. Once it has run, delete the function; if the files are to
+stay, delete the function anyway.
