@@ -1,4 +1,36 @@
-# PLAN (not approved) — an uploaded supplier quote lands in the right section of the quote
+# BUILT AND PROVEN IN PRODUCTION — 2026-12-15
+
+> **This shipped, and it has now put real lines on a real quote.** Left in
+> place rather than deleted because the reasoning is the record of why it is
+> shaped the way it is — but nothing below should be read as outstanding work.
+>
+> **What happened on the Robyn Lessard gate job, 2026-12-15:** a photograph of
+> a Pelham Building Supply quote was attached, read (`vendor-quote-reader`,
+> claude-opus-5, two reads at 22:10 and 22:13 — the first photo was deleted and
+> re-taken, which is the honest failure mode of a phone photograph), and five
+> of its lines were ticked onto the quote at cost with the supplier stamped on
+> each and the phase set. Saved 22:25. Materials $825.91 at cost; no `unitPrice`
+> was written on any line.
+>
+> **The one decision this file asked Eric for never needed asking.** The markup
+> in `quoteCustomerPrice.ts` is a flat fraction of direct cost, so a line added
+> at cost is priced by the quote's own overhead, profit and contingency. There
+> was no price to invent and no rate to expose.
+>
+> **Three things had to be true before it worked, and each was found the hard
+> way — all three are pinned by tests now:**
+>
+> 1. the reader could only REPRICE materials already on the quote; a line of
+>    theirs that matched nothing was a read-only list saying "add them by hand"
+> 2. the Read control was hidden unless the quote already had materials, which
+>    is the opposite of when it is wanted
+> 3. one mixed `accept` on the file input hid a PDF behind iOS's photo sheet,
+>    so two attempts never reached the server at all
+>
+> See `tests/vendorQuoteAddsLines`, `tests/vendorQuoteReadIsGuarded` and
+> `tests/quoteTakesPlans`.
+
+## The plan as it was written, 2026-12-08
 
 Eric, 2026-12-08: *"now in the quote editor when i add a photo or document can
 it add it into the quote in the correct spot like i just uploaded the materials
@@ -87,4 +119,7 @@ Reading a document into **labour** or **subcontractor** lines works the same way
 and the route is written to carry the section, but the review screen starts with
 materials, because that is the case he has in his hand.
 
-**Nothing in this file is approved and no code has been changed.**
+~~**Nothing in this file is approved and no code has been changed.**~~ — it was
+approved and built; see the note at the top. Reading into **labour** or
+subcontractor lines is still untouched, and the route already carries the
+section, so that remains the one genuinely open piece.
