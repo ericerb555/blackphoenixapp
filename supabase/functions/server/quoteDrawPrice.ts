@@ -136,3 +136,63 @@ export function withDrawPaid(
   });
   return changed ? next : null;
 }
+
+/**
+ * IS THERE ALREADY MONEY AGAINST THIS DRAW?
+ *
+ * Eric, 2026-12-15: *"i should not be able to request again when its been
+ * recieved"*.
+ *
+ * `quoteDrawPrice` already refuses a draw the SCHEDULE calls paid. That was
+ * not enough, and the day he asked shows why: $20,000 sat on a live Stripe
+ * session as `pending_confirmation` because the webhook was being answered
+ * 401, so the schedule still said unpaid and the request button was still
+ * willing. The money had been received; only the record had not caught up.
+ *
+ * So a request is refused while a payment for that draw is PAID or AWAITING
+ * CONFIRMATION. The second is the important half — it is the state a customer
+ * is in between pressing pay and Stripe's webhook landing, which is the exact
+ * window in which somebody would be asked twice for the same money.
+ *
+ * `failed` and `demo` records are ignored: a card that was declined is a
+ * reason to ask again, not a reason to stop.
+ */
+export const UNSETTLED_PAYMENT_STATUSES = ['paid', 'pending_confirmation'] as const;
+
+export interface PaymentAlreadyTaken {
+  paymentId: string;
+  status: string;
+  amount: number;
+  /** What to tell whoever pressed the button. */
+  reason: string;
+}
+
+export function paymentAlreadyTaken(
+  payments: any[],
+  quoteId: string,
+  drawId: string,
+): PaymentAlreadyTaken | null {
+  const quote = String(quoteId || '').trim();
+  const draw = String(drawId || '').trim();
+  if (!quote || !draw) return null;
+
+  for (const payment of payments || []) {
+    if (String(payment?.quoteId || '').trim() !== quote) continue;
+    if (String(payment?.drawId || '').trim() !== draw) continue;
+    const status = String(payment?.status || '').trim().toLowerCase();
+    if (!(UNSETTLED_PAYMENT_STATUSES as readonly string[]).includes(status)) continue;
+
+    const amount = money(payment?.amount);
+    return {
+      paymentId: String(payment?.id || ''),
+      status,
+      amount,
+      reason: status === 'paid'
+        ? `That payment has already been made — $${amount.toLocaleString('en-US')} was received.`
+        : `A payment of $${amount.toLocaleString('en-US')} for this draw is already with Stripe and`
+          + ` waiting to be confirmed. Asking again would charge for it twice.`,
+    };
+  }
+  return null;
+}
+

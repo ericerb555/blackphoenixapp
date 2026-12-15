@@ -176,6 +176,7 @@ import { learnAfterPayment } from "./rateLearningRoutes.tsx";
 import quotesRouter, { quoteBelongsTo } from "./quotes.tsx";
 import portalNoticesRouter from "./portal-notices.tsx";
 import { paymentRequestNotice, noticeKey } from "./portalNotices.ts";
+import { paymentAlreadyTaken } from "./quoteDrawPrice.ts";
 import quoteAttachmentsRouter from "./quoteAttachments.ts";
 import unavailabilityRouter from "./unavailability.tsx";
 import scheduleAssistantRouter from "./scheduleAssistant.tsx";
@@ -7546,6 +7547,33 @@ app.post('/make-server-3eae23a6/quotes/:id/request-payment', async (c) => {
     const draw = quoteDrawPrice(quote, wanted || null);
     if (draw.error || draw.amount <= 0) {
       return c.json({ success: false, error: draw.error || 'That payment has nothing to charge.' }, 400);
+    }
+
+    /*
+     * ALREADY RECEIVED? DO NOT ASK AGAIN.
+     *
+     * Eric, 2026-12-15: *"i should not be able to request again when its been
+     * recieved"*. The schedule's own `paid` flag was not enough — on the day
+     * he asked, $20,000 sat on a live Stripe session as
+     * `pending_confirmation` while the webhook was being answered 401, so the
+     * schedule still said unpaid and this route would happily have asked for
+     * it a second time.
+     *
+     * Checked BEFORE a token is minted: a link issued here is a link somebody
+     * can pay through, and the point is that no second one exists.
+     */
+    const taken = paymentAlreadyTaken(
+      ((await kv.getByPrefix('payment:')) as any[]) || [],
+      quoteId,
+      draw.drawId,
+    );
+    if (taken) {
+      console.log(`[RequestPayment] refused ${quoteId} ${draw.drawId}: ${taken.status} payment ${taken.paymentId}`);
+      return c.json({
+        success: false,
+        error: taken.reason,
+        alreadyTaken: taken,
+      }, 409);
     }
 
     /* What is left afterwards, so the email can say "this settles it" only

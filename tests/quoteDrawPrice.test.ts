@@ -17,7 +17,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { quoteDrawPrice, withDrawPaid } from '../supabase/functions/server/quoteDrawPrice.ts';
+import {
+  quoteDrawPrice, withDrawPaid, paymentAlreadyTaken,
+} from '../supabase/functions/server/quoteDrawPrice.ts';
 
 const quote = (draws: any[]) => ({ id: 'qt-1', paymentSchedule: draws });
 
@@ -411,4 +413,70 @@ test('but an already-INVOICED draw is still allowed to be re-raised', () => {
   const handler = from.slice(0, from.indexOf('\napp.'));
   assert.ok(!/drawStatus === 'invoiced'/.test(handler),
     'an invoiced draw must not be blocked — only a paid one');
+});
+
+/* ── asking again for money already received ──────────────────────────────── */
+
+test('A PAYMENT AWAITING CONFIRMATION BLOCKS A SECOND REQUEST', () => {
+  /*
+   * Eric, 2026-12-15: *"i should not be able to request again when its been
+   * recieved"*.
+   *
+   * The schedule's own `paid` flag was not enough. That day $20,000 sat on a
+   * live Stripe session as `pending_confirmation` — the webhook was being
+   * answered 401 — so the schedule still said unpaid and the request button
+   * was still willing. The money had been received; only the record had not
+   * caught up. That gap, between pressing pay and the webhook landing, is
+   * exactly when somebody gets asked twice.
+   */
+  const taken = paymentAlreadyTaken(
+    [{ id: 'p1', quoteId: 'qt-1', drawId: 'phase:Back Porch Rebuild', status: 'pending_confirmation', amount: 20000 }],
+    'qt-1', 'phase:Back Porch Rebuild',
+  );
+  assert.ok(taken, 'a payment already with Stripe did not block a second request');
+  assert.equal(taken!.status, 'pending_confirmation');
+  assert.match(taken!.reason, /waiting to be confirmed/);
+  assert.match(taken!.reason, /charge for it twice/);
+});
+
+test('a paid draw blocks it too, and says what was received', () => {
+  const taken = paymentAlreadyTaken(
+    [{ id: 'p2', quoteId: 'qt-1', drawId: 'deposit', status: 'paid', amount: 17000 }],
+    'qt-1', 'deposit',
+  );
+  assert.match(taken!.reason, /already been made/);
+  assert.match(taken!.reason, /\$17,000/);
+});
+
+test('A DECLINED CARD IS A REASON TO ASK AGAIN', () => {
+  /* The guard must not strand a job because one attempt failed. */
+  for (const status of ['failed', 'demo', 'cancelled', '']) {
+    assert.equal(
+      paymentAlreadyTaken([{ id: 'p3', quoteId: 'qt-1', drawId: 'deposit', status, amount: 100 }], 'qt-1', 'deposit'),
+      null,
+      `a ${status || 'blank'} payment blocked a new request`,
+    );
+  }
+});
+
+test('another quote or another draw is not this one', () => {
+  const payments = [{ id: 'p4', quoteId: 'qt-1', drawId: 'deposit', status: 'paid', amount: 1 }];
+  assert.equal(paymentAlreadyTaken(payments, 'qt-2', 'deposit'), null, 'a different quote blocked this one');
+  assert.equal(paymentAlreadyTaken(payments, 'qt-1', 'final'), null, 'a different draw blocked this one');
+  assert.equal(paymentAlreadyTaken(payments, '', 'deposit'), null);
+  assert.equal(paymentAlreadyTaken(payments, 'qt-1', ''), null);
+});
+
+test('the route refuses BEFORE it mints a payable link', () => {
+  /*
+   * A link issued here is a link somebody can pay through. Refusing after
+   * minting would leave a second payable link in existence for a draw that has
+   * already been settled.
+   */
+  const route = routeBody("quotes/:id/request-payment'");
+  const guard = route.indexOf('paymentAlreadyTaken(');
+  const mint = route.indexOf('mintShareToken()');
+  assert.notEqual(guard, -1, 'the guard is gone');
+  assert.ok(guard < mint, 'a payable link is minted before the already-paid check');
+  assert.match(route, /\}, 409\);/, 'a conflict, not a bad request');
 });
