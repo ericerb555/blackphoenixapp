@@ -184,6 +184,7 @@ export function QuoteAttachmentsPanel({
   onCountChange,
   materials,
   onApplyCosts,
+  onBeforeRead,
 }: {
   /** The quote (or work request) these belong to. Required and stable. */
   quoteId: string;
@@ -224,6 +225,19 @@ export function QuoteAttachmentsPanel({
    * items is how a quote ends up with two subtotals.
    */
   onApplyCosts?: (accepted: AcceptedCost[]) => void;
+  /**
+   * Called the moment a document is about to be read, so the caller can put
+   * itself in a state where the answer can be applied.
+   *
+   * The quote editor turns EDIT MODE ON here. Reading is only useful if the
+   * lines can land somewhere, and Eric, 2026-12-15, having attached a supplier
+   * quote and seen nothing happen: *"why havent you fixed it and brought the
+   * line items into the materials quote section?"*. An invisible precondition
+   * — "this only works while you are editing" — is indistinguishable from a
+   * feature that does not work. So the panel asks the editor to open rather
+   * than telling the person to.
+   */
+  onBeforeRead?: () => void;
 }) {
   const [items, setItems] = useState<QuoteAttachment[]>([]);
   /** Which attachment is open for pricing, if any. One at a time. */
@@ -385,6 +399,23 @@ export function QuoteAttachmentsPanel({
     if (added.length) {
       setItems((prev) => [...prev, ...added]);
       toast.success(`${added.length} file${added.length === 1 ? '' : 's'} attached to this quote.`);
+
+      /*
+       * A DOCUMENT IS READ AS SOON AS IT IS ATTACHED.
+       *
+       * Eric attached a supply house's quote and expected its lines to arrive
+       * in the materials. Attaching, then finding a Read button, then pressing
+       * Read again inside it, is three acts for one intention — and the first
+       * two are invisible until you know they exist. A PDF on a quote is
+       * almost never anything but a price list, so attaching one starts the
+       * read and the review opens with the lines in it. Nothing is applied by
+       * this: every row still arrives to be ticked.
+       */
+      const doc = added.find((a) => a.kind === 'document');
+      if (doc && canPrice) {
+        onBeforeRead?.();
+        setPricingFrom(doc.id);
+      }
     }
     if (failures.length) {
       toast.error(
@@ -520,18 +551,6 @@ export function QuoteAttachmentsPanel({
         </p>
       )}
 
-      {/*
-        SAID WHERE THE BUTTON WOULD BE, because its absence is not obvious.
-        Reading is offered only while the quote is being edited — applying a
-        cost to a quote nobody is editing would change figures behind the back
-        of whoever is reading it — and somebody who has just attached a
-        supplier's quote and sees no "read" control has no way to know that.
-      */}
-      {!canPrice && !loading && !loadError && items.some((a) => a.kind !== 'video') && (
-        <p className="pb-2 text-xs text-gray-500">
-          Press <strong>Edit</strong> on the quote to read a supplier&apos;s quote into the materials.
-        </p>
-      )}
 
       {(fromRequest.blueprints.length > 0
         || fromRequest.photos.length > 0
@@ -700,7 +719,12 @@ export function QuoteAttachmentsPanel({
                 {canPrice && a.kind !== 'video' && (
                   <button
                     type="button"
-                    onClick={() => setPricingFrom(pricingFrom === a.id ? null : a.id)}
+                    onClick={() => {
+                      if (pricingFrom === a.id) { setPricingFrom(null); return; }
+                      /* The editor opens itself — see `onBeforeRead`. */
+                      onBeforeRead?.();
+                      setPricingFrom(a.id);
+                    }}
                     className="mt-1 flex w-full items-center justify-center gap-1 rounded-md border border-blue-500/40 px-2 py-1 text-[10px] font-semibold text-blue-200 transition hover:bg-blue-500/10 hover:text-white"
                   >
                     <FileSearch className="h-3 w-3" />

@@ -23,7 +23,7 @@
  * nothing about the price: Eric's instruction for that case was *"take not for
  * future"*, so it is recorded for the next quote and left alone on this one.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   FileSearch, Loader2, AlertTriangle, ArrowRight, Check, Info, TrendingUp, TrendingDown,
 } from 'lucide-react';
@@ -149,6 +149,27 @@ export function VendorQuotePrices({
    * which is why this must not be reordered between the two calls.
    */
   const withIds = materials.map((m, i) => ({ ...m, id: String(m.id || `line-${i}`) }));
+
+  /*
+   * READS ITSELF, because opening this IS the request.
+   *
+   * Eric, 2026-12-15: *"i add in the quote in robyn lessards quote why havent
+   * you fixed it and brought the line items into the materials quote
+   * section?"*. Attaching the document and then pressing a button called
+   * "Read" and THEN pressing "Read the prices" is three acts for one
+   * intention. The panel only mounts when somebody asked for this attachment
+   * to be read, so it starts reading on mount.
+   *
+   * `started` guards against React running the effect twice in development —
+   * the read costs money, and two calls would spend it twice.
+   */
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void read();
+    /* eslint-disable-next-line react-hooks/exhaustive-deps */
+  }, []);
 
   const read = async () => {
     setBusy(true);
