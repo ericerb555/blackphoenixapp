@@ -3219,3 +3219,73 @@ the ingest only.
 part that is already fixed: it is visible, named, and in the needs-you feed
 rather than silent.
 
+
+---
+
+## A deleted quote still leaves a row that looks exactly like a quote
+
+Found 2026-12-15, when Eric asked "why do i still see quotes i deleted?"
+
+The quotes really were deleted. What he was looking at was the opportunity row
+`quoteDeletion.ts` keeps on purpose — six of them, carrying `quoteDeletedAt`
+from 12-13 and 12-14, each still showing the customer, the job title, and a
+dollar figure. Six rows, three screens, nothing to tell them apart from a live
+quote.
+
+Two causes, both still live:
+
+1. **The board prints `estimatedValue` when there is no quote.**
+   `UnifiedProjectPipeline.tsx:1526`, `:1682`, `:1854`, `:2168` all read
+   `quoteTotal(item.quote) ?? item.estimatedValue`, so a row whose quote was
+   deleted still shows money — Wanda Atherton's read $7,577.60 and the kitchen
+   row $77,401 with no quote behind either. **Fix: a row with `quoteDeletedAt`
+   and no `quote` shows an em dash and a "quote deleted" chip.** Cosmetic, no
+   data touched, not done.
+
+2. **"Also remove the job" cannot stick while a work request survives.**
+   The board merges `GET /work-requests` with the pipeline rows and synthesises
+   a `quote-draft` row from any work request that is not in-progress or
+   completed (`UnifiedProjectPipeline.tsx:782`). Delete the pipeline row and
+   the work request rebuilds it on the next load — this is the other half of
+   "they are deleting anf poping back in". **A real fix writes a closure onto
+   the work request, which is a write to live customer data and NEEDS ERIC'S
+   GO-AHEAD, tested off production first.** Not done.
+
+### What was done instead, on Eric's instruction
+
+2026-12-15, Eric: *"i want then all gone and anything with them. they were not
+real"* — and, asked specifically about the money records attached, *delete all
+of it*.
+
+Purged from `kv_store_57095a78`: the 6 pipeline rows, 2 `wr:` records, 2
+`archived_pipeline:` copies, 3 `quote_deleted:` tombstones, a
+`quote_items_backup_`, 3 `job:` records, 2 conversations with their messages
+and the `customer_convs:` pointer, 6 `quote-attachment:` records, invoice
+INV-20261120-FEA241 ($10,149.90 draft, Jason Fiore), 3 `payment:` records
+(including two REAL live-Stripe charges, `pi_3UhIsJEufRAAXCAl0sF14jnL` $5.15 and
+`pi_3UhVxZEufRAAXCAl15ZHxB44` $5.45 — both still exist in Stripe), and 3
+notification dedupe markers. `all_work_requests`, `wr_index` and `admin_alerts`
+had their matching entries removed; everything else in those arrays was left
+alone.
+
+**Backed up first** to
+`C:\Users\Erice\OneDrive\Documentos\blackphoenix-purge-backup-2026-12-15.json`
+— outside the repo, key/value shaped, restorable by writing the pairs back.
+
+**Deliberately left in place**, because none of it is a quote: Sherry
+Ducharme's `portal_access:` account and her owner invite plus onboarding
+progress ([[onboarding-state-belongs-to-the-account]]); three `email_log:`
+entries recording mail actually sent to real addresses; the dated
+`storage_backup:` snapshots and `data_backup_anonymous`.
+
+### Still outstanding
+
+**12 orphaned storage objects.** Jason Fiore's 6 JPEGs (~5.2 MB) under
+`quote-attachments/wr-1794354679347/` in `make-3eae23a6-media`, plus 6 copies in
+`media-backup`. The kv records that pointed at them are gone, so nothing in the
+app can reach them, but the files remain: Postgres refuses a direct
+`delete from storage.objects` ("Use the Storage API instead"), and the
+attachment DELETE route at `quoteAttachments.ts:596` reads the kv record before
+removing the file, so it can no longer find them either. Purging them needs
+either a one-off call with the service key or a small admin purge-by-path route.
+Eric's call.
