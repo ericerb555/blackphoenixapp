@@ -6,9 +6,9 @@
  * with an answer, rather than one inferred from whether a route replies.
  */
 export const BUILD_INFO = {
-  "commit": "fbf212cf8",
-  "branch": "session/sms-log",
-  "committedAt": "2026-12-15T18:12:07-05:00",
+  "commit": "5297e1f03",
+  "branch": "session/agent-registry",
+  "committedAt": "2026-12-15T18:44:37-05:00",
   "dirty": false,
-  "builtAt": "2026-12-15T23:12:22.609Z"
+  "builtAt": "2026-12-15T23:44:58.323Z"
 } as const;
