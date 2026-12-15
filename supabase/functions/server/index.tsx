@@ -771,6 +771,15 @@ const ORIGIN_LOCK_EXEMPT = [
    */
   '/payments/cron-reconcile',
   /**
+   * And the two paths `stripe-webhooks` forwards to — see the fuller note on
+   * these in the auth-wall list. The webhook function posts straight at the
+   * Supabase origin and never passes through the worker that stamps the
+   * origin-lock header, so an entry on the wall alone would still be refused
+   * here. That is the mistake the reconcile tick made first.
+   */
+  '/payments/confirm',
+  '/investments/stripe-webhook',
+  /**
    * GitHub Actions posts the probe result from its own runners, which do not
    * go through Cloudflare, so the origin lock would refuse every report the
    * day it starts enforcing — and the symptom would be a security report that
@@ -1850,6 +1859,42 @@ const PUBLIC_POST_PATHS = [
    * id already stored on the payment.
    */
   '/payments/cron-reconcile',
+  /**
+   * THE TWO PATHS `stripe-webhooks` FORWARDS TO.
+   *
+   * Eric, 2026-12-15: *"just got a payment from a customer and why cant the
+   * app tell it was paid. i checked stripe and it did go through"*.
+   *
+   * It did go through. Stripe told us, the webhook forwarded it, and this
+   * function answered **401 "Sign in required."** — twice at 21:25, and then
+   * every five minutes as the reconcile tick retried:
+   *
+   *     [authgate] BLOCK POST /payments/confirm tier=user signedIn=false
+   *     [payments] reconcile tick: examined 1, settled 0
+   *       [{"amount":20000,"outcome":"confirm refused","error":"Sign in required."}]
+   *
+   * $20,000 taken by Stripe and not recorded, on Michael's quote.
+   *
+   * THIS EXACT BUG WAS FIXED ONCE ALREADY. `983d2671b`, 16 October:
+   * *"Stripe has been telling us about paid orders and we have been answering
+   * 401"*. It allowlisted ten paths — `/store/webhook`, `/screening/webhook`,
+   * the cron ticks — and reasoned correctly that a service-role key resolves
+   * no user, so the tier is `user` and the gate refuses it. It simply did not
+   * list these two, and `/payments/confirm` is the one that carries deposits.
+   *
+   * Both lists, as the note on `/payments/cron-reconcile` sets out: the wall
+   * and the origin lock are separate gates and a path listed in only one is
+   * refused by the other.
+   *
+   * Safe for the same reason as every neighbour here: public at the wall,
+   * secret at the door. `/payments/confirm` requires
+   * `X-Payment-Confirmation-Secret` against `PAYMENT_CONFIRMATION_SECRET` and
+   * refuses when it is unset, then verifies the session against Stripe itself
+   * and settles only what Stripe reports as paid. It grants a caller nothing
+   * it has not already paid for.
+   */
+  '/payments/confirm',
+  '/investments/stripe-webhook',
   /**
    * The AI emergency attendant's three Twilio webhooks.
    *

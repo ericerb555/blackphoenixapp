@@ -240,7 +240,32 @@ test('AND IT IS REACHABLE — the auth wall lets that one path through', () => {
   assert.match(body, /^\s*'\/payments\/complete-quote',$/m);
   // The authenticated routes must NOT be on it.
   assert.ok(!/'\/payments\/complete',/.test(body), 'the signed-in route stays behind the wall');
-  assert.ok(!/'\/payments\/confirm',/.test(body), 'and so does the secret one');
+  /*
+   * `/payments/confirm` WAS asserted to stay behind the wall, and that was
+   * wrong — reversed 2026-12-15 on production evidence.
+   *
+   * Eric: *"just got a payment from a customer and why cant the app tell it was
+   * paid. i checked stripe and it did go through"*. It had. `stripe-webhooks`
+   * forwards the event carrying a service-role key, which `intakeActor`
+   * resolves to no user, so the wall called the tier `user` and answered:
+   *
+   *     [authgate] BLOCK POST /payments/confirm tier=user signedIn=false
+   *
+   * $20,000 taken by Stripe and left as `pending_confirmation`, retried and
+   * refused every five minutes by the reconcile tick.
+   *
+   * This assertion was written while making `/payments/complete-quote` public,
+   * as a guard against opening more than that change needed — a good instinct,
+   * and its two siblings below still hold. But `/payments/confirm` is a MACHINE
+   * endpoint with its own secret, the same shape as `/storage-backup/run` and
+   * `/payments/cron-reconcile` already on that list, and the 401 protected
+   * nothing: the money had already moved, so all the wall could do was lose the
+   * record of it.
+   *
+   * `tests/stripeWebhookReachable.test.ts` now holds the positive form, derived
+   * from the webhook's own source so a new forward cannot be missed again.
+   */
+  assert.ok(/'\/payments\/confirm',/.test(body), 'the webhook path must be past the wall');
   assert.ok(!/'\/payments\/create-checkout',/.test(body), 'and the general checkout');
 });
 
