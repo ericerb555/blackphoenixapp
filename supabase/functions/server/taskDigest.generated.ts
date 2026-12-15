@@ -12,7 +12,7 @@
  * PlanSnapshot type and casts on load.
  */
 
-export const GENERATED_AT = "2026-12-14T23:13:58.872Z";
+export const GENERATED_AT = "2026-12-15T21:22:06.440Z";
 export const PLANS = [
   {
     "file": "todo.md",
@@ -76,6 +76,13 @@ export const PLANS = [
     "open": 16,
     "done": 49,
     "lastTouched": "2026-10-13T10:28:10-04:00"
+  },
+  {
+    "file": "payment-request-reaches-the-portal.md",
+    "title": "PLAN — a payment request reaches the customer's portal",
+    "open": 14,
+    "done": 0,
+    "lastTouched": "2026-12-15T16:21:58-05:00"
   },
   {
     "file": "phoenix-exchange-plan.md",
