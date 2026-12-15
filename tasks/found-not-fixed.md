@@ -1796,7 +1796,29 @@ licence to touch this one.
 
 ---
 
-## No text this platform sends is recorded anywhere
+## ~~No text this platform sends is recorded anywhere~~ — FIXED 2026-12-15
+
+> **There is an `sms_log:` now.** `sendTextMessage` writes a row for every
+> outcome — `sent` with Bird's message id, `failed` with the error, and
+> `blocked` with the consent reason, which is the row that answers a complaint.
+> A write that cannot happen is swallowed into the edge log rather than failing
+> the send: on a platform whose emergency paging is SMS, nobody should be told
+> a page failed because a log row did not save.
+>
+> Read it at **GET /sms/log**, administrator-only — each row carries a
+> customer's number and what we said to them — with `?phone=` for one person's
+> history and `?limit=`. The shape is `smsLog.ts`, pure and tested; the write
+> is the glue in `sendSms.ts`, held by `tests/smsLog`.
+>
+> The two things this was wanted for both work now: "did Michael get the text
+> about his draw?" is a query, and on the day A2P 10DLC clears, the first
+> `sent` row with a Bird id in it is the proof that sends started working.
+>
+> **Still true, and still parked:** the sender registration is the blocker, so
+> every row written today will say `failed` with E12014 until it clears. The
+> Bird template note below stands unchanged.
+
+## The original entry, kept — found 2026-12-01
 
 Found 2026-12-01, looking at the SMS layer after Eric sent Bird's templated
 OTP snippet. He parked the template itself — "wait for the 10dlc i guess" —

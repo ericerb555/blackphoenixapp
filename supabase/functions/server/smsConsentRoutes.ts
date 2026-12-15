@@ -43,6 +43,8 @@ import { e164 } from "./onCallMessage.ts";
 import { readConsent, recordConsent } from "./smsConsentStore.ts";
 import { readKeyword, STOP_CONFIRMATION } from "./smsConsent.ts";
 import { sendTextMessage } from "./sendSms.ts";
+import { isAdminRequest } from "./requireStaff.ts";
+import { SMS_LOG_PREFIX, type SmsLogRecord } from "./smsLog.ts";
 
 export const smsConsentRouter = new Hono();
 const PREFIX = "/make-server-3eae23a6";
@@ -272,6 +274,54 @@ smsConsentRouter.get(`${PREFIX}/sms/consent`, async (c) => {
   const record = await readConsent(c.req.query("phone") || "");
   if (!record) return c.json({ success: false, error: "Unreadable number." }, 400);
   return c.json({ success: true, consent: record });
+});
+
+/**
+ * GET /sms/log — what we texted, and what we refused to.
+ *
+ * `tasks/found-not-fixed.md`, 2026-12-01: email has `email_log:` and the
+ * standing rule is to read it before trusting a "sent"; SMS had nothing but a
+ * console line that ages out. `sendSms.ts` now writes a row for every outcome
+ * — see `smsLog.ts` — and this is the way to read them.
+ *
+ * ADMINISTRATOR ONLY, not the broader staff set. Each row carries a customer's
+ * phone number and the message we sent them, which is the same bar every other
+ * surface holding a customer's contact details is held to; a company role is
+ * not permission to read about customers.
+ *
+ * IT LIVES HERE RATHER THAN IN `sms.ts` because that file is deliberately free
+ * of the key-value store: it holds the cutover diagnostics and stays provable
+ * without a database. This file already reads the store for consent, which is
+ * the same subject — who we may text, and who we did.
+ */
+smsConsentRouter.get(`${PREFIX}/sms/log`, async (c) => {
+  if (!await isAdminRequest(c)) {
+    return c.json({ success: false, error: "Administrator access is required." }, 403);
+  }
+  try {
+    const rows = ((await kv.getByPrefix(SMS_LOG_PREFIX)) || []) as SmsLogRecord[];
+    /* Newest first, which is the order the question is always asked in. */
+    rows.sort((a, b) => String(b?.sentAt || "").localeCompare(String(a?.sentAt || "")));
+
+    /* One number's history, when that is the question — "did Michael get the
+       text about his draw?" is asked about a person, not about a day. */
+    const phone = String(c.req.query("phone") || "").replace(/\D/g, "");
+    const scoped = phone
+      ? rows.filter((r) => String(r?.to || "").replace(/\D/g, "").endsWith(phone.slice(-10)))
+      : rows;
+
+    const limit = Math.min(Math.max(Number(c.req.query("limit")) || 200, 1), 500);
+    return c.json({
+      success: true,
+      texts: scoped.slice(0, limit),
+      /* Said out loud so an empty answer is not read as "nothing was sent"
+         when it means "nothing has been sent since the log was added". */
+      total: scoped.length,
+    });
+  } catch (error) {
+    console.error("[SMS] could not read the log:", error);
+    return c.json({ success: false, error: "The text log could not be read." }, 500);
+  }
 });
 
 export default smsConsentRouter;

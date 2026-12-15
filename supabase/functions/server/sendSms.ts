@@ -37,6 +37,8 @@
 import { sendBirdSms, type SmsResult } from "./bird.ts";
 import { maySendTo } from "./smsConsentStore.ts";
 import type { SmsCategory } from "./smsConsent.ts";
+import * as kv from "./kv_store.tsx";
+import { buildSmsLogRecord, smsLogKey, type SmsLogStatus } from "./smsLog.ts";
 
 export type { SmsResult };
 
@@ -50,15 +52,54 @@ export type { SmsResult };
  * A store that will not read answers `unknown`, which refuses marketing and
  * allows operational traffic — the safe direction in both halves.
  */
+/**
+ * EVERY OUTCOME IS WRITTEN DOWN, and a failure to write one never fails a send.
+ *
+ * The log is evidence, not part of the transaction: if the store is unreachable
+ * the text should still go, and the person waiting on an emergency page should
+ * not be told it failed because a row could not be saved. So this swallows its
+ * own errors into the edge log and returns.
+ */
+async function record(
+  to: string,
+  text: string,
+  category: string,
+  status: SmsLogStatus,
+  extra: { providerId?: unknown; error?: unknown; source?: string } = {},
+): Promise<void> {
+  try {
+    const row = buildSmsLogRecord({ to, text, category, status, ...extra });
+    await kv.set(smsLogKey(row), row);
+  } catch (err) {
+    console.error(`[SMS] could not write the log row: ${(err as any)?.message || err}`);
+  }
+}
+
 export async function sendTextMessage(
   to: string,
   text: string,
   category: SmsCategory = "transactional",
+  source?: string,
 ): Promise<SmsResult> {
   const permission = await maySendTo(to, category);
   if (!permission.allowed) {
     console.log(`[SMS BLOCKED] ${String(to).slice(0, 6)}… ${category}: ${permission.reason}`);
+    /*
+     * THE REFUSAL IS THE ROW THAT ANSWERS A COMPLAINT. "We did not text them
+     * because they asked us not to" is only provable if it was written down,
+     * and this is the only place that knows it happened.
+     */
+    await record(to, text, category, "blocked", { error: permission.reason, source });
     return { ok: false, error: `Not sent: ${permission.reason}.`, blocked: true };
   }
-  return await sendBirdSms(to, text, category);
+
+  const result = await sendBirdSms(to, text, category);
+  await record(
+    to,
+    text,
+    category,
+    result.ok ? "sent" : "failed",
+    { providerId: result.id, error: result.ok ? null : result.error, source },
+  );
+  return result;
 }
