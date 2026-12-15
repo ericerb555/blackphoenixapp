@@ -6165,8 +6165,25 @@ export function QuoteToContractEditor({
                  * back of whoever is reading it, and `applyVendorCosts` writes
                  * to `editedQuote`, which only exists while editing.
                  */
-                materials={editMode ? (editedQuote?.materials as any[]) : undefined}
-                onApplyCosts={editMode ? applyVendorCosts : undefined}
+                /*
+                 * PASSED WHETHER OR NOT THE QUOTE IS BEING EDITED, and the
+                 * panel opens the editor itself when a document is read.
+                 *
+                 * They used to be handed over only in edit mode, so a supplier
+                 * quote attached while reading the quote offered no way to read
+                 * it and said nothing about why. Eric, 2026-12-15: *"why havent
+                 * you fixed it and brought the line items into the materials
+                 * quote section?"* — the precondition was real and invisible.
+                 * `onBeforeRead` turns editing on instead, which is the thing
+                 * the person would have had to do by hand, and it is visible on
+                 * screen the moment it happens.
+                 */
+                materials={(editedQuote?.materials as any[]) || []}
+                onApplyCosts={applyVendorCosts}
+                onBeforeRead={() => {
+                  if (!editMode) setEditMode(true);
+                  setQuoteEditTab('materials');
+                }}
               />
 
               {/* Materials Section */}

@@ -130,6 +130,31 @@ test('the read control no longer requires the quote to have materials first', ()
      its media action sheet, so the document picker is its own control. */
   assert.match(attachments, /Add photos or video/);
   assert.match(attachments, /Add a PDF/);
-  /* Outside edit mode there is no control, so the panel says where it went. */
-  assert.match(attachments, /to read a supplier&apos;s quote into the materials/);
+  /*
+   * And the control is there whether or not the quote is being edited: reading
+   * now TURNS EDITING ON rather than requiring it first. Eric, 2026-12-15,
+   * after attaching one and seeing nothing: *"why havent you fixed it and
+   * brought the line items into the materials quote section?"* — an invisible
+   * precondition reads as a broken feature.
+   */
+  assert.match(attachments, /onBeforeRead\?\.\(\);/);
+  assert.match(editor, /onBeforeRead=\{\(\) => \{/);
+  assert.match(editor, /if \(!editMode\) setEditMode\(true\);/);
+  assert.ok(
+    !/onApplyCosts=\{editMode \? applyVendorCosts : undefined\}/.test(editor),
+    'the apply path is edit-mode-only again, which hides the control that needs it',
+  );
+});
+
+test('attaching a document starts the read, and the reviewer reads itself', () => {
+  /* Three acts for one intention — attach, find Read, press Read again — and
+     the first two were invisible. A PDF on a quote is a price list. */
+  assert.match(attachments, /const doc = added\.find\(\(a\) => a\.kind === 'document'\);/);
+  assert.match(attachments, /if \(doc && canPrice\) \{/);
+  const reviewer = read('src/app/components/quotes/VendorQuotePrices.tsx');
+  assert.match(reviewer, /const started = useRef\(false\);/);
+  assert.match(reviewer, /void read\(\);/);
+  /* Once, though: the read costs money and a double-invoked effect would
+     spend it twice. */
+  assert.match(reviewer, /if \(started\.current\) return;/);
 });
