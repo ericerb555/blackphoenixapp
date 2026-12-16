@@ -218,7 +218,32 @@ everything except the raster. That is what the editable scene format is for,
 and it is why B is not optional: A proves the AI direction is good; B is what
 makes the output an asset instead of a screenshot.
 
-### Recommended smallest next build
+### BUILT AND DEPLOYED, 2026-12-15
+
+Eric: *"build that"*. Done — server version **1030** from commit `00e706f68`,
+verified by reading the deployed bundle rather than trusting the CLI:
+`beforeAfterDesign`, `cleanDesign` and all three `/content-studio/designs`
+routes are in what is being served. Client pushed to main as `50b075aaf`.
+
+- `supabase/functions/server/beforeAfterDesign.ts` — the whitelist, as a pure
+  module, with `tests/beforeAfterDesign.test.ts` (13 assertions) comparing its
+  layouts, sizes and anchors against the client's own types so the two cannot
+  drift apart silently.
+- `POST/GET/DELETE /content-studio/designs` beside `/packs`, inheriting the
+  router's staff wall and company scoping. Re-saving updates in place.
+- **Save design / Update design** beside Save to library, and a *Saved designs*
+  row that reopens one.
+
+Deployed server first, then the site, so the new buttons never called routes
+that did not exist yet.
+
+The photograph links are signed gallery URLs with a seven-day life: an older
+design restores its layout with empty panes and says so explicitly rather than
+showing a blank canvas.
+
+### Superseded — what the build was
+
+#### Recommended smallest next build
 
 Persist the spec beside the PNG. `renderBeforeAfter` already takes a
 `RenderInput` (`src/app/lib/beforeAfterRender.ts:141`) that IS the document —
