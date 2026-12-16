@@ -1,0 +1,124 @@
+# Phoenix Studio 3.0 — what this repo already has
+
+Eric shared the 3.0 blueprint on 2026-12-15. Its own first instruction is
+"inspect the repository... report current state, gaps, assumptions and phase
+plan" — which is also CLAUDE.md §13. This is that survey, done before any of it
+is built or planned further. **Nothing in the blueprint has been implemented
+from it. No code was written for 3.0.**
+
+## The headline
+
+Most of the marketing half of the blueprint already exists here as screens, and
+**almost none of it has ever run**. That is the same fault §13 was written for:
+built, reachable or not, and never used looks identical to absent.
+
+## Already built — surface
+
+| Blueprint section | What is already in this repo |
+|---|---|
+| 04 Studio / before-after flow | `components/contentstudio/ContentStudio.tsx`, `BeforeAfterCreator.tsx` — the blueprint's named flagship journey |
+| 08 Photo editing | `AdvancedPhotoEditor.tsx`, `AdvancedCanvasTools.tsx` |
+| 10 Brand system | `CompanyBrandingCenter.tsx`, `EnterpriseBrandCreator.tsx` |
+| 07 / 23 Ad creative | `ProductAdCreator.tsx`, `ProductAdCreatorClient.tsx`, `AdvertisingHub.tsx`, `AdPlacementShowcase.tsx` |
+| 10 Campaigns | `pages/AutopilotCampaigns.tsx`, `MarketingAutomation.tsx`, `CampaignPage.tsx`, `MarketingHubLandingPage.tsx`, `pages/marketing/` |
+| 25 / 28 Channels | `SocialMediaHub.tsx`, `SocialMediaManager.tsx`, `SMSMarketing.tsx`, `social-oauth` edge function |
+| 23 SEO / content | `pages/AiSeoEngine.tsx`, `EnterpriseContentCenter.tsx`, `ContentPackageGenerator.tsx`, `ContentApprovalWorkflow.tsx`, `ContentDistributionManager.tsx` |
+| 29 Motion studio | `pages/VideoStudio.tsx`, `AIVideoUpload.tsx`, `AdvertisingVideoReel.tsx` |
+| 09 Marketplace | `pages/MarketplaceAdmin.tsx`, `CustomerMarketplace.tsx` |
+| 24 Agent framework | `supabase/functions/server/agentRegistry.ts`, `capabilityRegistry.ts`, `scheduledRegistry.ts` |
+| 13 / 37 AI metering | `ai_call_log` table — actor, agent, provider, model, tokens, `cost_cents`, outcome |
+
+`capabilityRegistry.ts` already declares `marketing-command`, `campaigns`,
+`social-media`, `email-marketing`, `sms-marketing`, `content-center`,
+`video-studio`, `ad-studio`, `seo`, `promotions`, `coupons`, `referrals`,
+`loyalty`, `cart-recovery`, `product-catalog`, `store`, `orders`,
+`blueprint-analysis` — 80-odd capabilities in total.
+
+## Has it ever written a record — production, 2026-12-15
+
+Live kv rows, the whole marketing surface:
+
+| prefix | rows | latest |
+|---|---|---|
+| `ad_stat` | 98 | 2026-12-16 |
+| `social_oauth_state` | 5 | — |
+| `content_studio` | 3 | 2026-12-07 |
+| `branding_profile` | 1 | — |
+| `ad_campaign` | 1 | **2026-08-20** |
+| `ad_creative` | 1 | **2026-08-20** |
+
+`ai_call_log`, every agent that matters to the blueprint:
+
+| agent | calls | last | spend |
+|---|---|---|---|
+| `marketing-assets` | 4 (1 failed) | 2026-11-19 | $0.00 |
+| `social-media` | 1 | 2026-11-11 | $0.00 |
+| `video-studio` | 1 | 2026-11-11 | $0.00 |
+| `design-assistant` | 1 | 2026-12-05 | $0.03 |
+
+For contrast, what people actually use: `phoenix-ears` 210 calls,
+`phoenix-chat` 193, `phoenix-voice` 143, `ai-floorplan` 38,
+`blueprint-analysis` 23, `quote-generator` 17, `receipt-reader` 14,
+`trash-estimator` 13. **Total platform AI spend since November: about $9.90.**
+
+So the blueprint's economics — $5.15 of inference per Business subscriber per
+month, 64-68% contribution — are a hypothesis about usage this platform has
+never seen. One real customer month would tell us more than the model does.
+
+## Genuinely absent
+
+1. **The editable scene format and a real graphics editor.** Neither Fabric.js
+   nor Konva is installed (every `fabric` grep hit is an unrelated word). There
+   is no versioned scene schema, no layout compiler, no deterministic worker
+   render, no PDF/print export path for designs. This is the blueprint's actual
+   new primitive and the one thing nothing here substitutes for.
+2. **Metered AI credits.** `ai_call_log` records cost after the fact; there is
+   no wallet, reservation, settlement or ledger. Section 13's reserve/settle is
+   real work.
+3. **Print-on-demand.** Printful/Printify appear in ~3 files; no catalogue sync,
+   preflight, proof or order state machine.
+4. **Template marketplace with a rights registry** — `MarketplaceAdmin` exists;
+   licences, payouts, moderation do not.
+5. **fal** as a provider. The platform runs OpenAI + Anthropic.
+
+## Where the blueprint conflicts with this codebase
+
+- **Section 12's schema** proposes `workspaces / projects / revisions /
+  wallets / jobs` as new tables. This app keeps its state in
+  `kv_store_57095a78` behind the pipeline, with cohorts as the money spine.
+  Adopting section 12 wholesale creates a **second system of record** — against
+  [[pipeline-is-the-spine]] and [[cohorts-are-the-money-spine]]. A scene store
+  can be new; billing, customers, orders and subscriptions must not be.
+- **Section 14 prices OpenAI + fal.** Extend the existing `ai_call_log` cost
+  path rather than introducing a parallel price catalogue.
+- **Sections 32 and 15 propose two different tier ladders** ($14.99/29.99/59.99/
+  149.99 vs /14.99/29.99/79.99), and both differ from the cohort plans already
+  selling. Cohorts decide, not a document.
+- **Section 29's website studio** overlaps the Exchange and the existing portals;
+  [[dont-restyle-portals-or-landing-page]] stands.
+
+## Recommendation
+
+Two candidate first moves, and they are not the same job:
+
+**A. Prove the surface that exists.** Take `ContentStudio` +
+`BeforeAfterCreator` + `CompanyBrandingCenter`, find out whether each is
+reachable and what happens when it runs, and get one real Black Phoenix
+before/after ad produced and posted. Cheap, days not weeks, and it tells us
+whether the marketing half needs building or wiring. §13 says this is the
+default.
+
+**B. Start the editor engine.** Gate G0 only: the Fabric/Konva bakeoff on
+identical fixtures, the versioned scene schema, an ADR, and nothing else. This
+is the genuinely new primitive and the long pole.
+
+A then B is the order the blueprint's own gates imply. Doing A first may
+materially change what B needs to be.
+
+**Not now, on Eric's own standing rules:** paid ad spend, public website
+hosting, creator payouts, stock-library integration, and any schema that
+duplicates cohorts or the pipeline.
+
+## Status
+
+Survey only. Awaiting Eric's decision on A, B, A-then-B, or file-and-wait.
