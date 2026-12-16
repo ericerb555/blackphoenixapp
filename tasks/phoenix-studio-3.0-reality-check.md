@@ -183,6 +183,52 @@ four surfaces, one of them dead.
    name, and there is no plain `EnterpriseBrandCreator.tsx` — so it may be the
    only copy of that work. **Left in place deliberately; needs Eric's call.**
 
+## What it produces when pressed — read from the code, 2026-12-15
+
+The browser extension is not connected to this session, so the button could not
+be pressed from here. The next best question — what it will produce — is
+answerable from the code, and the answer decides A vs B.
+
+**The creative direction is genuinely editable.** `/content-studio/ad-direction`
+is explicit about it: *"Everything it answers lands in the controls as a
+starting point — the pair, the layout, the headline — and every one of them is
+then draggable, swappable and editable. Nothing here exports, uploads or
+posts."* The model picks an index into the photo array it was sent, an
+out-of-range index throws the whole direction away, and with no supplied facts
+it is told to leave the headline empty rather than invent a testimonial. That
+is the blueprint's "AI as a designer, not a flattened image generator" — and it
+already works that way.
+
+**But the artwork it saves is a flattened PNG and nothing else.**
+`saveToLibrary` (`BeforeAfterCreator.tsx:785`) does
+`canvasToBlob(canvas, 'png')` and posts that one file to `/media/upload` with a
+title and a category. The spec it was composed from — layout archetype, both
+framings, the labels, the brand toggle, the headline, the size — lives in React
+state and **is never persisted anywhere**.
+
+So the consequence, regardless of whether the button works:
+
+- a design cannot be reopened, re-edited, re-sized or re-exported
+- tomorrow's version of the same ad starts from zero
+- there is no project, no revision, no scene — only pixels in a library
+
+**This is §06 of the blueprint, stated as a measured fact rather than a
+proposal.** The one creative tool this platform actually has throws away
+everything except the raster. That is what the editable scene format is for,
+and it is why B is not optional: A proves the AI direction is good; B is what
+makes the output an asset instead of a screenshot.
+
+### Recommended smallest next build
+
+Persist the spec beside the PNG. `renderBeforeAfter` already takes a
+`RenderInput` (`src/app/lib/beforeAfterRender.ts:141`) that IS the document —
+layout, framing, labels, brand, size. Saving that object with the media row,
+and loading it back into the controls, would make the existing creator
+re-editable without any new editor, any new library, or any scene schema.
+A day's work against the blueprint's multi-week §06, and it would tell us
+whether re-editing is the thing customers actually want before the general
+format gets designed.
+
 ## Status
 
 Step A traced, and the one code change it looked like it needed turned out to
