@@ -648,6 +648,9 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
         { label: 'Invoices', path: '/invoices-new', icon: Receipt, color: 'green', description: 'Invoice management' },
         { label: 'Quotes & Estimates', path: '/estimates', icon: FileText, color: 'purple', description: 'Create quotes (no customer needed) & assign later', badge: 'NEW' },
         { label: 'Public Store', path: '/public-store', icon: Store, color: 'cyan', description: 'Online storefront' },
+        /* The catalogue admin, which is also where a product price can be
+           suggested — `store-ai-pricing`. Reachable only by URL until now. */
+        { label: 'Product Catalogue', path: '/product-catalog', icon: Store, color: 'amber', description: 'Products, prices and the AI price suggestion' },
         { label: 'Hour Banking', path: '/subscription-hub', tab: 'hour-banking', icon: Clock, color: 'cyan', description: 'Hour credits' },
         { label: 'Gift Cards', path: '/subscription-hub', tab: 'gift-cards', icon: Gift, color: 'pink', description: 'Gift card sales' },
         { label: 'Subscription Analytics', path: '/subscription-hub', tab: 'analytics', icon: TrendingUp, color: 'emerald', description: 'Revenue analytics' },
@@ -685,6 +688,23 @@ export default function UnifiedDashboard({ onNavigate }: { onNavigate?: (page: s
         { label: 'Work Order Management', path: '/work-order-management', icon: ClipboardList, color: 'blue', description: 'Manage work requests & orders from intake to completion', badge: 'NEW' },
         { label: 'Application Submissions', path: '/application-submissions', icon: ClipboardList, color: 'orange', description: 'Applications' },
         { label: 'Marketing Hub', path: '/revenue-monetization-hub', tab: 'marketing', icon: Megaphone, color: 'fuchsia', description: 'Marketing central' },
+        /*
+         * THREE SCREENS THAT EXISTED AND COULD NOT BE REACHED — added 2026-12-15.
+         *
+         * Eric, asked how to get the twelve newly declared agents running: all
+         * twelve have a screen and both API keys work, but `/ai-seo-engine`,
+         * `/product-page-pilot` and `/product-catalog` were on no tab and in no
+         * hub. The only way to them was typing the URL, which is why three of
+         * the agents behind them — seo-engine, page-pilot and store-ai-pricing
+         * — have never written a ledger row.
+         *
+         * `seo-engine` is the one this has already cost something: the whole
+         * engine was built, had zero rows, and a second one was nearly written
+         * beside it on 2026-12-02 because from the outside unreachable looks
+         * exactly like absent.
+         */
+        { label: 'SEO Engine', path: '/ai-seo-engine', icon: Megaphone, color: 'emerald', description: 'Keyword discovery, article writing and AI-visibility tracking' },
+        { label: 'Campaign Page Pilot', path: '/product-page-pilot', icon: Megaphone, color: 'violet', description: 'Draft a campaign landing page around chosen products' },
         /*
          * Eric, 2026-11-17: *"can we have a spot in the command [center] to
          * save and create qr codes when needed?"*
