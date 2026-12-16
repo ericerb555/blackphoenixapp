@@ -305,7 +305,10 @@ export default function BeforeAfterCreator() {
   /** '' = every photo, '__none' = the ones with no job, otherwise a job id. */
   const [jobFilter, setJobFilter] = useState('');
   const [picking, setPicking] = useState<Slot | null>(null);
-  const [busy, setBusy] = useState<'' | 'saving' | 'downloading' | 'writing' | 'picking' | 'directing'>('');
+  const [busy, setBusy] = useState<'' | 'saving' | 'downloading' | 'writing' | 'picking' | 'directing' | 'design'>('');
+  /** The saved design being edited, '' for one that has never been saved. */
+  const [designId, setDesignId] = useState('');
+  const [designs, setDesigns] = useState<any[]>([]);
   /** What Phoenix said about the pair it proposed, shown beside the slots. */
   const [pickNote, setPickNote] = useState('');
 
@@ -601,6 +604,43 @@ export default function BeforeAfterCreator() {
     afterLabel,
   }), [layout, size, beforeImg, afterImg, beforeFraming, afterFraming, showLabels, showBrand, beforeLabel, afterLabel]);
 
+  /**
+   * THE DESIGN, as something that can outlive the tab.
+   *
+   * Eric, 2026-12-15: *"build that"* — the spec beside the PNG.
+   *
+   * `saveToLibrary` below uploads a flattened image and nothing else, so until
+   * now every choice that produced it died when the tab closed: the layout,
+   * both crops, the labels, where the logo sits, the headline. A design could
+   * be exported and never reopened, resized or corrected, which makes it a
+   * screenshot rather than an asset.
+   *
+   * This is deliberately NOT `RenderInput`. That carries decoded
+   * `HTMLImageElement`s and a computed composition; what has to be stored is
+   * the smaller set of things a person chose, from which the composition is
+   * recomputed on open — so a layout change in `composeBeforeAfter` reaches old
+   * designs instead of being frozen into them.
+   *
+   * The photograph ADDRESSES are stored, not the pixels. Copying the images
+   * here would duplicate the job photo library; the cost is that the gallery's
+   * signed URLs expire after a week, which `openDesign` reports rather than
+   * hides.
+   */
+  const designSpec = useMemo(() => ({
+    layout, size,
+    beforeSrc, afterSrc,
+    beforeFraming, afterFraming,
+    beforeLabel, afterLabel,
+    showLabels, showBrand, freeLogo,
+    overlayText: overlayText.trim(),
+    projectNote: projectNote.trim(),
+    logoPlacement, textPlacement, bannerPlacement,
+    bannerName,
+  }), [layout, size, beforeSrc, afterSrc, beforeFraming, afterFraming,
+       beforeLabel, afterLabel, showLabels, showBrand, freeLogo,
+       overlayText, projectNote, logoPlacement, textPlacement,
+       bannerPlacement, bannerName]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -780,6 +820,106 @@ export default function BeforeAfterCreator() {
       toast.error(err?.message || 'The design could not be exported.');
     } finally { setBusy(''); }
   }, [ready, size]);
+
+  /**
+   * Save the design so it can be opened again.
+   *
+   * Separate from `saveToLibrary`, which saves the picture. Both are offered,
+   * because they answer different questions — "put this where the rest of the
+   * Content Center can use it" and "let me come back to this on Tuesday and
+   * change the headline".
+   *
+   * Re-saving an open design updates it rather than adding a second copy, which
+   * is why `designId` is held.
+   */
+  const saveDesign = useCallback(async () => {
+    if (!beforeSrc || !afterSrc) {
+      toast.error('Pick a before and an after photograph first.');
+      return;
+    }
+    setBusy('design');
+    try {
+      const res = await fetch(`${SERVER}/content-studio/designs`, {
+        method: 'POST',
+        headers: { ...(await authedHeaders()), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: designId || undefined, design: designSpec }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) throw new Error(data?.error || 'It could not be saved.');
+      setDesignId(String(data.design?.id || ''));
+      setDesigns((prev) => [
+        data.design,
+        ...prev.filter((d) => d.id !== data.design?.id),
+      ]);
+      toast.success(designId ? 'Design updated.' : 'Design saved. You can reopen it from below.');
+    } catch (err: any) {
+      toast.error(err?.message || 'The design could not be saved.');
+    } finally { setBusy(''); }
+  }, [beforeSrc, afterSrc, designId, designSpec]);
+
+  const loadDesigns = useCallback(async () => {
+    try {
+      const res = await fetch(`${SERVER}/content-studio/designs`, { headers: await authedHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data?.designs)) setDesigns(data.designs);
+    } catch {
+      /* A missing list is not worth a toast on open; Save still reports. */
+    }
+  }, []);
+  useEffect(() => { void loadDesigns(); }, [loadDesigns]);
+
+  /**
+   * Put a saved design back into the controls.
+   *
+   * THE PHOTOGRAPHS ARE THE PART THAT CAN FAIL. Everything else is numbers and
+   * strings and restores exactly; the two images are signed gallery URLs with a
+   * seven-day life, so an older design comes back fully laid out with empty
+   * panes. That is said plainly rather than left as a blank canvas the person
+   * has to diagnose — the design is still useful, it needs its pictures
+   * pointing at again.
+   */
+  const openDesign = useCallback(async (record: any) => {
+    const d = record?.design;
+    if (!d) return;
+    setBusy('design');
+    try {
+      setDesignId(String(record.id || ''));
+      setLayout(d.layout);
+      setSize(d.size);
+      if (d.beforeFraming) setBeforeFraming(d.beforeFraming);
+      if (d.afterFraming) setAfterFraming(d.afterFraming);
+      setBeforeLabel(String(d.beforeLabel ?? 'BEFORE'));
+      setAfterLabel(String(d.afterLabel ?? 'AFTER'));
+      setShowLabels(d.showLabels !== false);
+      setShowBrand(d.showBrand !== false);
+      setFreeLogo(d.freeLogo === true);
+      setOverlayText(String(d.overlayText || ''));
+      setProjectNote(String(d.projectNote || ''));
+      if (d.logoPlacement) setLogoPlacement(d.logoPlacement);
+      if (d.textPlacement) setTextPlacement(d.textPlacement);
+      if (d.bannerPlacement) setBannerPlacement(d.bannerPlacement);
+
+      const [before, after] = await Promise.all([
+        loadImage(String(d.beforeSrc || '')).catch(() => null),
+        loadImage(String(d.afterSrc || '')).catch(() => null),
+      ]);
+      setBeforeSrc(String(d.beforeSrc || '')); setBeforeImg(before);
+      setAfterSrc(String(d.afterSrc || '')); setAfterImg(after);
+
+      const missing = [!before && 'before', !after && 'after'].filter(Boolean);
+      if (missing.length) {
+        toast.warning(
+          `The layout is back, but the ${missing.join(' and ')} photograph could not be loaded.`,
+          { description: 'Gallery links expire after a week — pick the photographs again and save.' },
+        );
+      } else {
+        toast.success('Design reopened.');
+      }
+      if (d.bannerName) {
+        toast.info(`This design used a banner called "${d.bannerName}". Attach it again if you want it.`);
+      }
+    } finally { setBusy(''); }
+  }, []);
 
   /** Into the existing media library, so the rest of the Content Center sees it. */
   const saveToLibrary = useCallback(async () => {
@@ -1196,7 +1336,48 @@ export default function BeforeAfterCreator() {
             >
               <Download className="w-4 h-4 inline mr-1" />JPEG
             </button>
+            {/*
+              Saving the DESIGN sits beside saving the picture, because they are
+              different promises: one puts a PNG where the rest of the Content
+              Center can use it, the other lets this be reopened and changed.
+            */}
+            <button
+              disabled={!ready || busy !== ''}
+              onClick={() => void saveDesign()}
+              title="Keep the layout, crops, labels and headline so this can be opened and changed later"
+              className="px-4 py-2 rounded-lg border border-[#ea580c]/60 text-[#fdba74] text-sm font-semibold disabled:opacity-40 hover:bg-[#ea580c]/10"
+            >
+              {busy === 'design' ? <Loader2 className="w-4 h-4 inline animate-spin mr-1" /> : <Save className="w-4 h-4 inline mr-1" />}
+              {designId ? 'Update design' : 'Save design'}
+            </button>
           </div>
+
+          {/* The designs that can be picked up again. */}
+          {designs.length > 0 && (
+            <div className="mt-3 border-t border-gray-800 pt-3">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Saved designs</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {designs.map((d) => (
+                  <button
+                    key={d.id}
+                    disabled={busy !== ''}
+                    onClick={() => void openDesign(d)}
+                    title={`Reopen — last saved ${new Date(d.updatedAt || d.createdAt).toLocaleString()}`}
+                    className={`rounded-lg border px-3 py-1.5 text-left text-[11px] disabled:opacity-40 ${
+                      d.id === designId
+                        ? 'border-[#ea580c] bg-[#ea580c]/10 text-[#fdba74]'
+                        : 'border-gray-700 text-gray-300 hover:bg-white/5'
+                    }`}
+                  >
+                    <span className="block font-semibold">{d.title}</span>
+                    <span className="block text-gray-500">
+                      {d.design?.layout} · {new Date(d.updatedAt || d.createdAt).toLocaleDateString()}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* ── the controls ── */}

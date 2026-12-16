@@ -20,6 +20,7 @@ import { imageModel } from "./imageModel.ts";
 import { reserve as reserveAiSpend, refund as refundAiSpend } from "./aiSpend.ts";
 import { safeFetch } from "./safeFetch.ts";
 import { assertAiAllowed } from "./aiKillSwitch.ts";
+import { cleanDesign, text } from "./beforeAfterDesign.ts";
 
 export const contentStudioRouter = new Hono();
 
@@ -87,6 +88,28 @@ const packPrefixFor = (companyId: string) =>
   companyId ? `content_studio:${companyId}:pack:` : LEGACY_PACK_PREFIX;
 const planKeyFor = (companyId: string) =>
   companyId ? `content_studio:${companyId}:plan` : LEGACY_PLAN_KEY;
+/**
+ * Saved before-and-after DESIGNS, as opposed to the flat pictures of them.
+ *
+ * Eric, 2026-12-15, on finding the creator had never been run: *"build that"* —
+ * the spec beside the PNG.
+ *
+ * `saveToLibrary` in the creator uploads `canvasToBlob(canvas, 'png')` and
+ * nothing else, so every choice that produced the image — the layout, both
+ * crops, the labels, where the logo sits, the headline — lived in React state
+ * and died with the tab. A design could be exported and never reopened, which
+ * makes it a screenshot rather than an asset.
+ *
+ * There is no new editor here and no scene schema. `renderBeforeAfter` already
+ * takes an input object that IS the document; this stores the serialisable half
+ * of it so the existing controls can be filled back in.
+ *
+ * NO LEGACY FALLBACK, deliberately, unlike the three keys above: nothing has
+ * ever written one of these, so there is no unkeyed record to keep reading and
+ * no reason to invent a global one.
+ */
+const designPrefixFor = (companyId: string) =>
+  `content_studio:${companyId || 'nocompany'}:design:`;
 
 /**
  * The company this request is acting for, or '' when it named none.
@@ -468,6 +491,76 @@ contentStudioRouter.get("/content-studio/packs", async (c) => {
 contentStudioRouter.delete("/content-studio/packs/:pid", async (c) => {
   try {
     await kv.del(`${packPrefixFor(studioCompany(c))}${c.req.param("pid")}`);
+    return c.json({ success: true });
+  } catch (error) {
+    return c.json({ success: false, error: String((error as any)?.message || error) }, 500);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Before & after DESIGNS — the spec, so an export can be reopened and changed.
+// ---------------------------------------------------------------------------
+/*
+ * What a saved design may contain lives in `beforeAfterDesign.ts`, with the
+ * reasoning and a test that fails when its whitelist drifts from the client's
+ * own types. It is imported rather than written here for the same reason
+ * `quoteDeletion.ts` exists: a rule inside a Hono handler is a rule nobody can
+ * run, and this one fails silently when it is wrong.
+ */
+
+/**
+ * Save the design. Not the picture — `saveToLibrary` still does that.
+ *
+ * THE PHOTOGRAPH LINKS EXPIRE, AND THIS DOES NOT PRETEND OTHERWISE.
+ *
+ * `beforeSrc` and `afterSrc` are signed gallery URLs with a seven-day life. A
+ * design reopened after that will restore its layout, crops, labels and
+ * headline, and fail to load the two photographs. The creator says so and asks
+ * for them again rather than showing an empty canvas; storing a copy of the
+ * images here instead would duplicate the job photo library, which is the one
+ * thing §13 says not to do.
+ */
+contentStudioRouter.post("/content-studio/designs", async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const design = cleanDesign(body?.design);
+    if (!design.beforeSrc || !design.afterSrc) {
+      return c.json({ success: false, error: 'Pick a before and an after photograph before saving the design.' }, 400);
+    }
+    const existing = String(body?.id || '').trim();
+    /* Re-saving keeps the id, so editing a design twice does not leave three
+       of it in the list. An id from another company's prefix cannot be
+       written: the key is built from this request's company, not from the id. */
+    const record = {
+      id: /^design_[A-Za-z0-9_-]{1,64}$/.test(existing) ? existing : id("design_"),
+      title: text(body?.title, 120) || `Before & after — ${new Date().toLocaleDateString()}`,
+      design,
+      updatedAt: new Date().toISOString(),
+      createdAt: text(body?.createdAt, 40) || new Date().toISOString(),
+    };
+    await kv.set(`${designPrefixFor(studioCompany(c))}${record.id}`, record);
+    return c.json({ success: true, design: record });
+  } catch (error) {
+    return c.json({ success: false, error: String((error as any)?.message || error) }, 500);
+  }
+});
+
+contentStudioRouter.get("/content-studio/designs", async (c) => {
+  try {
+    const rows = await kv.getByPrefix(designPrefixFor(studioCompany(c)));
+    const designs = (rows || [])
+      .map((r: any) => (typeof r === "string" ? JSON.parse(r) : r))
+      .filter((r: any) => r && r.id)
+      .sort((a: any, b: any) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+    return c.json({ success: true, designs });
+  } catch (error) {
+    return c.json({ success: false, error: String((error as any)?.message || error) }, 500);
+  }
+});
+
+contentStudioRouter.delete("/content-studio/designs/:did", async (c) => {
+  try {
+    await kv.del(`${designPrefixFor(studioCompany(c))}${c.req.param("did")}`);
     return c.json({ success: true });
   } catch (error) {
     return c.json({ success: false, error: String((error as any)?.message || error) }, 500);
