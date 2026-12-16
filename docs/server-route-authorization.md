@@ -444,10 +444,6 @@ Mounted at `/` (index.tsx:1850)
 | POST | `/make-server-3eae23a6/auth/verify` | auth.tsx:413 | PUBLIC-LISTED | SCOPED-TO-SESSION | PII/ADMIN |  |
 | PATCH | `/make-server-3eae23a6/auth/profile` | auth.tsx:489 | PUBLIC-LISTED | SCOPED-TO-SESSION | ADMIN |  |
 | POST | `/make-server-3eae23a6/auth/complete-onboarding` | auth.tsx:524 | PUBLIC-LISTED | SCOPED-TO-SESSION | ADMIN |  |
-| GET | `/make-server-3eae23a6/admin/users` | auth.tsx:586 | AUTHED-ONLY | SCOPED-TO-SESSION | PII/ADMIN |  |
-| PATCH | `/make-server-3eae23a6/admin/users/:userId/role` | auth.tsx:655 | AUTHED-ONLY | MIXED | ADMIN |  |
-| PATCH | `/make-server-3eae23a6/admin/users/:userId/status` | auth.tsx:705 | AUTHED-ONLY | MIXED | ADMIN |  |
-| DELETE | `/make-server-3eae23a6/admin/users/:userId` | auth.tsx:755 | AUTHED-ONLY | MIXED | ADMIN |  |
 
 ### autopilot.tsx
 

@@ -14,6 +14,9 @@ import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import * as kv from "./kv_store.tsx";
 import { linkInvoicesByEmail } from "./invoice-linking.tsx";
 import { putIntoCrmSafely } from "./crmContacts.ts";
+/* The one source of authority — see `trustedRole.ts`. Read here so the role
+   this server REPORTS is the role it enforces. */
+import { trustedRole } from "./trustedRole.ts";
 /* Claiming a job writes through the single work-request writer, so the index,
    the legacy array and the table all move together. */
 import { persistWorkRequest } from "./workRequests.ts";
@@ -760,7 +763,20 @@ authRouter.post("/make-server-3eae23a6/auth/verify", async (c) => {
       return c.json({ error: "Invalid token" }, 401);
     }
 
-    // Get user role and permissions (KV store)
+    /*
+     * THE ROLE THE SERVER ENFORCES, not the one the signup wrote.
+     *
+     * This used to answer from `user_permissions:<id>`, which only ever says
+     * `client` — so an account promoted on the team screen was still told it
+     * was a customer here, and the UI hid what the server would have allowed.
+     * `trustedRole` reads `app_metadata`, which is the only bag this server
+     * trusts and the one `POST /team/members/role` writes.
+     *
+     * `permissions` is still answered, and still empty: nothing writes a
+     * per-feature permission and no gate reads one. It stays in the response
+     * rather than being dropped because callers destructure it, and an empty
+     * object is the truthful answer.
+     */
     const roleData = await getPermissions(user.id);
 
     return c.json({
@@ -768,7 +784,7 @@ authRouter.post("/make-server-3eae23a6/auth/verify", async (c) => {
       user: {
         id: user.id,
         email: user.email,
-        role: roleData?.role_name || "client",
+        role: trustedRole(user) || roleData?.role_name || "client",
         permissions: roleData?.permissions || {},
       },
     });
@@ -915,220 +931,43 @@ authRouter.post("/make-server-3eae23a6/auth/complete-onboarding", async (c) => {
   }
 });
 
-// Admin: Get all users
-authRouter.get("/make-server-3eae23a6/admin/users", async (c) => {
-  try {
-    const authHeader = c.req.header("Authorization");
-    
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return c.json({ error: "No authorization token provided" }, 401);
-    }
-
-    const token = authHeader.substring(7);
-    const supabase = getSupabaseAdmin();
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-
-    if (authError || !user) {
-      return c.json({ error: "Unauthorized" }, 401);
-    }
-
-    // Check if user has admin permissions (KV store)
-    const roleData = await getPermissions(user.id);
-
-    const isAdmin = roleData?.role_name === "master_admin" ||
-                   roleData?.role_name === "admin" ||
-                   roleData?.permissions?.all === true;
-
-    if (!isAdmin) {
-      return c.json({ error: "Admin privileges required" }, 403);
-    }
-
-    // Get all user profiles from KV, newest first.
-    const profiles = ((await kv.getByPrefix(PROFILE_PREFIX)) || []).sort(
-      (a: any, b: any) =>
-        new Date(b?.created_at || 0).getTime() - new Date(a?.created_at || 0).getTime()
-    );
-
-    // Get roles + auth status for each user
-    const usersWithRoles = await Promise.all(
-      profiles.map(async (profile: any) => {
-        const roleRec = await getPermissions(profile.user_id);
-
-        // Get auth user for status
-        let authUser: any = null;
-        try {
-          const res = await supabase.auth.admin.getUserById(profile.user_id);
-          authUser = res.data?.user || null;
-        } catch (e) {
-          console.error(`Failed to load auth user ${profile.user_id}:`, e);
-        }
-
-        return {
-          id: profile.user_id,
-          email: profile.email,
-          full_name: profile.full_name,
-          role: roleRec?.role_name || "client",
-          status: authUser?.banned_until ? "inactive" : "active",
-          created_at: profile.created_at,
-          last_login: profile.first_login_at,
-          onboarding_completed: profile.onboarding_completed,
-        };
-      })
-    );
-
-    return c.json({ users: usersWithRoles });
-  } catch (error) {
-    console.error("Get users error:", error);
-    return c.json({ error: "Failed to get users" }, 500);
-  }
-});
-
-// Admin: Update user role
-authRouter.patch("/make-server-3eae23a6/admin/users/:userId/role", async (c) => {
-  try {
-    const authHeader = c.req.header("Authorization");
-    
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return c.json({ error: "No authorization token provided" }, 401);
-    }
-
-    const token = authHeader.substring(7);
-    const supabase = getSupabaseAdmin();
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-
-    if (authError || !user) {
-      return c.json({ error: "Unauthorized" }, 401);
-    }
-
-    // Check if user has admin permissions (KV store)
-    const roleData = await getPermissions(user.id);
-
-    const isAdmin = roleData?.role_name === "master_admin" ||
-                   roleData?.role_name === "admin" ||
-                   roleData?.permissions?.all === true;
-
-    if (!isAdmin) {
-      return c.json({ error: "Admin privileges required" }, 403);
-    }
-
-    const userId = c.req.param("userId");
-    const { role } = await c.req.json();
-
-    // Update user role (KV store)
-    try {
-      await setPermissions(userId, {
-        role_name: role,
-        display_name: role.charAt(0).toUpperCase() + role.slice(1),
-      });
-    } catch (updateError) {
-      console.error("Role update error:", updateError);
-      return c.json({ error: "Failed to update role" }, 500);
-    }
-
-    return c.json({ success: true, message: "Role updated successfully" });
-  } catch (error) {
-    console.error("Update role error:", error);
-    return c.json({ error: "Failed to update role" }, 500);
-  }
-});
-
-// Admin: Toggle user status (activate/deactivate)
-authRouter.patch("/make-server-3eae23a6/admin/users/:userId/status", async (c) => {
-  try {
-    const authHeader = c.req.header("Authorization");
-    
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return c.json({ error: "No authorization token provided" }, 401);
-    }
-
-    const token = authHeader.substring(7);
-    const supabase = getSupabaseAdmin();
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-
-    if (authError || !user) {
-      return c.json({ error: "Unauthorized" }, 401);
-    }
-
-    // Check if user has admin permissions (KV store)
-    const roleData = await getPermissions(user.id);
-
-    const isAdmin = roleData?.role_name === "master_admin" ||
-                   roleData?.role_name === "admin" ||
-                   roleData?.permissions?.all === true;
-
-    if (!isAdmin) {
-      return c.json({ error: "Admin privileges required" }, 403);
-    }
-
-    const userId = c.req.param("userId");
-    const { active } = await c.req.json();
-
-    // Ban or unban user
-    if (active) {
-      await supabase.auth.admin.updateUserById(userId, {
-        ban_duration: "none",
-      });
-    } else {
-      await supabase.auth.admin.updateUserById(userId, {
-        ban_duration: "876000h", // 100 years (effectively permanent)
-      });
-    }
-
-    return c.json({ success: true, message: `User ${active ? 'activated' : 'deactivated'} successfully` });
-  } catch (error) {
-    console.error("Toggle status error:", error);
-    return c.json({ error: "Failed to update status" }, 500);
-  }
-});
-
-// Admin: Delete user
-authRouter.delete("/make-server-3eae23a6/admin/users/:userId", async (c) => {
-  try {
-    const authHeader = c.req.header("Authorization");
-    
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return c.json({ error: "No authorization token provided" }, 401);
-    }
-
-    const token = authHeader.substring(7);
-    const supabase = getSupabaseAdmin();
-
-    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-
-    if (authError || !user) {
-      return c.json({ error: "Unauthorized" }, 401);
-    }
-
-    // Check if user has admin permissions (KV store)
-    const roleData = await getPermissions(user.id);
-
-    const isAdmin = roleData?.role_name === "master_admin" ||
-                   roleData?.role_name === "admin" ||
-                   roleData?.permissions?.all === true;
-
-    if (!isAdmin) {
-      return c.json({ error: "Admin privileges required" }, 403);
-    }
-
-    const userId = c.req.param("userId");
-
-    // Prevent self-deletion
-    if (userId === user.id) {
-      return c.json({ error: "Cannot delete your own account" }, 400);
-    }
-
-    // Delete user
-    await supabase.auth.admin.deleteUser(userId);
-
-    return c.json({ success: true, message: "User deleted successfully" });
-  } catch (error) {
-    console.error("Delete user error:", error);
-    return c.json({ error: "Failed to delete user" }, 500);
-  }
-});
+/**
+ * THE FOUR `/admin/users` ROUTES WERE REMOVED — 2026-12-15.
+ *
+ * `GET /admin/users`, `PATCH /admin/users/:userId/role`,
+ * `PATCH /admin/users/:userId/status` and `DELETE /admin/users/:userId`.
+ *
+ * They were a second copy of user administration, and the copy was broken in
+ * both directions at once:
+ *
+ * REFUSED EVERYONE. All four gated on the `user_permissions:<id>` record:
+ *
+ *     const isAdmin = roleData?.role_name === "master_admin"
+ *       || roleData?.role_name === "admin"
+ *       || roleData?.permissions?.all === true;
+ *
+ * Nothing has ever written that record except `/auth/signup`, which always
+ * writes `role_name: "client"` and `permissions: {}`. Checked against
+ * production on 2026-12-15: six rows exist and all six say exactly that. So
+ * every one of these answered 403 to every caller including the owner, for as
+ * long as they have existed.
+ *
+ * AND WOULD HAVE GRANTED NOTHING. The role route wrote the new role back into
+ * that same KV record and nowhere else, while authority is read from
+ * `app_metadata` through `trustedRole` — see `trustedRole.ts` for why that is
+ * absolute. A promotion here would have changed what the browser was told and
+ * not what the server enforces, which is the worse of the two failures.
+ *
+ * IT WOULD ALSO HAVE BEEN A SECOND AUTHORITY PATH. Had anything ever written
+ * `role_name: "admin"` into that record, these four would have honoured it
+ * without `app_metadata` saying so.
+ *
+ * The real one is `POST /team/members/role` in `teamDirectory.ts`, which the
+ * team screen uses: it reads `trustedRole`, refuses to promote somebody who
+ * has no account, respects deactivation, and writes the bag the server reads.
+ * Nothing in the application called these four — repairing a duplicate nobody
+ * calls is how a third copy gets written, so they are gone instead.
+ */
 
 /**
  * PASSWORD RESET LIVES IN index.tsx, NOT HERE.

@@ -801,8 +801,52 @@ prerequisite for calling the perimeter finished — see
 `docs/security/owasp-crs-runbook.md`, which says the same at the top.
 
 
-### `user_permissions` is read in ten places and written in none
+### ~~`user_permissions` is read in ten places and written in none~~ — CLOSED 2026-12-15
 Found 2026-11-16, while building the team screen.
+
+> **Nine of the ten reads had already gone** — `design-links`, `identity`,
+> `plans` and `time-tracking` each carry the note saying when and why, and the
+> rest no longer mention the record at all. This entry was stale by about a
+> month, which is the thing worth noticing: it was still being read as
+> outstanding work.
+>
+> **What it had missed is the part that mattered.** `auth.tsx` still carried
+> four admin routes gating on that record — `GET /admin/users`,
+> `PATCH /admin/users/:userId/role`, `PATCH .../status` and
+> `DELETE /admin/users/:userId` — and the entry's own conclusion ("not a
+> security hole, the role checks do the work") did not hold for them, because
+> there was no role check underneath to fall through to:
+>
+>     const isAdmin = roleData?.role_name === "master_admin"
+>       || roleData?.role_name === "admin"
+>       || roleData?.permissions?.all === true;
+>
+> Six production rows, all `role_name: "client"` with `permissions: {}`, so all
+> four answered **403 to everybody including the owner** for as long as they
+> existed. And the role route wrote the new role back into the same unread
+> record, so a promotion through it would have changed what the browser was
+> told and not what the server enforces. Had anything ever written
+> `role_name: "admin"` there, those four would have honoured it with
+> `app_metadata` saying nothing.
+>
+> **All four are removed**, not repaired: nothing in the application called
+> them, and `POST /team/members/role` in `teamDirectory.ts` already does the
+> job properly — it reads `trustedRole`, refuses an account that does not
+> exist, respects deactivation and writes the bag the server reads. Repairing a
+> duplicate nobody calls is how a third copy gets written.
+>
+> `/auth/verify` now reports `trustedRole(user)` rather than the record, so a
+> promoted account is no longer told it is a customer. `permissions` is still
+> answered as `{}` — truthfully — because callers destructure it.
+>
+> `tests/noAuthorityFromUserPermissions` holds both halves: no file may gate on
+> that record, and the reported role must be the enforced one.
+>
+> **The product question the entry ended on is answered by default: no.** There
+> are no per-feature permissions, nothing writes one, and no gate reads one. If
+> they are ever wanted, the writer belongs beside `POST /team/members/role` and
+> the gates have to mean something — but nothing is pretending they do now.
+
 
 Ten server modules gate on a fine-grained permissions record — `content-filter-admin`,
 `fulfillment`, `hot-products`, `investments-kv`, `invoice-linking`,
