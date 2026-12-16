@@ -119,6 +119,57 @@ materially change what B needs to be.
 hosting, creator payouts, stock-library integration, and any schema that
 duplicates cohorts or the pipeline.
 
+## Step A findings — 2026-12-15
+
+Eric chose A, "prove what exists first". Traced the three components.
+
+### 1. Before & After creator — built, reachable, fed, never pressed
+
+- **Reached** at Content Center → the `before-after` tab
+  (`EnterpriseContentCenter.tsx:2071` nav entry, `:2133` render). The page is
+  routed under four keys: `enterprise-content-center`, `content-center`,
+  `ad-studio`, `marketing-command`. **Not** behind an early return.
+- **Server exists**: `/content-studio/ad-direction` (`content-studio.tsx:1487`),
+  `/pick-before-after` (`:1673`), `/package` (`:738`), `/brand-kit`, `/plan`,
+  `/compose`, `/repurpose`. Router mounted at `index.tsx:2480`.
+- **It has material**: 38 gallery rows of job photographs.
+- **It has produced nothing**: `content_studio%pack%` = **0 rows**,
+  `content_studio%plan%` = **0 rows**. Three brand kits have been saved, which
+  is the only part of the studio anyone has used.
+
+So it is not absent, not unreachable and not broken plumbing. Nobody has ever
+pressed it. That is a one-click question, and only Eric can answer it: open
+Content Center → 🪄 Before & After, pick a job, generate, and see what happens.
+
+### 2. Content Studio tab — same page, same story
+
+`ContentStudio.tsx` renders on the `content-studio` tab (`:2142`). Its AI
+planner writes `content_studio:<company>:plan`; there are none.
+
+### 3. CompanyBrandingCenter — in the bundle, not on the screen
+
+Imported at `OwnersDashboard.tsx:58` and **rendered nowhere**. The brand system
+people actually reach is `components/branding/BrandingHub.tsx`, inside
+`PortalGlobalSettings.tsx:700`. So §10's "brand system" already exists twice
+over, plus the content-studio brand kit, plus the `branding_profile` kv rows —
+four surfaces, one of them dead.
+
+## Defects found while proving it
+
+1. **The content studio spends with no ledger entry.** `content-studio.tsx`
+   calls `claude-opus-5` and OpenAI directly and never writes `ai_call_log` —
+   every other agent does. So the blueprint's whole cost-per-accepted-output
+   premise (§13, §32, §42) is unmeasurable for precisely the feature it is
+   built around, and no log could tell us whether the creator works. **Not
+   fixed. Small, and it is the instrument the rest of A needs.**
+2. **A 51 KB merge artifact is committed in `src/app/components`:**
+   `EnterpriseBrandCreator.tsx~1b95ab06 (Fix_ Add timeout and checkpoints to
+   prevent infinite save spinner)`, dated 9 August. No file can import that
+   name, and there is no plain `EnterpriseBrandCreator.tsx` — so it may be the
+   only copy of that work. **Left in place deliberately; needs Eric's call.**
+
 ## Status
 
-Survey only. Awaiting Eric's decision on A, B, A-then-B, or file-and-wait.
+Step A traced. Waiting on one real run of the Before & After creator, which
+needs Eric's hands, and on his decision about wiring the AI ledger into
+`content-studio.tsx`.
