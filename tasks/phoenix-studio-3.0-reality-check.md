@@ -156,12 +156,27 @@ four surfaces, one of them dead.
 
 ## Defects found while proving it
 
-1. **The content studio spends with no ledger entry.** `content-studio.tsx`
-   calls `claude-opus-5` and OpenAI directly and never writes `ai_call_log` —
-   every other agent does. So the blueprint's whole cost-per-accepted-output
-   premise (§13, §32, §42) is unmeasurable for precisely the feature it is
-   built around, and no log could tell us whether the creator works. **Not
-   fixed. Small, and it is the instrument the rest of A needs.**
+1. ~~The content studio spends with no ledger entry.~~ **WRONG, and
+   corrected 2026-12-15 before any code was written.** `content-studio.tsx:18`
+   imports `beginAiCall, recordedOpenAIFetch, ledgerContextFor` from
+   `aiLedger.ts`. `aiJson` opens a ledger row around every generation
+   including the provider fallback (`:196`); the image and speech paths use
+   `recordedOpenAIFetch` (`:914`, `:1071`, `:1143`, `:1572`, `:1725`);
+   `openaiJson` is a plain `fetch` *deliberately*, with a comment at `:236`
+   explaining that recording there too would write two rows per generation.
+   `assertAiAllowed('content-studio')` and `aiSpend` reserve/refund are also
+   in place.
+
+   The original claim came from grepping for `logAi|aiCallLog|ai_call_log`,
+   none of which is what the helper is called. **Lesson: grep for the import,
+   not for the name you expect it to have.**
+
+   What this changes: `ai_call_log` holds 692 rows, **0** for agent
+   `content-studio` and **0** in the `render` bucket. The instrument was
+   already fitted, so zero rows is not missing instrumentation — it is
+   affirmative evidence that the feature has never run. That makes the "never
+   pressed" finding stronger, not weaker, and means there is nothing to build
+   before Eric can test it.
 2. **A 51 KB merge artifact is committed in `src/app/components`:**
    `EnterpriseBrandCreator.tsx~1b95ab06 (Fix_ Add timeout and checkpoints to
    prevent infinite save spinner)`, dated 9 August. No file can import that
@@ -170,6 +185,7 @@ four surfaces, one of them dead.
 
 ## Status
 
-Step A traced. Waiting on one real run of the Before & After creator, which
-needs Eric's hands, and on his decision about wiring the AI ledger into
-`content-studio.tsx`.
+Step A traced, and the one code change it looked like it needed turned out to
+be already built. Waiting on a single real run of the Before & After creator,
+which needs Eric's hands. When he presses it the ledger will record it under
+agent `content-studio` with its real cost — that is already wired.
