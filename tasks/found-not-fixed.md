@@ -9,6 +9,14 @@ it is, where it is, and how it was found. **Delete the entry when it is fixed**
 — a list nobody prunes stops being read, which is the failure this list exists
 to prevent.
 
+**AND VERIFY AN ENTRY AGAINST THE CODE BEFORE ACTING ON IT.** Four were found
+stale in December, each one picked up as open work: `user_permissions` by a
+month, the acceptance stamp by seventeen days, the signup "owner" claim and the
+Windows-only test failure. Three of those had been fixed by another session that
+did not come back to the list. An entry quoting code that no longer exists reads
+as a live defect, so the first move on anything here is to check the file it
+names — and the last move on anything fixed is to say so here.
+
 This is not the plan files. `phoenix-exchange-plan.md` and the rest hold work
 that was *designed*; this holds work that is *broken or half-done*, found by
 accident.
@@ -923,9 +931,16 @@ record, or give the link route a signed upload URL. Worth doing before the
 link is used in anger.
 
 
-### 304 standing TypeScript errors are hiding real defects
+### 304 standing TypeScript errors are hiding real defects — now 275, still open
 `npx tsc -p tsconfig.json --noEmit` reports 304 errors (2026-11-16, after one
 was fixed). Nobody can read that, so nobody does.
+
+> **Re-measured 2026-12-19: app 275, server 82, harness 0** — the figure
+> `npm run precommit` prints as its baseline, which is the same measure this
+> entry used. Twenty-nine fewer than November, so the direction is right and the
+> entry is still live: nobody reads 275 either. The argument below is unchanged
+> and is the reason to keep going — two real defects came out of that noise and
+> neither was reported by a person.
 
 Two of the four fixes in the CSP/secrets work came out of it rather than out of
 looking: the payments CSV exported a blank Type column because it read
@@ -1618,7 +1633,19 @@ the tier, and `npm run authz:roles` should catch it if it is missed.
 
 ---
 
-## ONE TEST CANNOT PASS ON A WINDOWS CHECKOUT (found 2026-11-29)
+## ~~ONE TEST CANNOT PASS ON A WINDOWS CHECKOUT~~ — FIXED, verified 2026-12-19
+
+> `tests/cardFeeAgrees.test.ts` now reads the source through
+> `.split('\r\n').join('\n')`, so the literal-newline searches inside it match
+> on a CRLF checkout. All ten of its assertions pass on this Windows machine,
+> and the whole suite is green at 5,889.
+>
+> The entry's wider warning still stands and is worth keeping: a test that
+> locates code by a literal `\n` will fail the same way the moment somebody
+> writes a new one. The normalising read is the pattern to copy — most of the
+> suite now does it.
+
+## The original entry, kept — found 2026-11-29
 
 `tests/cardFeeAgrees.test.ts`, *"the deposit acceptance records the job total,
 never the charged total"*. It locates a function body by searching the source
@@ -1804,7 +1831,23 @@ worth reading, not because the work is outstanding.
 
 ---
 
-## The acceptance stamp does not reach the copy the editor reads
+## ~~The acceptance stamp does not reach the copy the editor reads~~ — FIXED 2026-12-02, verified 2026-12-19
+
+> **`482d289d5`, "Both ways of accepting a quote now write both copies of it".**
+> `acceptanceMirror.ts` holds the rule — which fields are the stamp, and that a
+> real `agreedTotal` is never lowered to zero or absent — and `index.tsx` calls
+> `withAcceptanceStamp` on both acceptance paths, the signing one and the
+> deposit one. `quoteMerge.ts` calls it again from the newer-wins resolution, so
+> a later editor save cannot drop it either.
+>
+> The general fix this entry asked for is therefore done, and
+> `tests/acceptanceMirror` holds it. **Michael's record was not touched, per his
+> instruction of 2026-12-01 — that half stays as it was and is not work.**
+>
+> Found stale on 2026-12-19, seventeen days after the fix, while being picked up
+> as open work.
+
+## The original entry, kept — 2026-11-30
 
 Found 2026-11-30 while fixing the discount base (`9b6c0d85a`). Measured on
 Michael Saverse's Q-2026-0007, both copies read out of `kv_store_57095a78`:
