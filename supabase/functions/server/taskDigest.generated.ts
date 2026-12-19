@@ -12,7 +12,7 @@
  * PlanSnapshot type and casts on load.
  */
 
-export const GENERATED_AT = "2026-12-19T16:33:18.428Z";
+export const GENERATED_AT = "2026-12-19T16:55:08.659Z";
 export const PLANS = [
   {
     "file": "todo.md",
