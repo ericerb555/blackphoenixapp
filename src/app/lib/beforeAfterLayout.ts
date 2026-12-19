@@ -24,9 +24,19 @@
  * — the one piece of marketing a construction company has that a customer can
  * check against their own memory of the room — so the AFTER is the AFTER, and
  * nothing here crops it to flatter, warps it to match, or invents a pixel.
- * Cropping to a common aspect is the only transformation, it is applied to
- * both panes identically, and `cover` is deliberate: a letterboxed photo with
- * bars is honest but ugly, a stretched one is a lie.
+ * Cropping to a common aspect is applied to both panes identically, and
+ * stretching is never an option: a letterboxed photograph is honest, a
+ * stretched one is a lie.
+ *
+ * FILL WAS THE ONLY OPTION UNTIL 2026-12-19, AND THAT WAS THE BUG
+ *
+ * This file used to say a letterboxed photo "is honest but ugly" and offered
+ * only `cover`. Eric: *"right now they are to zoomed in and i cant change
+ * it"* — and on a 0.49-aspect pane a phone photograph loses nearly two thirds
+ * of its width to the fill crop before anybody touches a control. Ugly beats
+ * amputated, so fitting the whole frame inside the pane is now reachable; see
+ * `containZoom` and `fitInPane`. The space it leaves is filled by the renderer
+ * with the brand colour, which is Eric's own answer to what belongs there.
  */
 
 export type BeforeAfterLayout =
@@ -58,6 +68,12 @@ export interface Pane {
   source: Rect;
   /** Where it lands on the canvas. */
   dest: Rect;
+  /**
+   * The whole pane, which `dest` equals unless the photograph is zoomed out to
+   * fit inside it. Present so the renderer fills the leftover space rather than
+   * leaving whatever was on the canvas showing through.
+   */
+  cell?: Rect;
   /** 'before' or 'after', so the renderer knows which label to draw. */
   role: 'before' | 'after';
 }
@@ -133,11 +149,18 @@ export function coverCrop(source: Size, target: Size): Rect {
  * this existed, so an untouched design is unchanged to the pixel. 2 reads half
  * as much of the source in each direction, so the subject is twice the size.
  *
- * It cannot go below 1. Below that the crop would be larger than the source, and
- * `drawImage` handed a source rectangle that runs off the edge of the bitmap
- * paints the overhang as nothing — a black band down one side of a photograph on
- * a post that is about to be published. Letting somebody zoom out into that is
- * offering a way to make the design worse with no way to see why.
+ * BELOW 1 IS A DIFFERENT OPERATION, WHICH IS WHY IT WAS MISSING
+ *
+ * The paragraph that stood here was right about the mechanism and wrong about
+ * the conclusion. Dividing the crop by a zoom below 1 does produce a rectangle
+ * larger than the bitmap, and `drawImage` paints that overhang as nothing — a
+ * black band down the side of a photograph about to be published. So zooming
+ * out cannot be a smaller crop.
+ *
+ * It is a smaller DESTINATION instead: the source stops changing once the whole
+ * frame is in view, and the drawn picture shrinks inside its pane, leaving space
+ * the renderer mattes. `fitInPane` holds both regimes and `containZoom` is the
+ * floor — the point where nothing further is left to reveal.
  *
  * OFFSETS ARE FRACTIONS OF THE SLACK, NOT PIXELS
  *
@@ -150,7 +173,10 @@ export function coverCrop(source: Size, target: Size): Rect {
  * clamped to an edge.
  */
 export interface Framing {
-  /** 1 = the centred crop that covers the pane. Never less. */
+  /**
+   * 1 = the centred crop that covers the pane. Down to `containZoom` the whole
+   * photograph is shown, mattted inside the pane; up to `MAX_ZOOM` it crops in.
+   */
   zoom: number;
   /** -1 … 1 across the slack. 0 is centred. */
   offsetX: number;
@@ -163,6 +189,186 @@ export const NO_FRAMING: Framing = { zoom: 1, offsetX: 0, offsetY: 0 };
 export const MAX_ZOOM = 8;
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+
+/**
+ * The zoom at which the WHOLE photograph fits inside the pane.
+ *
+ * Eric, 2026-12-19: *"right now they are to zoomed in and i cant change it"*.
+ *
+ * He was right, and it was not a broken control. Zoom 1 means `coverCrop` — the
+ * largest centred crop that completely FILLS the pane — and the slider was
+ * `min={1}`, so every value it could produce cropped in harder than the default.
+ * There was no number anywhere in the range that showed more of the photograph.
+ *
+ * The arithmetic of how bad that is: side-by-side on a square canvas gives each
+ * pane about 530×1080, an aspect of 0.49. A 4:3 photograph off a phone is 1.33,
+ * so the fill crop keeps a full-height slice about 37% of the photograph's width
+ * and discards nearly two thirds of it — before anybody touches a slider.
+ *
+ * This returns the other end of the range: the scale, relative to the fill
+ * crop, at which the whole frame is visible. Always ≤ 1, and exactly 1 when the
+ * photograph already has the pane's shape. Below it there is nothing left to
+ * reveal, so it is the floor rather than an arbitrary minimum.
+ */
+export function containZoom(source: Size, target: Size): number {
+  const sw = Math.max(1, Number(source.width) || 1);
+  const sh = Math.max(1, Number(source.height) || 1);
+  const tw = Math.max(1, Number(target.width) || 1);
+  const th = Math.max(1, Number(target.height) || 1);
+  const cover = Math.max(tw / sw, th / sh);
+  const contain = Math.min(tw / sw, th / sh);
+  if (!Number.isFinite(cover) || cover <= 0) return 1;
+  /*
+   * FLOORED, NOT ROUNDED, and to more places than a slider needs.
+   *
+   * Rounding to two decimals rounds UP half the time, and a fit zoom a
+   * ten-thousandth above the true ratio makes the drawn picture a fraction
+   * wider than its pane — which sends that axis down the crop branch in
+   * `fitInPane` and quietly shaves a few pixels off the edge of a photograph
+   * the person just asked to see all of. The test caught it reading 3008 of
+   * 3024 pixels.
+   */
+  return Math.floor(clamp(contain / cover, 0.05, 1) * 10000) / 10000;
+}
+
+/**
+ * Framing for both photographs, fitted and matched to each other.
+ *
+ * Eric, 2026-12-19, asked for *"an agent to build out the two pictures so they
+ * work with the layout"* and then, asked how: both panes framed automatically,
+ * *"matched to each other"*.
+ *
+ * THIS IS ARITHMETIC, NOT A MODEL CALL. What makes the pair work is that
+ * neither photograph is cut off and both present at the same scale, and both of
+ * those are decided by four numbers — two photograph shapes and two pane shapes.
+ * A vision model could pick which PART of a photograph matters, which is a real
+ * job and a different one; nothing it could add would improve "fits, and the two
+ * match", and it would cost a call and a wait per picture to arrive at the same
+ * answer.
+ *
+ * MATCHED MEANS THE SAME ZOOM, AND THE SMALLER OF THE TWO.
+ *
+ * Fitting each photograph independently gives each its best framing and makes
+ * the pair worse: the before ends up at one scale and the after at another, and
+ * a viewer comparing them is being shown a change of lens as well as a change of
+ * room. So both get `min(containZoom(before), containZoom(after))` — the zoom at
+ * which the harder of the two still fits whole, which is therefore a zoom at
+ * which both do.
+ *
+ * Offsets reset to centred. An automatic frame that also guessed at a position
+ * would be overriding a decision somebody may already have made with a slider,
+ * and the sliders stay authoritative — this only ever sets a starting point.
+ */
+export function matchedFitFraming(
+  before: Size,
+  after: Size,
+  beforePane: Size,
+  afterPane: Size,
+): { before: Framing; after: Framing } {
+  const zoom = Math.min(
+    containZoom(before, beforePane),
+    containZoom(after, afterPane),
+  );
+  const framing: Framing = { zoom, offsetX: 0, offsetY: 0 };
+  return { before: { ...framing }, after: { ...framing } };
+}
+
+/**
+ * The crop to read AND where to draw it, once zooming out is allowed.
+ *
+ * Two regimes, because they are genuinely different operations and pretending
+ * otherwise is how this ends up with a crop rectangle reaching outside the
+ * photograph:
+ *
+ *   zoom ≥ 1   crop into the fill crop. The pane is covered, the dest is the
+ *              whole cell, and this is exactly what shipped before — same
+ *              rectangle, same rounding.
+ *
+ *   zoom < 1   there is no smaller crop to take; the photograph is already
+ *              whole. So the SOURCE stops changing and the DEST shrinks inside
+ *              the cell, which is what leaves the space the matte fills.
+ *
+ * `cell` comes back alongside so the renderer knows the area it has to fill
+ * before drawing. It is the untouched pane, so a caller that ignores it draws
+ * what it always drew.
+ */
+export function fitInPane(
+  source: Size,
+  cell: Rect,
+  framing?: Partial<Framing> | null,
+): { source: Rect; dest: Rect; cell: Rect } {
+  const paneSize = { width: cell.width, height: cell.height };
+  const floor = containZoom(source, paneSize);
+  const raw = Number(framing?.zoom);
+  const zoom = clamp(Number.isFinite(raw) && raw > 0 ? raw : 1, floor, MAX_ZOOM);
+
+  if (zoom >= 1) {
+    return { source: framedCrop(source, paneSize, framing), dest: cell, cell };
+  }
+
+  /*
+   * BELOW 1, EACH AXIS DECIDES FOR ITSELF.
+   *
+   * The first version of this scaled the whole picture by `zoom / containZoom`
+   * and placed it centred, which is right at the fit point and wrong everywhere
+   * between there and 1: the picture grows past the cell on its long axis long
+   * before the short axis stops needing a matte, and the test caught it running
+   * off the right-hand side of the pane.
+   *
+   * So the question is asked per axis, which is also the honest description of
+   * what is happening. Draw the photograph at `cover × zoom`; on an axis where
+   * that still overflows the cell, CROP — the pane is covered there, exactly as
+   * it always was. On an axis where it falls short, MATTE — the picture is whole
+   * and the leftover is brand colour. A landscape photograph in a tall pane is
+   * cropped on neither and matted top and bottom; at 0.9 it is cropped left and
+   * right and still matted above and below.
+   */
+  const sw = Math.max(1, Number(source.width) || 1);
+  const sh = Math.max(1, Number(source.height) || 1);
+  const coverScale = Math.max(cell.width / sw, cell.height / sh);
+  const scale = coverScale * zoom;
+
+  const offsetX = clamp(Number(framing?.offsetX) || 0, -1, 1);
+  const offsetY = clamp(Number(framing?.offsetY) || 0, -1, 1);
+
+  /** One axis: either the crop that covers it, or the matte that frames it. */
+  const axis = (
+    sourceLength: number,
+    cellStart: number,
+    cellLength: number,
+    offset: number,
+  ) => {
+    const drawn = sourceLength * scale;
+    if (drawn >= cellLength) {
+      /* Still covering: read a slice, land on the whole cell. */
+      const visible = Math.min(sourceLength, cellLength / scale);
+      const slack = Math.max(0, sourceLength - visible);
+      return {
+        sourceStart: round(clamp((slack / 2) + (offset * slack) / 2, 0, slack)),
+        sourceLength: round(visible),
+        destStart: round(cellStart),
+        destLength: round(cellLength),
+      };
+    }
+    /* Matted: the whole of this axis is read, and it sits inside the cell. */
+    const slack = cellLength - drawn;
+    return {
+      sourceStart: 0,
+      sourceLength: round(sourceLength),
+      destStart: round(cellStart + slack / 2 + (offset * slack) / 2),
+      destLength: Math.max(1, round(drawn)),
+    };
+  };
+
+  const x = axis(sw, cell.x, cell.width, offsetX);
+  const y = axis(sh, cell.y, cell.height, offsetY);
+
+  return {
+    source: { x: x.sourceStart, y: y.sourceStart, width: x.sourceLength, height: y.sourceLength },
+    dest: { x: x.destStart, y: y.destStart, width: x.destLength, height: y.destLength },
+    cell,
+  };
+}
 
 /**
  * The crop to read, given a zoom and a position.
@@ -277,9 +483,16 @@ export function composeBeforeAfter(opts: CompositionOptions): Composition {
      * the after is the detail somebody actually wants seen.
      */
     const framing = role === 'before' ? opts.beforeFraming : opts.afterFraming;
+    /*
+     * `fitInPane` rather than `framedCrop`, so a zoom below 1 shrinks the
+     * drawn picture inside the cell instead of being clamped away. At zoom 1
+     * and above the two are the same rectangle.
+     */
+    const fitted = fitInPane(source, dest, framing);
     panes.push({
-      source: framedCrop(source, { width: dest.width, height: dest.height }, framing),
-      dest,
+      source: fitted.source,
+      dest: fitted.dest,
+      cell: fitted.cell,
       role,
     });
   };

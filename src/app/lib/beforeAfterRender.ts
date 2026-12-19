@@ -156,14 +156,35 @@ export function renderBeforeAfter(canvas: HTMLCanvasElement, input: RenderInput)
 
   for (const pane of comp.panes) {
     const img = pane.role === 'before' ? input.before : input.after;
+    /*
+     * The whole pane, which is what has to be covered whether or not the
+     * photograph fills it. Older compositions carry no `cell`, so it falls back
+     * to `dest` and this draws exactly what it drew before.
+     */
+    const cell = pane.cell || pane.dest;
     if (!img) {
       /* A pane with no photograph says so rather than drawing a black hole. */
       ctx.fillStyle = 'rgba(255,255,255,0.04)';
-      ctx.fillRect(pane.dest.x, pane.dest.y, pane.dest.width, pane.dest.height);
+      ctx.fillRect(cell.x, cell.y, cell.width, cell.height);
       continue;
     }
     ctx.save();
     if (seam) clipForSeam(ctx, comp, pane);
+    /*
+     * THE MATTE BEHIND A PHOTOGRAPH THAT DOES NOT FILL ITS PANE.
+     *
+     * Eric chose the brand colour for this, over AI-extending the photograph:
+     * *"Nothing cropped. Nothing invented."* A before-and-after is evidence, so
+     * the space beside a fitted photograph is company livery rather than a
+     * guess at what the rest of the room looked like.
+     *
+     * Drawn for every pane, not only the inset ones. At zoom 1 the picture
+     * covers it completely and it costs one fillRect; the alternative is a
+     * branch that is wrong the moment a rounding error leaves a one-pixel seam
+     * along an edge.
+     */
+    ctx.fillStyle = brand.secondaryColor || brand.primaryColor || '#111111';
+    ctx.fillRect(cell.x, cell.y, cell.width, cell.height);
     ctx.drawImage(
       img,
       pane.source.x, pane.source.y, pane.source.width, pane.source.height,

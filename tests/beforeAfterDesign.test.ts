@@ -95,9 +95,16 @@ test('a placement scale never reaches zero, which would draw nothing', () => {
   assert.equal(cleanPlacement({ anchor: 'top-left', scale: 'wide' })!.scale, 0.2);
 });
 
-test('a framing zoom never drops below the covering crop', () => {
-  assert.equal(cleanFraming({ zoom: 0 })!.zoom, 1);
-  assert.equal(cleanFraming({ zoom: -4 })!.zoom, 1);
+test('a fitted framing survives the save that was built for it', () => {
+  /* The floor here was 1 until 2026-12-19, which would have stored every
+     zoomed-out design as a filled one and handed it back cropped. */
+  assert.equal(cleanFraming({ zoom: 0.37 })!.zoom, 0.37);
+  assert.equal(cleanFraming({ zoom: 0.05 })!.zoom, 0.05);
+});
+
+test('a framing zoom still refuses values that would draw nothing', () => {
+  assert.equal(cleanFraming({ zoom: 0 })!.zoom, 0.05);
+  assert.equal(cleanFraming({ zoom: -4 })!.zoom, 0.05);
   assert.equal(cleanFraming({ zoom: 99 })!.zoom, 8);
   assert.equal(cleanFraming({})!.zoom, 1);
 });

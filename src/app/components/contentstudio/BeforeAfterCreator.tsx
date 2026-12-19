@@ -30,7 +30,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  composeBeforeAfter, LAYOUTS, OUTPUT_SIZES, NO_FRAMING, MAX_ZOOM, type Framing,
+  composeBeforeAfter, LAYOUTS, OUTPUT_SIZES, NO_FRAMING, MAX_ZOOM,
+  containZoom, matchedFitFraming, type Framing,
   type BeforeAfterLayout, type BeforeAfterSize,
 } from '../../lib/beforeAfterLayout';
 import {
@@ -96,13 +97,23 @@ function brandFromCompany(): Brand {
 }
 
 /**
- * Is this photograph still framed the way the tool chose for it?
+ * Is this photograph at the plain fill crop — centred, unzoomed?
  *
  * Used to disable "Reset", so the control says whether there is anything to
- * undo rather than always offering it.
+ * undo rather than always offering it. Since 2026-12-19 the tool's own choice
+ * is a FITTED frame rather than this one, so a freshly opened design is
+ * normally not centred and Reset is live from the start — Reset means "back to
+ * filling the pane", which is a thing somebody may well want.
  */
 function isCentred(f: Framing): boolean {
   return f.zoom === 1 && f.offsetX === 0 && f.offsetY === 0;
+}
+
+/** Two framings that would draw identically. Floats, so not `===`. */
+function same(a: Framing, b: Framing): boolean {
+  return Math.abs(a.zoom - b.zoom) < 0.0005
+    && Math.abs(a.offsetX - b.offsetX) < 0.0005
+    && Math.abs(a.offsetY - b.offsetY) < 0.0005;
 }
 
 /**
@@ -118,21 +129,62 @@ function isCentred(f: Framing): boolean {
  * The axis with slack depends on the photograph AND the output size, so it is
  * passed in rather than guessed here.
  */
-function FramingRow({ label, framing, onChange, canMoveX = true, canMoveY = true }: {
+function FramingRow({ label, framing, onChange, canMoveX = true, canMoveY = true, fitZoom = 1 }: {
   label: string;
   framing: Framing;
   onChange: (f: Framing) => void;
   canMoveX?: boolean;
   canMoveY?: boolean;
+  /**
+   * The zoom at which this photograph fits its pane whole — the left end of the
+   * range, and 1 when the photograph already has the pane's shape.
+   *
+   * Eric, 2026-12-19: *"they are to zoomed in and i cant change it"*. The slider
+   * was `min={1}`, which is the fill crop, so every value it offered cropped in
+   * further. Passed in rather than computed here because the answer depends on
+   * the pane, which this row cannot see.
+   */
+  fitZoom?: number;
 }) {
   const set = (patch: Partial<Framing>) => onChange({ ...framing, ...patch });
+  const canFit = fitZoom < 0.999;
 
   return (
     <div style={{ marginTop: '10px' }}>
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium text-gray-300">{label}</span>
-        <span className="text-[11px] tabular-nums text-gray-500">
-          {framing.zoom.toFixed(2)}&times;
+        <span className="flex items-center gap-2">
+          {canFit && (
+            <>
+              {/* The two ends of the range, named, because "0.46×" means
+                  nothing and "Fit" means exactly what he asked for. */}
+              <button
+                onClick={() => set({ zoom: fitZoom })}
+                title="Show the whole photograph, with the brand colour filling the rest of the pane"
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                  framing.zoom <= fitZoom + 0.001
+                    ? 'bg-[#ea580c]/20 text-[#fdba74]'
+                    : 'text-gray-500 hover:text-gray-300'
+                }`}
+              >
+                Fit
+              </button>
+              <button
+                onClick={() => set({ zoom: 1 })}
+                title="Fill the pane edge to edge, cropping whatever does not fit"
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                  framing.zoom >= 0.999 && framing.zoom <= 1.001
+                    ? 'bg-[#ea580c]/20 text-[#fdba74]'
+                    : 'text-gray-500 hover:text-gray-300'
+                }`}
+              >
+                Fill
+              </button>
+            </>
+          )}
+          <span className="text-[11px] tabular-nums text-gray-500">
+            {framing.zoom.toFixed(2)}&times;
+          </span>
         </span>
       </div>
 
@@ -140,10 +192,10 @@ function FramingRow({ label, framing, onChange, canMoveX = true, canMoveY = true
         <span className="w-14 text-[11px] text-gray-500">Zoom</span>
         <input
           type="range"
-          min={1}
+          min={fitZoom}
           max={MAX_ZOOM}
-          step={0.05}
-          value={framing.zoom}
+          step={0.01}
+          value={Math.max(fitZoom, framing.zoom)}
           onChange={(e) => set({ zoom: Number(e.target.value) })}
           className="flex-1 accent-[#ea580c]"
         />
@@ -668,10 +720,90 @@ export default function BeforeAfterCreator() {
     const img = role === 'before' ? beforeImg : afterImg;
     const pane = composition.panes.find((p) => p.role === role);
     if (!img || !pane) return { x: false, y: false };
+    /*
+     * There are two kinds of room to move in, and only one of them used to
+     * count. A CROPPED axis has slack inside the photograph — the part the crop
+     * threw away. A MATTED axis has slack inside the pane — the brand-coloured
+     * space beside a fitted picture. Both are real: `fitInPane` applies the
+     * offset to whichever applies.
+     *
+     * Checking only the crop meant that fitting a photograph, which is the
+     * whole point of the 2026-12-19 change, greyed out the Across and Up
+     * sliders at the moment they started having somewhere to go.
+     */
+    const cell = pane.cell || pane.dest;
     return {
-      x: pane.source.width < img.naturalWidth,
-      y: pane.source.height < img.naturalHeight,
+      x: pane.source.width < img.naturalWidth || pane.dest.width < cell.width,
+      y: pane.source.height < img.naturalHeight || pane.dest.height < cell.height,
     };
+  }, [composition, beforeImg, afterImg]);
+
+  /**
+   * FIT BOTH PHOTOGRAPHS TO THE LAYOUT, AUTOMATICALLY, AND MATCH THEM.
+   *
+   * Eric, 2026-12-19: *"the before and after section needs an agent to build out
+   * the two pictures so they work with the layout"*, and when asked how: both
+   * framed automatically, *"matched to each other"*.
+   *
+   * WHY THIS IS NOT A MODEL CALL. `matchedFitFraming` is four numbers in and two
+   * framings out, and what Eric asked for — fits the layout, and the pair
+   * matches — is fully determined by them. A vision step could choose which part
+   * of a photograph deserves the frame, which is a genuinely different job; it
+   * could not improve on this one, and it would spend a call and a wait per
+   * picture to arrive at the same answer.
+   *
+   * IT STOPS THE MOMENT A SLIDER MOVES. `autoFramedRef` holds exactly what was
+   * last applied automatically; if either framing no longer matches it, somebody
+   * has taken over and this stays out of the way — including when they reach the
+   * Fit and Fill buttons, which is the same gesture by hand. Re-running on a
+   * layout or size change is the point: a story pane and a square pane need
+   * different zooms to show the same photograph whole.
+   */
+  const autoFramedRef = useRef<{ before: Framing; after: Framing } | null>(null);
+  useEffect(() => {
+    if (!beforeImg || !afterImg) return;
+    const bPane = composition.panes.find((p) => p.role === 'before');
+    const aPane = composition.panes.find((p) => p.role === 'after');
+    if (!bPane || !aPane) return;
+
+    const applied = autoFramedRef.current;
+    const stillAuto = !applied
+      ? (isCentred(beforeFraming) && isCentred(afterFraming))
+      : (same(beforeFraming, applied.before) && same(afterFraming, applied.after));
+    if (!stillAuto) return;
+
+    const bCell = bPane.cell || bPane.dest;
+    const aCell = aPane.cell || aPane.dest;
+    const next = matchedFitFraming(
+      { width: beforeImg.naturalWidth, height: beforeImg.naturalHeight },
+      { width: afterImg.naturalWidth, height: afterImg.naturalHeight },
+      { width: bCell.width, height: bCell.height },
+      { width: aCell.width, height: aCell.height },
+    );
+    if (same(beforeFraming, next.before) && same(afterFraming, next.after)) return;
+
+    autoFramedRef.current = next;
+    setBeforeFraming(next.before);
+    setAfterFraming(next.after);
+  }, [beforeImg, afterImg, composition, beforeFraming, afterFraming]);
+
+  /**
+   * The zoom at which this photograph fits its pane whole.
+   *
+   * From the pane's CELL rather than its `dest`: once a photograph is fitted,
+   * `dest` is the shrunken picture inside the pane, so measuring against it
+   * would move the floor every time the slider moved and the control would
+   * creep away under the finger.
+   */
+  const fitZoomOf = useCallback((role: 'before' | 'after') => {
+    const img = role === 'before' ? beforeImg : afterImg;
+    const pane = composition.panes.find((p) => p.role === role);
+    if (!img || !pane) return 1;
+    const cell = pane.cell || pane.dest;
+    return containZoom(
+      { width: img.naturalWidth, height: img.naturalHeight },
+      { width: cell.width, height: cell.height },
+    );
   }, [composition, beforeImg, afterImg]);
 
   /**
@@ -794,15 +926,23 @@ export default function BeforeAfterCreator() {
       if (kind !== 'before' && kind !== 'after') return;
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.08 : 1 / 1.08;
+      /*
+       * The floor is this photograph's fit point, not 1.
+       *
+       * Scrolling back on the picture is the first thing anybody tries when it
+       * looks too tight, and until 2026-12-19 it stopped dead at the fill crop
+       * — the same wall as the slider, reached by the more obvious gesture.
+       */
+      const floor = fitZoomOf(kind);
       const apply = (f: Framing): Framing => ({
         ...f,
-        zoom: Math.min(MAX_ZOOM, Math.max(1, f.zoom * factor)),
+        zoom: Math.min(MAX_ZOOM, Math.max(floor, f.zoom * factor)),
       });
       if (kind === 'before') setBeforeFraming(apply); else setAfterFraming(apply);
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
-  }, [ready, hitAt]);
+  }, [ready, hitAt, fitZoomOf]);
 
   const download = useCallback(async (format: 'png' | 'jpeg') => {
     const canvas = canvasRef.current;
@@ -1185,6 +1325,7 @@ export default function BeforeAfterCreator() {
                   onChange={setBeforeFraming}
                   canMoveX={slackOf('before').x}
                   canMoveY={slackOf('before').y}
+                  fitZoom={fitZoomOf('before')}
                 />
               )}
               {afterImg && (
@@ -1194,13 +1335,15 @@ export default function BeforeAfterCreator() {
                   onChange={setAfterFraming}
                   canMoveX={slackOf('after').x}
                   canMoveY={slackOf('after').y}
+                  fitZoom={fitZoomOf('after')}
                 />
               )}
 
               <p className="text-[11px] leading-relaxed text-gray-600" style={{ marginTop: '8px' }}>
-                Zoom reads less of the photograph, so the subject gets bigger. Across and Up
-                move the crop within what is left over — at 1× there is only room to move on the
-                long side.
+                <strong className="text-gray-400">Fit</strong> shows the whole photograph with
+                the brand colour filling the rest of the pane; <strong className="text-gray-400">Fill</strong>
+                covers the pane edge to edge and crops whatever does not fit. Above 1× the subject
+                gets bigger still. Across and Up move the picture within whatever space is left.
               </p>
             </div>
           )}

@@ -119,11 +119,28 @@ export function cleanPlacement(raw: any): CleanPlacement | null {
   };
 }
 
-/** `Framing` is `{ zoom, offsetX, offsetY }`; zoom is documented as never below 1. */
+/**
+ * `Framing` is `{ zoom, offsetX, offsetY }`.
+ *
+ * THE FLOOR WAS 1 AND THAT WAS WRONG BY 2026-12-19.
+ *
+ * It was written when zoom 1 — the crop that fills the pane — was genuinely the
+ * minimum the client could produce. Eric then found what that meant in practice:
+ * *"they are to zoomed in and i cant change it"*. Zooming out to fit the whole
+ * photograph inside its pane now goes down to `containZoom`, which is below 1
+ * and depends on the photograph and the pane, so it cannot be named here.
+ *
+ * Left at 1, this would have accepted a fitted design, stored it as a filled
+ * one, and handed it back cropped — losing the fix on the way through the save
+ * it was built for, and silently.
+ *
+ * 0.05 rather than 0 because a zoom of zero draws a picture with no area, and
+ * the client's own floor is always well above it.
+ */
 export function cleanFraming(raw: any): CleanFraming | null {
   if (!raw || typeof raw !== 'object') return null;
   return {
-    zoom: clamped(raw.zoom, 1, 8, 1),
+    zoom: clamped(raw.zoom, 0.05, 8, 1),
     offsetX: clamped(raw.offsetX, -1, 1, 0),
     offsetY: clamped(raw.offsetY, -1, 1, 0),
   };
