@@ -30,6 +30,8 @@ import { createClient } from "npm:@supabase/supabase-js@2.39.7";
 import { trustedRole } from "./trustedRole.ts";
 import { recordedAnthropic } from "./aiLedger.ts";
 import { fence, UNTRUSTED_PREAMBLE } from "./untrustedContent.ts";
+/* The one `data:` URI split, shared rather than copied — see `dataUri.ts`. */
+import { splitDataUri } from "./dataUri.ts";
 
 const app = new Hono();
 
@@ -69,11 +71,6 @@ app.use("*", requireStaff);
 
 const MAX_IMAGES = 8;
 const MAX_TEXT = 40_000;
-
-function splitDataUri(uri: string): { mediaType: string; base64: string } | null {
-  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec((uri || "").trim());
-  return m ? { mediaType: m[1].toLowerCase(), base64: m[2] } : null;
-}
 
 const SYSTEM = `You read subcontractor quotes for a construction company and line
 them up against the company's own scope of work.

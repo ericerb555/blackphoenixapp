@@ -938,7 +938,23 @@ noise.
 more.
 
 
-### A fresh browser makes the next signup an "owner" in its own UI
+### ~~A fresh browser makes the next signup an "owner" in its own UI~~ — FIXED, and this entry was stale
+
+> **`SignUp.tsx` reads `const accountType = 'customer';`** and has done for a
+> while — found on 2026-12-19 while picking this up as open work. The note
+> around it is thorough: no first-user question is asked, `/auth/signup`
+> hardcodes `client`, `Login.tsx` resets a locally elevated type anyway, and the
+> real owner profile is set deliberately by `initializeOwnerProfile.ts`.
+>
+> Recorded rather than deleted because the stale entry cost something: an entry
+> that quotes code which no longer exists reads as a live defect, and the next
+> session to pick it up spends its first moves discovering it is already done.
+> That is the second time in four days — `user_permissions` was a month stale.
+> **Verify an entry against the code before acting on it, and correct it when it
+> is done.**
+
+#### The original entry, kept
+
 `src/app/pages/SignUp.tsx` decides the account type from `localStorage`:
 
 ```js
@@ -1303,7 +1319,19 @@ routes only — not the property-manager ones — and pin both directions in
 
 ---
 
-## Four copies of `splitDataUri` (2026-11-21)
+## ~~Four copies of `splitDataUri`~~ — PAID OFF 2026-12-19
+
+> There is one now, in `dataUri.ts`, and `bid-intake`, `house-capture` and
+> `trash-estimator` import it. The reason the fourth was written instead of
+> replacing the three — route modules other sessions were actively editing, and
+> a mechanical change across three of them being a merge conflict for no
+> behavioural gain — was sound on the day and had expired a month later. The
+> copies matched `data:image/...` in the pattern; the shared one matches any
+> type and refuses a non-image, which is the same answer for every input a
+> caller can produce. `tests/oneDataUriSplit` holds the count at one and the
+> three imports in place.
+
+## The original entry, kept — 2026-11-21
 
 It is a six-line function that turns a `data:` URI into a media type and its
 base64, and every route that reads images has its own:

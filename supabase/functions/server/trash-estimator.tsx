@@ -83,6 +83,8 @@ import {
 } from "./estimatePortal.ts";
 import { notifyStaffInBackground } from "./staff-notifications.tsx";
 import { junkSchedulingGate, junkDepositPaid, JUNK_DEPOSIT_TERMS } from "./junkDeposit.ts";
+/* The one `data:` URI split, shared rather than copied — see `dataUri.ts`. */
+import { splitDataUri } from "./dataUri.ts";
 import {
   readSlotProposals, slotOfferRecord, findOfferedSlot, readSlotRequest,
   slotOfferMessage, prettyDay, prettyTime,
@@ -214,12 +216,6 @@ trashEstimatorRouter.use("*", async (c: any, next: any) => {
 });
 
 /** Split a data URI into the parts the SDK wants. Null if unusable. */
-function splitDataUri(uri: string): { mediaType: string; base64: string } | null {
-  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(String(uri || "").trim());
-  if (!m) return null;
-  return { mediaType: m[1].toLowerCase(), base64: m[2] };
-}
-
 /**
  * Keep the pictures when the browser could not.
  *

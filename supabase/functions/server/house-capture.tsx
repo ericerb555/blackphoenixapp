@@ -29,6 +29,8 @@ import { reserve, refund } from "./aiSpend.ts";
 import { beginAiCall, ledgerContextFor, recordedOpenAIFetch } from "./aiLedger.ts";
 import { assertAiAllowed } from "./aiKillSwitch.ts";
 import { imageModel } from "./imageModel.ts";
+/* The one `data:` URI split, shared rather than copied — see `dataUri.ts`. */
+import { splitDataUri } from "./dataUri.ts";
 
 const app = new Hono();
 
@@ -87,12 +89,6 @@ const reserveRead = (user: any, n: number) => reserve(user, "ai", n);
 const refundRead = (user: any, n: number) => refund(user, "ai", n);
 
 /** Split a data URI into the parts the APIs want. Returns null if unusable. */
-function splitDataUri(uri: string): { mediaType: string; base64: string } | null {
-  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec((uri || "").trim());
-  if (!m) return null;
-  return { mediaType: m[1].toLowerCase(), base64: m[2] };
-}
-
 function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
