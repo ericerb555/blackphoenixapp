@@ -49,17 +49,27 @@
  *   media_library_items      written by TWO screens, MediaLibraryManager and
  *                            PhotoImporter, so the race is the normal path
  *
- * Audited 2026-12-02 on Eric's "audit the saveDual keys". Deliberately NOT
- * included yet: `companies`, `bp_properties`, `hr_payroll` — each needs its own
- * screen taught to report deletions first, and five at once with nobody to
- * test them is how a quiet bug gets five times bigger. The settings objects
- * are not here at all: last-write-wins on those loses a field, not a record.
+ *   hr_payroll               money records with a lifecycle, so they also
+ *                            reconcile FORWARD ONLY — see `reconcilePayrollRow`
+ *   companies                a company record, and `deleteCompany` is the only
+ *                            path that removes one — it reports the id
+ *   bp_properties            a property. `PropertyRevenueHub` adds and updates
+ *                            and has NO delete path, checked rather than
+ *                            assumed, so absence is always a stale array here
+ *
+ * Audited 2026-12-02 on Eric's "audit the saveDual keys", and finished
+ * 2026-12-19 with the last two. They were held back because each needed its own
+ * screen taught to report deletions first, and five at once with nobody to test
+ * them is how a quiet bug gets five times bigger. The settings objects are not
+ * here at all: last-write-wins on those loses a field, not a record.
  */
 export const MERGED_LISTS = [
   'hr_employees',
   'customer_portal_clients',
   'media_library_items',
   'hr_payroll',
+  'companies',
+  'bp_properties',
 ] as const;
 
 /**

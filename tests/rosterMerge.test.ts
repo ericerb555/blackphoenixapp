@@ -32,12 +32,13 @@ test('only the roster keys, and nothing else', () => {
   assert.equal(isRosterKey('hr_employees_1a9f3ae4-0d46-4824-8d13-05c2193ca5e9'), true);
   assert.equal(isRosterKey('hr_employees'), true);
   /*
-   * This list keeps shrinking as more lists are protected — `hr_employees`
+   * This list kept shrinking as more lists were protected — `hr_employees`
    * first, then `customer_portal_clients` and `media_library_items`, then
-   * `hr_payroll`. Each removal was deliberate, and the full coverage test
-   * below is the one that says what IS merged.
+   * `hr_payroll`, and `companies` with `bp_properties` on 2026-12-19, which
+   * finished the audit. What is left is what should never be merged: a record
+   * that is not a list, a near-miss key name, and nothing at all.
    */
-  for (const key of ['quote:abc', 'hr_payrollX', 'companies', '', null, undefined]) {
+  for (const key of ['quote:abc', 'hr_payrollX', 'companiesX', '', null, undefined]) {
     assert.equal(isRosterKey(key as any), false, JSON.stringify(key));
   }
 });
@@ -299,15 +300,46 @@ test('EVERY MERGED LIST IS COVERED, and nothing else is', () => {
     assert.equal(isRosterKey(`${list}_1a9f3ae4-0d46-4824-8d13-05c2193ca5e9`), true, `${list} suffixed`);
   }
   /*
-   * Deliberately NOT yet: each needs its own screen taught to report
-   * deletions first. And never the settings objects — last-write-wins on one
-   * of those loses a field, not a record.
+   * `companies` and `bp_properties` JOINED on 2026-12-19, which finishes the
+   * audit. Never the settings objects — last-write-wins on one of those loses
+   * a field, not a record — and never a near-miss key name.
    */
-  for (const key of ['companies', 'bp_properties',
-    'service_area_settings_x', 'bp_pai_profile', 'company_data_backup',
-    'media_library', 'hr_employeesX']) {
+  for (const key of ['companies', 'companies_abc', 'bp_properties', 'bp_properties_abc']) {
+    assert.equal(isRosterKey(key), true, key);
+  }
+  for (const key of ['service_area_settings_x', 'bp_pai_profile', 'company_data_backup',
+    'media_library', 'hr_employeesX', 'companiesX', 'bp_propertiesX']) {
     assert.equal(isRosterKey(key), false, key);
   }
+});
+
+test('DELETING A COMPANY REPORTS THE ID, because the merge would keep it', () => {
+  /*
+   * `companies` is merged from 2026-12-19, so an absent row reads as "I never
+   * knew about it". `deleteCompany` is the only path that genuinely removes
+   * one, and only the client knows which it meant.
+   */
+  const store = readFileSync('src/app/lib/simpleCompanyStore.ts', 'utf8')
+    .split('\r\n').join('\n');
+  assert.match(store, /await saveCompanies\(filtered, userId, \[companyId\]\);/,
+    'the delete has to name what it removed');
+  assert.match(store, /saveDual\('companies', companies, removedIds\?\.length \? \{ removedIds \} : undefined\)/,
+    'and the save has to carry it');
+});
+
+test('a property cannot be deleted, so absence is always stale', () => {
+  /*
+   * `PropertyRevenueHub` adds (`saveProperties([...properties, np])`) and
+   * updates (`.map`) and has no delete path — checked, not assumed, the same
+   * way the portal clients were. If one appears, this list needs `removedIds`
+   * like the companies above.
+   */
+  const hub = readFileSync('src/app/pages/PropertyRevenueHub.tsx', 'utf8')
+    .split('\r\n').join('\n');
+  assert.ok(
+    !/saveProperties\(properties\.filter|removeProperty|deleteProperty/.test(hub),
+    'a delete path appeared — bp_properties now needs removedIds',
+  );
 });
 
 test('a customer portal client cannot be deleted, so absence is always stale', () => {

@@ -68,8 +68,21 @@ export async function getAllCompanies(userId?: string): Promise<Company[]> {
 /**
  * Save companies to database + localStorage
  */
-export async function saveCompanies(companies: Company[], userId?: string): Promise<void> {
-  await saveDual('companies', companies);
+/**
+ * `removedIds` because a merge cannot tell a deletion from a stale array.
+ *
+ * `companies` is merged at `/kv/set` from 2026-12-19 — a browser that loaded
+ * before a company existed can no longer take it off the list by saving. The
+ * cost of that protection is that an ABSENT row now reads as "I never knew
+ * about it" rather than "I removed it", so the one path that genuinely removes
+ * one has to say so. Only the client knows which it meant.
+ */
+export async function saveCompanies(
+  companies: Company[],
+  userId?: string,
+  removedIds?: string[],
+): Promise<void> {
+  await saveDual('companies', companies, removedIds?.length ? { removedIds } : undefined);
   console.log(`[CompanyStore] ✅ Saved ${companies.length} companies to database`);
 }
 
@@ -111,7 +124,8 @@ export async function updateCompany(companyId: string, updates: Partial<Company>
 export async function deleteCompany(companyId: string, userId?: string): Promise<Company[]> {
   const companies = await getAllCompanies(userId);
   const filtered = companies.filter(c => c.id !== companyId);
-  await saveCompanies(filtered, userId);
+  /* Named, or the merge keeps it: see `saveCompanies`. */
+  await saveCompanies(filtered, userId, [companyId]);
   return filtered;
 }
 

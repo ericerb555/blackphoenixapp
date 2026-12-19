@@ -2281,7 +2281,24 @@ when deleting an employee silently stopped working.
   refused. No removal list: nothing deletes a run, which is checked by a test
   that fails if `setPayroll` ever starts filtering.
 
-Still open: `companies` and `bp_properties`.
+### THE LAST TWO — 2026-12-19, the audit is finished
+
+- **`companies`** is merged, and `deleteCompany` now names what it removed.
+  That was the only path that deletes one, so it is also the only place that
+  needed teaching: `saveCompanies` takes `removedIds` and passes them through.
+- **`bp_properties`** is merged and needed no screen change — `PropertyRevenueHub`
+  adds and updates and has NO delete path, checked rather than assumed, the same
+  way the portal clients were. A test fails if one appears without a removal
+  list beside it.
+
+All six lists are protected now. The settings objects are deliberately still
+last-write-wins: losing a field off one of those is the ordinary cost of the
+pattern, and worth less than the machinery.
+
+**Still the right end state, and still not done:** per-person writes, so two
+people editing the same ROW cannot silently lose one of the edits. The merge
+makes that a lost field rather than a lost colleague, which was the point — but
+it is a tolerated nuisance, not an absence of the problem.
 
 **Why those three are not fixed here:** each needs its own screen taught to
 report deletions, and each is a live list. Doing them all at once with nobody
