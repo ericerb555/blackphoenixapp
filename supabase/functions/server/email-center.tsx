@@ -88,6 +88,17 @@ export async function logSentEmail(entry: {
   error?: string;
   /** The staff account that asked for it. Null for mail the platform sends itself. */
   sentBy?: string;
+  /**
+   * Resend's raw response body, which is where the message id is.
+   *
+   * The delivery webhook matches an event to a send BY that id — `recordMatches`
+   * in `resendDelivery.ts` reads exactly this field — so a row without it can
+   * never be told apart from one that bounced. The invite path learned this on
+   * 2026-12-02 after three invitations to one person produced three rows saying
+   * `sent` and no way to tell whether any arrived; this is the same fix in the
+   * other sender.
+   */
+  providerResponse?: string;
 }) {
   const sentAt = new Date().toISOString();
   const id = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -100,6 +111,10 @@ export async function logSentEmail(entry: {
     status: entry.status || 'sent',
     provider: entry.provider || 'resend',
     error: entry.error || null,
+    /* Trimmed to the same 500 as `staff_notification_log`, which is plenty for
+       `{"id":"..."}` and keeps one enormous provider error from being the
+       reason a prefix scan times out. */
+    providerResponse: entry.providerResponse ? String(entry.providerResponse).slice(0, 500) : null,
     /*
      * WHO ASKED. The log recorded the recipient and nothing about the sender,
      * so a message sent through the open /send route left no trace of who
@@ -353,6 +368,9 @@ export async function sendCompanyEmail(input: {
 
   let status: 'sent' | 'failed' = 'sent';
   let errorMsg: string | undefined;
+  /* Read on BOTH paths. The success body carries the message id, and reading it
+     only on failure is what made these rows unmatchable. */
+  let providerBody = '';
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -371,10 +389,10 @@ export async function sendCompanyEmail(input: {
           : {}),
       }),
     });
+    providerBody = await res.text().catch(() => '');
     if (!res.ok) {
       status = 'failed';
-      const e = await res.text();
-      errorMsg = `Resend responded ${res.status}: ${e}`;
+      errorMsg = `Resend responded ${res.status}: ${providerBody}`;
       console.error('[EmailCenter] Resend error:', errorMsg);
     }
   } catch (e) {
@@ -385,6 +403,7 @@ export async function sendCompanyEmail(input: {
 
   const logEntry = await logSentEmail({
     to: recipients, subject, html, templateKey, status, error: errorMsg, sentBy,
+    providerResponse: providerBody || undefined,
   });
 
   return status === 'sent' ? { ok: true, logEntry } : { ok: false, logEntry, error: errorMsg };

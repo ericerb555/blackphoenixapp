@@ -137,8 +137,12 @@ export function applyResendEvent(record: any, event: ResendEvent): any | null {
       state,
       at,
       ...(detail ? { detail } : {}),
-      /* Kept so a bounce can be read without cross-referencing the send. */
-      to: record?.recipients ?? null,
+      /*
+       * Kept so a bounce can be read without cross-referencing the send.
+       * `recipients` is what the notification log calls it and `to` is what the
+       * Email Center's log calls it — both are matched now, so both are read.
+       */
+      to: record?.recipients ?? record?.to ?? null,
     },
   };
 }

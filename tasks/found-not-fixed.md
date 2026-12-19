@@ -2156,7 +2156,36 @@ between a nuisance and a payroll error.
 every key it owns — `hr_payroll` is right beside the roster and has had no
 equivalent protection. Worth auditing which of those keys are lists that more
 than one person edits.
-## Invite emails are sent through a path that records nothing
+## Invite emails are sent through a path that records nothing — STEPS 2 AND 3 DONE, STEP 1 IS ERIC'S
+
+> **Step 2 was done on 2026-12-02** and this entry never said so. The invite
+> path reads Resend's response on the success path and calls
+> `recordProviderSend`, so invites land in the log the webhook scans — two
+> `portal_invite` rows are in production now. Found on 2026-12-19 while picking
+> this up as open work, which is the fifth stale entry this month.
+>
+> **Step 3 is done — 2026-12-19.** The Email Center had the IDENTICAL bug and
+> was not fixed alongside the invite: it read the provider's body only when the
+> send failed, so every `email_log:` row carried no message id and
+> `recordMatches` keys on exactly that. A delivery event for one of those sends
+> was answered "no matching send" and dropped, which from outside looks like the
+> webhook not working. It now keeps the body on both paths, the webhook scans
+> `email_log:` as well as `staff_notification_log:`, and the update goes back to
+> the key it came from — those keys are `{sentAt}_{id}`, so rebuilding one from
+> the row id would have written a second row and left the original saying
+> `sent`. A bounce reads the recipient from either shape.
+> `tests/emailCenterIsMatchable` holds all of it.
+>
+> **STEP 1 IS STILL OUTSTANDING AND IT IS NOT CODE.** The endpoint
+> `https://plzsvzwwcdopnawtiwzm.supabase.co/functions/v1/resend-webhooks` is
+> not registered in the Resend dashboard. Re-measured 2026-12-19: **79
+> notification rows, zero with a `delivery` block.** Until Eric registers it,
+> every send on both paths still records only "Resend's API answered 2xx" —
+> which, as the webhook handler's own comment says, "looks identical to one that
+> bounced". Both logs are now ready for the day it is registered, rather than
+> one.
+
+## The original entry, kept — found 2026-12-02
 
 Found 2026-12-02, chasing why Joshua Parson could not sign in. He was invited
 three times — 30 Nov, and twice on 2 Dec — and `invite_token:` shows all three

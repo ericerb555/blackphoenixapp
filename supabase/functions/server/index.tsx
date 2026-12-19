@@ -19556,14 +19556,42 @@ app.post('/make-server-3eae23a6/resend/webhook', async (c) => {
      * rows written before any of this existed, including the estimate alert
      * that prompted it. An index would only help rows written from now on.
      */
-    const rows = (await kv.getByPrefix('staff_notification_log:')) || [];
-    const match = (rows as any[]).find((r) => recordMatches(r, emailId));
-    if (!match) return c.json({ received: true, ignored: 'no matching send' });
+    /*
+     * BOTH LOGS, because this platform sends from two places.
+     *
+     * `staff_notification_log:` holds the alerts and, since 2026-12-02, the
+     * portal invites. `email_log:` holds everything the Email Center sends —
+     * which until 2026-12-19 threw the message id away on success, so its rows
+     * could not be matched at all. Scanning one of the two meant a delivery
+     * event for the other was answered "no matching send" and dropped, which
+     * reads exactly like the webhook not working.
+     *
+     * The prefix is carried alongside the row so the update goes back to the
+     * key it came from.
+     */
+    const scanned: Array<{ prefix: string; row: any }> = [];
+    for (const prefix of ['staff_notification_log:', 'email_log:']) {
+      for (const row of ((await kv.getByPrefix(prefix)) || []) as any[]) {
+        scanned.push({ prefix, row });
+      }
+    }
+    const hit = scanned.find(({ row }) => recordMatches(row, emailId));
+    if (!hit) return c.json({ received: true, ignored: 'no matching send' });
+    const match = hit.row;
 
     const updated = applyResendEvent(match, event);
     if (!updated) return c.json({ received: true, ignored: 'nothing to record' });
 
-    await kv.set(`staff_notification_log:${match.id}`, updated);
+    /*
+     * The key as it was stored. `email_log:` keys are `{sentAt}_{id}` rather
+     * than `{id}`, so rebuilding one from the row's id would write a SECOND row
+     * and leave the original untouched — the webhook would look like it worked
+     * and the log would still say `sent`.
+     */
+    const key = hit.prefix === 'email_log:'
+      ? `email_log:${match.sentAt}_${match.id}`
+      : `staff_notification_log:${match.id}`;
+    await kv.set(key, updated);
     console.log(`[resend-webhook] ${match.id} -> ${updated.status}`);
     return c.json({ received: true, state: updated.status });
   } catch (err: any) {
