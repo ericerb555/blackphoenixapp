@@ -35,6 +35,12 @@ import {
  * Re-exported so callers import the stop from one place, while the rules
  * themselves stay in a module `node --test` can load.
  */
+import {
+  budgetVerdict, budgetMonth, warnKey, stopReason, BUDGET_KEY,
+  DEFAULT_MONTHLY_BUDGET_CENTS, type BudgetVerdict,
+} from "./aiBudget.ts";
+import * as kv from "./kv_store.tsx";
+
 export { GLOBAL_SCOPE, AiStopped, CACHE_MS, type StopState };
 
 let cachedClient: any = null;
@@ -133,9 +139,139 @@ export async function stopFor(agent?: string): Promise<StopState | null> {
  * covering a route; an unhandled throw is loud and is caught by the handler's
  * existing error path.
  */
+/**
+ * WHAT THIS MONTH HAS COST, cached for a minute.
+ *
+ * Read from `ai_call_log`, which already records `cost_cents` per call, so the
+ * cap needs no accounting of its own — one aggregate rather than a second
+ * ledger that could disagree with the first.
+ *
+ * CACHED, and the window is the overshoot. A sixty-second cache means a runaway
+ * loop can spend for up to a minute past the budget before it is seen. At the
+ * dearest call this platform has ever made ($0.35) that is bounded by what one
+ * isolate can fire in a minute, and it is the price of not running an aggregate
+ * query before every single model call. Sixty seconds rather than the stop
+ * cache's fifteen because money moves more slowly than somebody pressing a
+ * button and expecting it to work.
+ */
+let spendSnapshot: { at: number; month: string; cents: number } | null = null;
+const SPEND_CACHE_MS = 60_000;
+
+async function monthSpendCents(month: string): Promise<number> {
+  const fresh = spendSnapshot
+    && spendSnapshot.month === month
+    && Date.now() - spendSnapshot.at < SPEND_CACHE_MS;
+  if (fresh) return spendSnapshot!.cents;
+
+  try {
+    const { data, error } = await admin()
+      .from('ai_call_log')
+      .select('cost_cents')
+      .gte('started_at', `${month}-01T00:00:00Z`);
+    if (error) throw new Error(error.message);
+    const cents = (data || []).reduce(
+      (sum: number, row: any) => sum + (Number(row?.cost_cents) || 0), 0,
+    );
+    spendSnapshot = { at: Date.now(), month, cents: Math.round(cents) };
+    return spendSnapshot.cents;
+  } catch (err: any) {
+    /*
+     * A LEDGER THAT CANNOT BE READ DOES NOT STOP THE BUSINESS.
+     *
+     * The alternative — fail closed — would mean one bad query takes every AI
+     * feature offline, which is a worse outcome than a minute of uncapped
+     * spend against a budget nobody has ever reached. It is logged loudly, and
+     * the cached figure is reused if there is one.
+     */
+    console.error(`[aiBudget] could not read this month's spend: ${err?.message || err}`);
+    return spendSnapshot?.month === month ? spendSnapshot.cents : 0;
+  }
+}
+
+/** The owner's figure, or the default. Zero means no cap — see `aiBudget.ts`. */
+async function budgetCents(): Promise<number> {
+  try {
+    const saved = await kv.get(BUDGET_KEY);
+    const n = Number((saved as any)?.cents ?? saved);
+    if (Number.isFinite(n) && n >= 0) return Math.round(n);
+  } catch { /* fall through to the default */ }
+  return DEFAULT_MONTHLY_BUDGET_CENTS;
+}
+
+/** Where the month stands, for the gate and for the dashboard. */
+export async function currentBudget(): Promise<BudgetVerdict & { month: string }> {
+  const month = budgetMonth();
+  const [spent, budget] = await Promise.all([monthSpendCents(month), budgetCents()]);
+  return { ...budgetVerdict(spent, budget), month };
+}
+
+/**
+ * Refuse to proceed if a stop applies. Call this before the model call.
+ *
+ * Throws rather than returning a verdict, so a caller cannot forget to check
+ * the result. A forgotten `if` is the way a safety control quietly stops
+ * covering a route; an unhandled throw is loud and is caught by the handler's
+ * existing error path.
+ *
+ * THE BUDGET IS CHECKED HERE, which is the whole reason it works: this is the
+ * one door every model call already goes through, so nothing has to be taught
+ * about the cap and nothing can be forgotten. Eric, 2026-12-20: "we have to
+ * have limits cost can not keep acumulationg".
+ */
 export async function assertAiAllowed(agent?: string): Promise<void> {
   const stop = await stopFor(agent);
   if (stop) throw new AiStopped(stop);
+
+  const verdict = await currentBudget();
+
+  if (verdict.state === 'stopped') {
+    /*
+     * Engage the EXISTING global stop rather than throwing a bespoke error.
+     *
+     * Two reasons. The dashboard, the agent list and the release route all
+     * already understand a stop, so the cap needs no screen of its own. And it
+     * persists: the next isolate, and the next request a minute later, see the
+     * same stop instead of each one re-discovering the overspend.
+     */
+    await engageStop('global', 'ai-budget', stopReason(verdict, verdict.month));
+    const engaged = await stopFor(agent);
+    throw new AiStopped(engaged ?? {
+      scope: 'global',
+      engagedBy: 'ai-budget',
+      reason: stopReason(verdict, verdict.month),
+      engagedAt: new Date().toISOString(),
+    } as StopState);
+  }
+
+  if (verdict.state === 'warn') {
+    /*
+     * Told once, and never in the way of the work: the notice is fired off
+     * without being awaited and its failure is swallowed, because a mail
+     * problem must not refuse a model call that is inside budget.
+     * `notifyStaff` dedupes on the key, so the thousandth call this month
+     * still sends one email.
+     */
+    void (async () => {
+      try {
+        const { notifyStaff } = await import('./staff-notifications.tsx');
+        await notifyStaff('payment', {
+          subject: `AI spend is at ${verdict.percent}% of the monthly budget`,
+          heading: 'AI spend is approaching the monthly cap',
+          note: 'Raise the budget in settings if this is expected work.',
+          smsRows: ['Spent this month'],
+          rows: [
+            ['Spent this month', `$${(verdict.spentCents / 100).toFixed(2)}`],
+            ['Budget', `$${(verdict.budgetCents / 100).toFixed(2)}`],
+            ['Left', `$${(verdict.remainingCents / 100).toFixed(2)}`],
+            ['What happens at 100%', 'AI work stops until the budget is raised or the stop is cleared.'],
+          ],
+          dedupeKey: warnKey(verdict.month),
+        });
+      } catch (err: any) {
+        console.error(`[aiBudget] could not send the 80% notice: ${err?.message || err}`);
+      }
+    })();
+  }
 }
 
 /** Everything currently engaged, for the dashboard. */
