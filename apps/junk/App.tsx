@@ -200,7 +200,7 @@ function Pricer({ session }: { session: Session | null }) {
         onSignIn={() => setSigningIn(true)}
         onDelete={() => setDeleting(true)}
       />
-      <Text style={s.kicker}>BLACK PHOENIX</Text>
+      <Brand />
       <Text style={s.h1}>What needs taking away?</Text>
       <Text style={s.p}>
         Photograph the pile from a few angles. More angles means a tighter price —
@@ -293,13 +293,42 @@ function Estimate({ estimate, onStartOver }: { estimate: JunkEstimate; onStartOv
   const lines = estimate.lines ?? [];
   const assumedCount = useMemo(() => lines.filter((l) => l.assumed).length, [lines]);
 
+  /*
+   * A PRICE OF NOTHING IS NOT A PRICE, AND MUST NOT BE SHOWN AS ONE.
+   *
+   * Eric, 2026-12-20, on the first real run: *"its saying the price is no
+   * good. it didnt give me a price"*. He was right, and the server was not
+   * wrong — the reader found nothing it could identify in the photograph, so
+   * it priced nothing and marked the job as needing a visit. The ledger row
+   * says it plainly: "0 items over 1 images, two passes".
+   *
+   * The fault was this screen rendering that as `$0 – $0`, which reads as a
+   * broken app rather than as "we could not see enough". A zero band is the
+   * one case where showing the number is worse than explaining it.
+   */
+  const priced = Number(estimate.cost?.high) > 0;
+
   return (
     <ScrollView style={s.body} contentContainerStyle={s.bodyContent}>
       <Text style={s.kicker}>YOUR ESTIMATE</Text>
-      <Text style={s.price}>
-        {dollars(estimate.cost.low)} – {dollars(estimate.cost.high)}
-      </Text>
-      <Text style={s.priceLikely}>Most likely {dollars(estimate.cost.likely)}</Text>
+
+      {priced ? (
+        <>
+          <Text style={s.price}>
+            {dollars(estimate.cost.low)} – {dollars(estimate.cost.high)}
+          </Text>
+          <Text style={s.priceLikely}>Most likely {dollars(estimate.cost.likely)}</Text>
+        </>
+      ) : (
+        <>
+          <Text style={s.priceNone}>We could not price this one</Text>
+          <Text style={s.p}>
+            {lines.length === 0
+              ? 'Nothing in the photographs could be made out well enough to put a figure on. More pictures, further back and better lit, usually fixes it — or we can come and look.'
+              : 'There was not enough in the photographs to put a firm figure on this.'}
+          </Text>
+        </>
+      )}
 
       {estimate.needsSiteVisit && (
         <View style={[s.note, { borderColor: theme.warn }]}>
@@ -319,7 +348,7 @@ function Estimate({ estimate, onStartOver }: { estimate: JunkEstimate; onStartOv
         <Stat label="Labour" value={`${amount(estimate.labourHours)} h`} />
       </View>
 
-      <Text style={s.h2}>How that is made up</Text>
+      {lines.length > 0 && <Text style={s.h2}>How that is made up</Text>}
       {lines.map((line, i) => (
         <View key={i} style={s.line}>
           <View style={s.lineTop}>
@@ -610,6 +639,32 @@ function DeleteAccountScreen({ onDone }: { onDone: () => void }) {
   );
 }
 
+/**
+ * The mark, the company, and what this app is.
+ *
+ * The phoenix is the same `adaptive-icon.png` the launcher uses — generated
+ * from the real logo by `scripts/make-icons.mjs`, orange on transparency, so
+ * it sits on the black ground without a plate behind it. Bundled rather than
+ * fetched: a header that waits on the network is a header that is empty for
+ * the first second of every launch, and this one is also the splash.
+ */
+function Brand() {
+  return (
+    <View style={s.brand}>
+      <Image
+        source={require('./assets/adaptive-icon.png')}
+        style={s.brandMark}
+        resizeMode="contain"
+        accessibilityIgnoresInvertColors
+      />
+      <View style={s.brandWords}>
+        <Text style={s.brandName}>BLACK PHOENIX BUILDS</Text>
+        <Text style={s.brandWhat}>Junk Estimator</Text>
+      </View>
+    </View>
+  );
+}
+
 /* ── small pieces ─────────────────────────────────────────────────────────── */
 
 function Button({ label, onPress, disabled, primary, big }: {
@@ -663,6 +718,11 @@ const s = StyleSheet.create({
   bodyContent: { padding: 20, paddingBottom: 48, gap: 12 },
 
   kicker: { color: theme.orange, fontSize: 12, fontWeight: '800', letterSpacing: 2 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 4 },
+  brandMark: { width: 52, height: 52 },
+  brandWords: { flexShrink: 1 },
+  brandName: { color: theme.orange, fontSize: 13, fontWeight: '800', letterSpacing: 1.5 },
+  brandWhat: { color: theme.text, fontSize: 20, fontWeight: '700', marginTop: 2 },
   h1: { color: theme.text, fontSize: 28, fontWeight: '800', marginBottom: 4 },
   h2: { color: theme.text, fontSize: 18, fontWeight: '700', marginTop: 16 },
   p: { color: theme.dim, fontSize: 15, lineHeight: 22 },
@@ -722,6 +782,8 @@ const s = StyleSheet.create({
 
   price: { color: theme.text, fontSize: 40, fontWeight: '800' },
   priceLikely: { color: theme.orange, fontSize: 16, fontWeight: '600' },
+  /* Smaller than a real figure on purpose — it is a sentence, not a number. */
+  priceNone: { color: theme.warn, fontSize: 24, fontWeight: '800', marginBottom: 4 },
 
   note: { borderLeftWidth: 3, paddingLeft: 12, paddingVertical: 8, marginTop: 14 },
   noteHead: { fontSize: 15, fontWeight: '700', marginBottom: 4 },
