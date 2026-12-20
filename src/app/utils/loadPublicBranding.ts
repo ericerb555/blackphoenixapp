@@ -1,11 +1,53 @@
 /**
- * Load Public Branding
- * Fetches company branding from server for public (unauthenticated) visitors
+ * BRANDING FOR PUBLIC VISITORS — now an adapter, not a second fetch.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * WHAT THIS FILE WAS, AND WHY IT NEVER WORKED
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * It has asked `GET /public/branding` for months. That route did not exist
+ * until 2026-12-20. Every call fell through its own `catch` to localStorage,
+ * which is device-specific — so the four screens that use it (the unified
+ * dashboard, the directory landing page, the deals strip, and the auto-sync)
+ * have been showing a logo only to whoever had uploaded one in that browser.
+ * Exactly the fault the route was built to end.
+ *
+ * It failed silently by design, which is why nobody found it: no logo looks
+ * identical to no logo uploaded.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * AND WHY IT STILL DID NOT WORK ONCE THE ROUTE EXISTED
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * Two reasons, both found from one production error row:
+ *
+ *   THE SHAPE DID NOT MATCH. The route answers
+ *   `{ success, branding: { logo, name, primaryColor } }`; this file read
+ *   `logo_url` / `logo_primary` off the top level. Both undefined, so it fell
+ *   through to localStorage again — a new route, consumed by nothing.
+ *
+ *   THE FIVE-SECOND TIMEOUT ABORTED IT. A cold edge-function boot can take
+ *   longer than five seconds, and this is on the first paint, which is exactly
+ *   when the isolate is most likely to be cold. `app_error_log` has the
+ *   evidence: two `AbortError` rows for `/public/branding` on one page load.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * SO THERE IS ONE LOADER NOW
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * `src/app/lib/publicBranding.ts` does the asking: one request per page shared
+ * by every caller through a kept promise, a localStorage cache for the first
+ * paint, and no timeout of its own — a browser's own network handling is
+ * better at this than a five-second guess.
+ *
+ * This file stays because four callers import it and read the SNAKE_CASE field
+ * names below. Rewriting them to the new shape would have been four more edits
+ * on live screens to no benefit; translating here is one. It is an adapter and
+ * nothing else — it must never grow a fetch again.
  */
+import { loadPublicBranding as loadOnce, type PublicBranding as Branding } from '../lib/publicBranding';
 
-import { publicAnonKey } from './supabase/info';
-import { API_BASE_URL } from '../lib/apiConfig';
-
+/** The legacy shape, which the four callers read. Unchanged on purpose. */
 export interface PublicBranding {
   company_name?: string;
   dbaName?: string;
@@ -20,71 +62,69 @@ export interface PublicBranding {
 }
 
 /**
- * Load branding from server's public endpoint
- * This works for both authenticated and unauthenticated users
+ * Every name each caller might read, filled from the one answer.
+ *
+ * `FeaturedDealsReels` reads `logo_url || logo_primary || logoPrimary` and
+ * `dbaName || company_name || businessName`; the others read their own
+ * subsets. Filling all of them costs nothing and means no caller has to know
+ * which spelling won.
  */
-export async function loadPublicBranding(): Promise<PublicBranding | null> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-
-    const response = await fetch(
-      `${API_BASE_URL}/make-server-3eae23a6/public/branding`,
-      {
-        headers: { 'Authorization': `Bearer ${publicAnonKey}` },
-        signal: controller.signal,
-      }
-    ).finally(() => clearTimeout(timer));
-
-    if (!response.ok) return null;
-
-    const branding = await response.json();
-    return branding;
-  } catch {
-    // Network unavailable or timed out — silent fallback, app uses defaults
-    return null;
-  }
+function toLegacy(branding: Branding): PublicBranding {
+  return {
+    company_name: branding.name || undefined,
+    dbaName: branding.name || undefined,
+    businessName: branding.name || undefined,
+    logo_url: branding.logo || undefined,
+    logo_primary: branding.logo || undefined,
+    logoPrimary: branding.logo || undefined,
+    primary_color: branding.primaryColor || undefined,
+    secondary_color: branding.secondaryColor || undefined,
+  };
 }
 
 /**
- * Load branding with fallback chain:
- * 1. Try server public endpoint (works across devices)
- * 2. Fall back to localStorage (device-specific)
+ * The server's answer, or null when it knows nothing.
+ *
+ * Null rather than an empty object, because `loadBrandingWithFallback` below
+ * treats null as "try localStorage" — and the shared loader returns brand
+ * DEFAULTS rather than null when it cannot reach the server, which would
+ * otherwise look like a real answer and suppress the fallback.
  */
+export async function loadPublicBranding(): Promise<PublicBranding | null> {
+  const branding = await loadOnce();
+  if (!branding.companyId && !branding.logo && !branding.name) return null;
+  return toLegacy(branding);
+}
+
 const isStorageUrl = (v: any) => typeof v === 'string' && v.startsWith('https://');
 
+/**
+ * Server first, then this browser's own copy.
+ *
+ * The fallback chain is unchanged — it was right, it was simply never reached
+ * by a working server call. A base64 logo from localStorage is still refused:
+ * it does not survive being shown on another device, and a broken image is
+ * worse than none.
+ */
 export async function loadBrandingWithFallback(): Promise<PublicBranding | null> {
-  // 1. Try server — only accepts real Storage URLs (base64 is stripped server-side)
   const serverBranding = await loadPublicBranding();
   const serverLogo = serverBranding?.logo_url || serverBranding?.logo_primary;
-  if (serverBranding && isStorageUrl(serverLogo)) {
-    console.log('✅ [loadBrandingWithFallback] Using server branding, logo:', serverLogo?.substring(0, 60));
-    return serverBranding;
-  }
+  if (serverBranding && isStorageUrl(serverLogo)) return serverBranding;
 
-  // 2. Fall back to localStorage — but only use it if it has a real Storage URL
-  // (never pass base64 blobs to <img> across devices — they don't transfer)
   try {
     const stored = localStorage.getItem('company_branding_profile');
     if (stored && stored !== 'undefined' && stored !== 'null') {
       const parsed = JSON.parse(stored);
       const localLogo = parsed?.logo_url || parsed?.logo_primary;
-      if (isStorageUrl(localLogo)) {
-        console.log('✅ [loadBrandingWithFallback] Using localStorage branding (Storage URL)');
-        return parsed;
-      }
-      // Has base64 — return the profile but with logo nulled out so no broken display
-      if (localLogo?.startsWith('data:')) {
-        console.log('⚠️ [loadBrandingWithFallback] localStorage logo is base64 — returning profile without logo');
+      if (isStorageUrl(localLogo)) return parsed;
+      /* A base64 blob: keep the name and colours, drop the logo. */
+      if (typeof localLogo === 'string' && localLogo.startsWith('data:')) {
         return { ...parsed, logo_url: undefined, logo_primary: undefined };
       }
     }
-  } catch (error) {
-    console.error('❌ [loadBrandingWithFallback] Error loading from localStorage:', error);
+  } catch {
+    /* A disabled or full storage box is not a reason to have no branding. */
   }
 
-  // 3. Return server branding without logo (company name / colors still useful)
-  if (serverBranding) return serverBranding;
-
-  return null;
+  return serverBranding ?? null;
 }

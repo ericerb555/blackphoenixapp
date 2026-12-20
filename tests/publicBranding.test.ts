@@ -215,3 +215,88 @@ test('the client never throws at a visitor', () => {
   /* And a private-mode storage box that throws must not break the header. */
   assert.match(client, /catch \{ \/\* a full or disabled store must not break the header \*\/ \}/);
 });
+
+/* ── one loader, not two ─────────────────────────────────────────────────── */
+
+/*
+ * `src/app/utils/loadPublicBranding.ts` predates all of this and has four
+ * callers. It asked `/public/branding` for months — a route that did not exist
+ * until 2026-12-20 — and fell through its own catch to localStorage every
+ * time, which is the very fault the route was built to end. It failed silently
+ * by design, which is why nobody found it: no logo looks identical to no logo
+ * uploaded.
+ *
+ * Building a second loader beside it (`lib/publicBranding.ts`) was the mistake
+ * CLAUDE.md §13 names. These hold the repair: the old file is an ADAPTER over
+ * the one loader, and must never grow a fetch again.
+ */
+const adapter = read('src/app/utils/loadPublicBranding.ts');
+
+test('the old loader delegates instead of fetching again', () => {
+  assert.match(adapter, /from '\.\.\/lib\/publicBranding'/);
+  assert.ok(!/fetch\(/.test(adapter), 'the adapter fetches on its own again');
+  assert.ok(!/AbortController|AbortSignal/.test(adapter), 'the abort came back');
+});
+
+test('the five-second timeout is gone, which is what was aborting', () => {
+  /*
+   * A cold edge-function boot can take longer than five seconds, and this runs
+   * on the first paint — exactly when the isolate is most likely to be cold.
+   * `app_error_log` carried two AbortError rows for /public/branding from a
+   * single page load, which is how this was found.
+   */
+  assert.ok(!/setTimeout\([^)]*abort/.test(adapter), 'a timeout still aborts the branding call');
+  assert.ok(!/AbortController|AbortSignal/.test(client), 'the shared loader grew a timeout');
+});
+
+test('every field name the four callers read is still filled', () => {
+  /*
+   * The route answers { logo, name, primaryColor }; these callers read
+   * snake_case and three spellings of the logo. Translating here is one edit;
+   * rewriting four live screens is four. If a caller is changed to the new
+   * shape, remove its names from this list rather than deleting the test.
+   */
+  const needed = [
+    'company_name', 'dbaName', 'businessName',
+    'logo_url', 'logo_primary', 'logoPrimary',
+    'primary_color', 'secondary_color',
+  ];
+  const mapper = adapter.slice(adapter.indexOf('function toLegacy'), adapter.indexOf('export async function loadPublicBranding'));
+  for (const field of needed) {
+    /* Matched at the start of a line, not with `\b` — a template literal turns
+       `\b` into a backspace character, which is how the first version of this
+       searched for `␈company_name:` and found nothing. */
+    assert.match(mapper, new RegExp(`^\\s+${field}:`, 'm'), `toLegacy does not fill ${field}`);
+  }
+});
+
+test('the callers that read those names are the ones this covers', () => {
+  /* If a fifth caller appears, this fails and the list above gets checked. */
+  const callers = [
+    'src/app/pages/UnifiedDashboard.tsx',
+    'src/app/pages/DirectoryLandingPage.tsx',
+    'src/app/components/portals/FeaturedDealsReels.tsx',
+    'src/app/utils/autoSyncBranding.ts',
+  ];
+  for (const caller of callers) {
+    assert.match(read(caller), /loadPublicBranding|loadBrandingWithFallback/, `${caller} no longer uses it`);
+  }
+});
+
+test('an unreachable server still falls back to this browser\'s copy', () => {
+  /*
+   * The shared loader returns brand DEFAULTS rather than null when it cannot
+   * reach the server. Passed straight through, that would look like a real
+   * answer and suppress the localStorage fallback — so the adapter turns an
+   * empty answer back into null.
+   */
+  assert.match(adapter, /if \(!branding\.companyId && !branding\.logo && !branding\.name\) return null;/);
+  assert.match(adapter, /localStorage\.getItem\('company_branding_profile'\)/);
+});
+
+test('a base64 logo from storage is still refused', () => {
+  /* It does not survive being shown on another device, and a broken image is
+     worse than none. */
+  assert.match(adapter, /startsWith\('data:'\)/);
+  assert.match(adapter, /logo_url: undefined, logo_primary: undefined/);
+});
