@@ -6,7 +6,7 @@ import { Shield, Home } from 'lucide-react';
 
 const COMPANY = 'Black Phoenix Builds';
 const CONTACT_EMAIL = 'privacy@blackphoenixbuilds.com';
-const LAST_UPDATED = 'November 14, 2026';
+const LAST_UPDATED = 'December 20, 2026';
 
 interface PrivacyPolicyProps {
   onNavigate?: (page: string) => void;
@@ -176,6 +176,67 @@ export default function PrivacyPolicy({ onNavigate }: PrivacyPolicyProps) {
             </ul>
           </section>
 
+          {/*
+            THE PHONE APP.
+
+            Added 2026-12-20, when the junk pricer shipped as a native app for
+            iOS and Android. Apple requires a policy at a public URL that
+            describes what the app itself collects, and "the website policy
+            probably covers it" is not an answer when the app has a camera, a
+            sign-in and a permission prompt the website does not.
+
+            Everything claimed here is enforced by tests in
+            `tests/junkAppIsNotASecondPricer.test.ts`, which is what keeps this
+            section from becoming a description of an older version.
+          */}
+          <section>
+            <h2 className="text-lg font-semibold text-white mb-2">
+              3b. The Black Phoenix Junk App
+            </h2>
+            <p>
+              Our junk removal pricer is also an app for iPhone and Android.
+              Section 3a above applies to it in full — here is what is specific
+              to the app.
+            </p>
+            <ul className="list-disc pl-5 space-y-1.5 mt-2">
+              <li>
+                <strong className="text-white">Location and camera details are
+                removed before anything is sent.</strong> The app re-encodes
+                every photograph on your phone before it leaves, which strips
+                the hidden information the original file carried — including
+                any GPS coordinates recording where it was taken. We never
+                receive it.
+              </li>
+              <li>
+                <strong className="text-white">The app never asks for your
+                location.</strong> There is no location permission, and no
+                location is read from the device. If you type a ZIP code we use
+                it to work out how far the truck is driving, and for nothing
+                else.
+              </li>
+              <li>
+                <strong className="text-white">The camera and photo library are
+                used only when you tap for them.</strong> Permission is asked
+                for at that moment, not when the app starts, and refusing it
+                stops nothing except that one button.
+              </li>
+              <li>
+                <strong className="text-white">You do not need an account.</strong>{' '}
+                You can get a price without signing in. Signing in keeps your
+                estimates and applies the account discount; that is the only
+                difference.
+              </li>
+              <li>
+                <strong className="text-white">There is no tracking,
+                advertising or analytics in the app.</strong> Nothing in it
+                follows you across other companies' apps or websites, there is
+                no advertising identifier, and no third-party analytics
+                software is included. That is why the app does not ask for
+                permission to track you.
+              </li>
+            </ul>
+          </section>
+
           <section>
             <h2 className="text-lg font-semibold text-white mb-2">4. Data Security</h2>
             <p>
@@ -194,6 +255,55 @@ export default function PrivacyPolicy({ onNavigate }: PrivacyPolicyProps) {
               <li>
                 Depending on your location, you may have additional rights under laws such as
                 the GDPR or CCPA. To exercise any right, contact us using the details below.
+              </li>
+            </ul>
+          </section>
+
+          {/*
+            HOW LONG, AND HOW TO BE RID OF IT.
+
+            The policy promised a right to deletion in section 5 and never said
+            what deletion meant, how long anything was kept, or what survives
+            it. Apple requires an account made in an app to be deletable from
+            inside that app (guideline 5.1.1(v)), and a person reading this
+            deserves the same answer whichever door they came in through.
+          */}
+          <section>
+            <h2 className="text-lg font-semibold text-white mb-2">
+              5a. How Long We Keep Things, and How to Delete Your Account
+            </h2>
+            <ul className="list-disc pl-5 space-y-1.5">
+              <li>
+                <strong className="text-white">Estimates and their
+                photographs</strong> are kept for as long as the estimate could
+                still be acted on or questioned, and with any job that came out
+                of it, because they are the record of how the price was
+                reached.
+              </li>
+              <li>
+                <strong className="text-white">Your account</strong> is kept
+                until you delete it.
+              </li>
+              <li>
+                <strong className="text-white">Deleting your account.</strong>{' '}
+                In the Black Phoenix Junk app, open the account menu and choose
+                Delete account. On the website, or if you would rather not use
+                the app, email us at {CONTACT_EMAIL} and we will do it. Either
+                way we will tell you when it is done.
+              </li>
+              <li>
+                <strong className="text-white">What deletion removes.</strong>{' '}
+                Your sign-in, your contact details, and the estimates and
+                photographs attached to your account.
+              </li>
+              <li>
+                <strong className="text-white">What survives it, and why.</strong>{' '}
+                Records of work we actually carried out and money that changed
+                hands — invoices, payments, signed agreements — are kept because
+                tax and accounting law requires it, and because they are the
+                record of an agreement between us. They are no longer linked to
+                a sign-in you can use. If you ask, we will tell you exactly what
+                was kept.
               </li>
             </ul>
           </section>

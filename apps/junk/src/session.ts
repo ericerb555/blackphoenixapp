@@ -140,6 +140,67 @@ export function onSessionChange(handler: (session: Session | null) => void): () 
 /** Where the server is, re-exported so the screen imports one module. */
 export { functionsUrl };
 
+/* ── deleting the account, which Apple requires to be possible here ──────── */
+
+const SLUG = 'make-server-3eae23a6';
+
+export interface DeletionPreview {
+  email?: string;
+  willDelete: number;
+  willKeep: number;
+  /** Already written for a person to read. Show them as they come. */
+  lines: string[];
+  confirmationWord: string;
+}
+
+async function authed(path: string, init: RequestInit = {}): Promise<any> {
+  const session = await currentSession();
+  if (!session) throw new Error('Sign in first.');
+  const res = await fetch(`${functionsUrl()}/${SLUG}${path}`, {
+    ...init,
+    headers: {
+      ...(init.headers || {}),
+      'Content-Type': 'application/json',
+      apikey: anonKey!,
+      Authorization: `Bearer ${session.access_token}`,
+    },
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || `That did not go through (${res.status}).`);
+  }
+  return data;
+}
+
+/**
+ * What would go, and what would stay — BEFORE anything happens.
+ *
+ * Nobody should press a button marked "delete everything" without being shown
+ * what everything is. The server works it out; this app does not guess, and
+ * must not summarise it into something shorter.
+ */
+export async function deletionPreview(): Promise<DeletionPreview> {
+  const data = await authed('/account/deletion-preview');
+  return {
+    email: data.email,
+    willDelete: Number(data.willDelete) || 0,
+    willKeep: Number(data.willKeep) || 0,
+    lines: Array.isArray(data.lines) ? data.lines : [],
+    confirmationWord: String(data.confirmationWord || 'DELETE'),
+  };
+}
+
+/** Irreversible. The confirmation word has to be typed, not a checkbox. */
+export async function deleteAccount(confirm: string): Promise<void> {
+  await authed('/account/delete', {
+    method: 'POST',
+    body: JSON.stringify({ confirm }),
+  });
+  /* The sign-in no longer exists; clear the stored session so the app does not
+     keep trying to refresh a token for an account that is gone. */
+  await supabase?.auth.signOut().catch(() => {});
+}
+
 function friendly(message: string): string {
   const text = message.toLowerCase();
   if (text.includes('invalid login credentials')) {

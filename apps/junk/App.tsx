@@ -45,6 +45,7 @@ import { apiConfig, isConfigured, CONFIG_KEYS } from './src/config';
 import { takePhoto, pickPhotos, roomLeft, PermissionRefused, type Shot } from './src/photos';
 import {
   currentSession, onSessionChange, followAppState, signIn, signUp, signOut,
+  deletionPreview, deleteAccount, type DeletionPreview,
 } from './src/session';
 import { theme, dollars, amount } from './src/theme';
 
@@ -112,6 +113,7 @@ function Pricer({ session }: { session: Session | null }) {
   const [scope, setScope] = useState('');
   const [zip, setZip] = useState('');
   const [signingIn, setSigningIn] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   /* Their name is already known once they have signed in; typing it again is
      a question we have the answer to. They can still change it. */
   const [signedName, setSignedName] = useState('');
@@ -187,9 +189,17 @@ function Pricer({ session }: { session: Session | null }) {
     return <SignInScreen onDone={() => setSigningIn(false)} />;
   }
 
+  if (deleting) {
+    return <DeleteAccountScreen onDone={() => setDeleting(false)} />;
+  }
+
   return (
     <ScrollView style={s.body} contentContainerStyle={s.bodyContent} keyboardShouldPersistTaps="handled">
-      <AccountBar session={session} onSignIn={() => setSigningIn(true)} />
+      <AccountBar
+        session={session}
+        onSignIn={() => setSigningIn(true)}
+        onDelete={() => setDeleting(true)}
+      />
       <Text style={s.kicker}>BLACK PHOENIX</Text>
       <Text style={s.h1}>What needs taking away?</Text>
       <Text style={s.p}>
@@ -377,15 +387,27 @@ function Estimate({ estimate, onStartOver }: { estimate: JunkEstimate; onStartOv
  * *"anyone can try the pricer"*. The discount is the reason to sign in, so it
  * is the thing the line says.
  */
-function AccountBar({ session, onSignIn }: { session: Session | null; onSignIn: () => void }) {
+function AccountBar({ session, onSignIn, onDelete }: {
+  session: Session | null; onSignIn: () => void; onDelete: () => void;
+}) {
   if (session) {
     return (
-      <View style={s.account}>
-        <Text style={s.accountText} numberOfLines={1}>
-          Signed in as {session.user.email}
-        </Text>
-        <Pressable onPress={signOut} hitSlop={8}>
-          <Text style={s.accountAction}>Sign out</Text>
+      <View>
+        <View style={s.account}>
+          <Text style={s.accountText} numberOfLines={1}>
+            Signed in as {session.user.email}
+          </Text>
+          <Pressable onPress={signOut} hitSlop={8}>
+            <Text style={s.accountAction}>Sign out</Text>
+          </Pressable>
+        </View>
+        {/*
+          Apple 5.1.1(v): an account made in the app has to be deletable in the
+          app. Plainly reachable rather than buried — but quiet, and never
+          next to Sign out where a thumb would find it by accident.
+        */}
+        <Pressable onPress={onDelete} hitSlop={8} style={s.deleteRow}>
+          <Text style={s.deleteLink}>Delete my account</Text>
         </Pressable>
       </View>
     );
@@ -489,6 +511,105 @@ function SignInScreen({ onDone }: { onDone: () => void }) {
   );
 }
 
+/**
+ * DELETING THE ACCOUNT — shown in full before it is possible to agree to.
+ *
+ * The server works out what would go and what would stay and says it in
+ * sentences; this screen shows them as they came. Summarising them here would
+ * be this app deciding what a person needs to know about their own data, and
+ * it would drift from what the server actually does the first time either
+ * changed.
+ *
+ * The confirmation is a typed word rather than a second button, because a
+ * second button is one more thing a thumb does without reading.
+ */
+function DeleteAccountScreen({ onDone }: { onDone: () => void }) {
+  const [preview, setPreview] = useState<DeletionPreview | null>(null);
+  const [typed, setTyped] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    deletionPreview()
+      .then((found) => { if (alive) setPreview(found); })
+      .catch((err: any) => { if (alive) setProblem(err?.message || 'Could not check your account.'); });
+    return () => { alive = false; };
+  }, []);
+
+  const go = async () => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await deleteAccount(typed);
+      setDone(true);
+    } catch (err: any) {
+      setProblem(err?.message || 'That did not go through.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (done) {
+    return (
+      <ScrollView style={s.body} contentContainerStyle={s.bodyContent}>
+        <Text style={s.h1}>Your account is gone</Text>
+        <Text style={s.p}>
+          Your sign-in, your contact details and the estimates attached to them
+          have been removed. You can still use the pricer without an account.
+        </Text>
+        <Button label="Back to pricing" onPress={onDone} primary big />
+      </ScrollView>
+    );
+  }
+
+  const word = preview?.confirmationWord ?? 'DELETE';
+  const ready = !busy && typed.trim().toUpperCase() === word;
+
+  return (
+    <ScrollView style={s.body} contentContainerStyle={s.bodyContent} keyboardShouldPersistTaps="handled">
+      <Text style={s.h1}>Delete your account</Text>
+
+      {!preview && !problem && <ActivityIndicator color={theme.orange} />}
+
+      {preview && (
+        <View style={[s.note, { borderColor: theme.bad }]}>
+          {preview.lines.map((line, i) => (
+            <Text key={i} style={[s.noteLine, { marginBottom: 6 }]}>{line}</Text>
+          ))}
+        </View>
+      )}
+
+      {preview && (
+        <Field
+          label={`Type ${word} to confirm`}
+          placeholder={word}
+          value={typed}
+          onChangeText={setTyped}
+          autoCapitalize="characters"
+          autoCorrect={false}
+        />
+      )}
+
+      {problem && <Text style={s.problem}>{problem}</Text>}
+
+      {preview && (
+        <Button
+          label={busy ? 'Deleting…' : 'Delete my account'}
+          onPress={go}
+          disabled={!ready}
+          primary
+          big
+        />
+      )}
+      {busy && <ActivityIndicator color={theme.orange} style={{ marginTop: 12 }} />}
+
+      <Button label="Keep my account" onPress={onDone} />
+    </ScrollView>
+  );
+}
+
 /* ── small pieces ─────────────────────────────────────────────────────────── */
 
 function Button({ label, onPress, disabled, primary, big }: {
@@ -560,6 +681,8 @@ const s = StyleSheet.create({
   accountText: { color: theme.dim, fontSize: 13, flexShrink: 1 },
   accountAction: { color: theme.orange, fontSize: 14, fontWeight: '700' },
   link: { color: theme.orange, fontSize: 15, fontWeight: '600', marginTop: 16, textAlign: 'center' },
+  deleteRow: { alignSelf: 'flex-start', paddingBottom: 10 },
+  deleteLink: { color: theme.dim, fontSize: 12, textDecorationLine: 'underline' },
 
   row: { flexDirection: 'row', gap: 10, marginTop: 8 },
   btn: { borderRadius: 10, paddingVertical: 14, paddingHorizontal: 16, flexGrow: 1, alignItems: 'center' },

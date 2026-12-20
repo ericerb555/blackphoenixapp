@@ -124,19 +124,29 @@ policy must cover, in plain words:
 
 ---
 
-## A blocker that is not a privacy question but will fail review
+## Account deletion — Apple 5.1.1(v), and it is built
 
-**Apple guideline 5.1.1(v): an app that lets somebody create an account must
-let them delete it from inside the app.** Not an email request — a control in
-the app.
+**An app that lets somebody create an account must let them delete it from
+inside the app.** Not an email request — a control in the app. It is there:
+*Delete my account*, under the account line, once signed in.
 
-The app now has sign-up, and there is no account-deletion route on the server:
-nothing matches `delete-account`, `deleteAccount` or `account/delete` anywhere
-in `supabase/functions/server`. As it stands this is a rejection.
+What happens, and what to say if review asks:
 
-It needs building deliberately rather than quickly, because it deletes real
-customer data: what happens to estimates that became work requests, to jobs
-with money against them, and to the photographs in the bucket are Eric's
-decisions, not defaults. Worth noting that Apple accepts a deletion that
-preserves records it would be unlawful or commercially necessary to destroy,
-as long as the account itself goes and the person is told what is kept and why.
+- The person is shown **exactly what will go and what will stay before they can
+  agree to it** — the server works it out and says it in sentences, and the app
+  shows them unedited.
+- Confirmation is the word **DELETE**, typed. Not a second button.
+- **Deleted:** the sign-in, the contact details, every estimate that was only
+  ever a price, and the photographs in the private bucket.
+- **Kept, with the person taken out of it:** anything money moved against, was
+  invoiced, was scheduled as work, or was signed. Apple accepts a deletion that
+  preserves records it would be unlawful or commercially necessary to destroy,
+  as long as the account goes and the person is told what is kept and why —
+  which is what the preview says, in those words.
+- **Staff accounts are refused** and have to be removed by a person: an owner
+  deleting themselves from a phone would lock the business out of its own
+  platform.
+
+`supabase/functions/server/accountDeletion.ts` holds the rules,
+`tests/accountDeletion.test.ts` holds them to it, and §5a of the published
+policy says the same thing to customers.

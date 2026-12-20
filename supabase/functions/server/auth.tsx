@@ -17,6 +17,10 @@ import { putIntoCrmSafely } from "./crmContacts.ts";
 /* The one source of authority — see `trustedRole.ts`. Read here so the role
    this server REPORTS is the role it enforces. */
 import { trustedRole } from "./trustedRole.ts";
+import {
+  mayDeleteOwnAccount, confirmationIsRight, planFor, planInWords,
+  anonymised, CONFIRMATION_WORD,
+} from "./accountDeletion.ts";
 /* Claiming a job writes through the single work-request writer, so the index,
    the legacy array and the table all move together. */
 import { persistWorkRequest } from "./workRequests.ts";
@@ -996,5 +1000,180 @@ authRouter.post("/make-server-3eae23a6/auth/complete-onboarding", async (c) => {
  * is `/reset-password?token=…`, which is exactly what ResetPassword.tsx reads.
  * Deleting these two is what lets that run.
  */
+
+/**
+ * DELETING YOUR OWN ACCOUNT.
+ *
+ * Apple guideline 5.1.1(v): an app that lets somebody create an account must
+ * let them delete it from inside the app, not by emailing a request. The junk
+ * app has sign-up, so without this pair it is a rejection.
+ *
+ * The rules are in `accountDeletion.ts` and are tested without a database.
+ * These two handlers are the only things that write.
+ *
+ * THERE IS NO PARAMETER FOR WHOSE ACCOUNT. The id comes from the caller's own
+ * token and from nowhere else, so asking for somebody else's is not a check
+ * that could be got wrong — it is a request that cannot be expressed.
+ */
+async function callerFromToken(c: any) {
+  const authHeader = c.req.header("Authorization");
+  if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
+  const { data: { user } } = await getSupabaseAdmin().auth.getUser(authHeader.substring(7));
+  return user ?? null;
+}
+
+/** Everything this account owns, by the two ways an estimate records a person. */
+async function estimatesOwnedBy(user: any): Promise<any[]> {
+  const all = await kv.getByPrefix("estimate:").catch(() => []);
+  const email = String(user?.email || "").toLowerCase();
+  return (all as any[]).filter((record) => {
+    if (record?.userId && record.userId === user.id) return true;
+    /*
+     * An estimate priced before signing in carries the email and no id, and it
+     * is still theirs. Matched lower-cased because that is how the estimate
+     * stores it and how people type it.
+     */
+    return Boolean(email) && String(record?.customerEmail || "").toLowerCase() === email;
+  });
+}
+
+authRouter.get("/make-server-3eae23a6/account/deletion-preview", async (c) => {
+  try {
+    const user = await callerFromToken(c);
+    if (!user) return c.json({ success: false, error: "Sign in required." }, 401);
+
+    const verdict = mayDeleteOwnAccount(trustedRole(user));
+    /*
+     * Narrowed by hand. This server config runs with strictNullChecks off,
+     * which switches off discriminated-union narrowing on a boolean — so
+     * `verdict.reason` does not typecheck inside `if (!verdict.allowed)` even
+     * though that is exactly where the reason exists. Same workaround, and the
+     * same reason, as the notes in aiSpend.ts and trash-estimator.tsx.
+     */
+    if (!verdict.allowed) {
+      return c.json({ success: false, error: (verdict as { reason?: string }).reason }, 403);
+    }
+
+    const plan = planFor(user.id, await estimatesOwnedBy(user));
+    return c.json({
+      success: true,
+      email: user.email,
+      willDelete: plan.deleting.length,
+      willKeep: plan.retaining.length,
+      lines: planInWords(plan),
+      confirmationWord: CONFIRMATION_WORD,
+    });
+  } catch (err: any) {
+    console.error(`[account-deletion] preview failed: ${err?.message || err}`);
+    return c.json({ success: false, error: "Could not work out what would be deleted." }, 500);
+  }
+});
+
+authRouter.post("/make-server-3eae23a6/account/delete", async (c) => {
+  const user = await callerFromToken(c);
+  if (!user) return c.json({ success: false, error: "Sign in required." }, 401);
+
+  const verdict = mayDeleteOwnAccount(trustedRole(user));
+  /* Narrowed by hand; see the note on the preview route above. */
+  if (!verdict.allowed) {
+    return c.json({ success: false, error: (verdict as { reason?: string }).reason }, 403);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  if (!confirmationIsRight(body?.confirm)) {
+    return c.json({
+      success: false,
+      error: `Type ${CONFIRMATION_WORD} to confirm.`,
+    }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  const plan = planFor(user.id, await estimatesOwnedBy(user));
+  const admin = getSupabaseAdmin();
+  const trouble: string[] = [];
+
+  /*
+   * ORDER MATTERS, AND IT IS DATA BEFORE IDENTITY.
+   *
+   * The sign-in goes LAST. If something fails half way through, the account
+   * still exists and the person can press the button again — the steps are
+   * each safe to repeat. Delete the sign-in first and a failure afterwards
+   * leaves data belonging to an account nobody can authenticate as, which
+   * nobody can then ask to have removed.
+   */
+
+  /* 1. The photographs. A reference to a file that is gone is worse than none. */
+  try {
+    const bucket = admin.storage.from("project-photos");
+    const { data: files } = await bucket.list(user.id, { limit: 1000 });
+    const paths = (files || []).flatMap((f: any) =>
+      f?.name ? [`${user.id}/${f.name}`] : []);
+    /* `list` is one level deep; the uploads sit in a `trash-estimate` folder. */
+    const { data: inner } = await bucket.list(`${user.id}/trash-estimate`, { limit: 1000 });
+    for (const f of inner || []) {
+      if (f?.name) paths.push(`${user.id}/trash-estimate/${f.name}`);
+    }
+    if (paths.length) {
+      const { error } = await bucket.remove(paths);
+      if (error) trouble.push(`photographs: ${error.message}`);
+    }
+  } catch (err: any) {
+    trouble.push(`photographs: ${err?.message || err}`);
+  }
+
+  /* 2. The estimates that were only ever a price. */
+  for (const fate of plan.deleting) {
+    try {
+      await kv.del(`estimate:${fate.id}`);
+    } catch (err: any) {
+      trouble.push(`estimate ${fate.id}: ${err?.message || err}`);
+    }
+  }
+
+  /* 3. The ones that became work, emptied of the person. */
+  for (const fate of plan.retaining) {
+    try {
+      const record = await kv.get(`estimate:${fate.id}`);
+      if (record) await kv.set(`estimate:${fate.id}`, anonymised(record, nowIso));
+    } catch (err: any) {
+      trouble.push(`estimate ${fate.id}: ${err?.message || err}`);
+    }
+  }
+
+  /*
+   * 4. A record that this happened, with no personal detail in it.
+   *
+   * Not an audit trail of the person — the point is that they are gone. It is
+   * so that a retained invoice with no customer on it has an explanation when
+   * somebody finds it in a year and wonders whether the database is broken.
+   */
+  try {
+    await kv.set(`account_deleted:${user.id}`, {
+      at: nowIso,
+      deletedEstimates: plan.deleting.length,
+      retainedEstimates: plan.retaining.length,
+      by: "the account owner, from the app",
+    });
+  } catch { /* the deletion itself matters more than the note about it */ }
+
+  /* 5. The sign-in, last. */
+  const { error: authError } = await admin.auth.admin.deleteUser(user.id);
+  if (authError) {
+    console.error(`[account-deletion] sign-in not removed: ${authError.message}`);
+    return c.json({
+      success: false,
+      error: "Your information was removed but the sign-in could not be. Contact us and we will finish it.",
+    }, 500);
+  }
+
+  if (trouble.length) console.error(`[account-deletion] partial: ${trouble.join("; ")}`);
+  console.log(`[account-deletion] done: ${plan.deleting.length} deleted, ${plan.retaining.length} kept`);
+
+  return c.json({
+    success: true,
+    deleted: plan.deleting.length,
+    kept: plan.retaining.length,
+  });
+});
 
 export default authRouter;

@@ -325,16 +325,21 @@ test('the two real privacy controls are claimed only because they exist', () => 
     'the raw address is used in the stored key');
 });
 
-test('the account-deletion blocker is written down, not forgotten', () => {
+test('account deletion is in the app, and the declaration says where', () => {
   /*
    * Apple 5.1.1(v): an app that creates accounts must delete them from inside
-   * the app. The app has sign-up and the server has no such route, so this is
-   * a rejection waiting to happen. When the route is built, this test is what
-   * says the note can come out.
+   * the app. This test was written when that was a BLOCKER and the server had
+   * no such route; it now holds the finished thing instead of the note about
+   * it, which is the same invariant from the other side — review will look for
+   * the control, and the declaration has to point at it.
    */
   const privacy = read('apps/junk/PRIVACY.md');
   assert.match(privacy, /5\.1\.1\(v\)/);
-  assert.match(privacy, /delete it from inside\s*\*\*?the app|delete it from inside the app/);
+  assert.match(privacy, /Delete my account/);
+  assert.match(privacy, /accountDeletion\.ts/);
+  /* The control itself, and the confirmation that is typed rather than tapped. */
+  assert.match(app, /Delete my account/);
+  assert.match(app, /deleteAccount\(typed\)/);
 });
 
 /* ── the EAS build, and what it is allowed to carry ──────────────────────── */
@@ -468,7 +473,20 @@ test('no password is ever logged', () => {
 });
 
 test('a sign-in failure never throws into the screen', () => {
-  /* It must always be possible to carry on and price a job. */
+  /*
+   * It must always be possible to carry on and price a job, so the sign-in
+   * path reports a problem rather than throwing one.
+   *
+   * Scoped to that path deliberately: the account-deletion helpers below it DO
+   * throw, and should — that screen is a deliberate, confirmed action with a
+   * catch around it, and a silent failure there would be far worse than an
+   * error message.
+   */
   assert.match(session, /export interface Attempt/);
-  assert.ok(!/throw new/.test(codeOnly(session)), 'the session module throws');
+  const signInPath = codeOnly(session).slice(
+    session.indexOf('export async function signIn'),
+    session.indexOf('deleting the account'),
+  );
+  assert.ok(signInPath.length > 0, 'the sign-in path could not be isolated');
+  assert.ok(!/throw new/.test(signInPath), 'the sign-in path throws');
 });
