@@ -72,7 +72,35 @@ import { pipelineItemFrom } from "./pipelineHandoff.ts";
 import { persistWorkRequest } from "./workRequests.ts";
 import { workRequestFromEstimate, draftFromEstimate, contactFromEstimate, reachable } from "./estimateToRequest.ts";
 import { readZip, travelFor } from "./junkTravel.ts";
-import { companyOriginParts, configuredRadiusMiles } from "./serviceArea.ts";
+import {
+  companyOriginParts, configuredRadiusMiles, HOUSE_SCOPE, companyScope,
+} from "./serviceArea.ts";
+/*
+ * WHOSE RATES THESE ARE.
+ *
+ * `trash_rates:global` was one key with no company in it, read twice here and
+ * written once. A territory licensee setting their own dump fees would have set
+ * Black Phoenix's — Eric, 2026-12-20, on selling a town per trade. The house
+ * KEEPS the old key, so nothing moves and nothing needs migrating; a licensee
+ * gets one of their own.
+ */
+const trashRatesKey = (scope: string = HOUSE_SCOPE): string =>
+  (scope === HOUSE_SCOPE ? "trash_rates:global" : `trash_rates:${scope}`);
+
+/**
+ * Whose rates this request prices with.
+ *
+ * The house, always, today: no territory licence exists yet, so there is no
+ * second company to price for. It is a function rather than a constant so that
+ * when one does exist the derivation lands in ONE place instead of three.
+ *
+ * And it will derive from the JOB, not from the account. This pricer is public —
+ * a visitor off a texted link has no session at all — so "whose rates" can only
+ * be answered by where the work is: the job's town and trade against
+ * `territoryLicence.coversJob`. An account-derived scope would be right for the
+ * settings screen and wrong here, which is the trap worth naming now.
+ */
+const ratesScopeFor = (): string => HOUSE_SCOPE;
 import { availabilityOn } from "./availability.ts";
 import { readAnonContact, anonConfirmKey, ANON_CONFIRM_PER_IP_DAILY } from "./anonContact.ts";
 import { putIntoCrmSafely } from "./crmContacts.ts";
@@ -625,7 +653,7 @@ trashEstimatorRouter.post("/read", async (c: any) => {
     });
 
     /* ── the money, computed here and nowhere else ───────────────────────── */
-    const savedRates = await kv.get("trash_rates:global").catch(() => null);
+    const savedRates = await kv.get(trashRatesKey(ratesScopeFor())).catch(() => null);
     const rates = resolveTrashRates(savedRates);
 
     /*
@@ -1017,7 +1045,7 @@ trashEstimatorRouter.post("/links/:id/revoke", async (c: any) => {
  */
 trashEstimatorRouter.get("/rates", async (c: any) => {
   if (!isStaffActor(c)) return c.json({ success: false, error: "Administrators only." }, 403);
-  const saved = await kv.get("trash_rates:global").catch(() => null);
+  const saved = await kv.get(trashRatesKey(ratesScopeFor())).catch(() => null);
   const rates = resolveTrashRates(saved);
   return c.json({
     success: true,
@@ -1081,7 +1109,7 @@ trashEstimatorRouter.put("/rates", async (c: any) => {
     if (v !== undefined) record[field] = v;
   }
 
-  await kv.set("trash_rates:global", record);
+  await kv.set(trashRatesKey(ratesScopeFor()), record);
   return c.json({ success: true, rates: resolveTrashRates(record) });
 });
 

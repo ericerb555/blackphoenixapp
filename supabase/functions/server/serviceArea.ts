@@ -37,12 +37,47 @@ export const SERVICE_AREA_RADIUS_FALLBACK_MILES = 50;
  * to guess which account speaks for the company, and it matches what an
  * operator expects: the last thing you saved is the thing that applies.
  */
-export async function configuredRadiusMiles(): Promise<number> {
+/* The scope rule is pure and lives next door, so it can be tested without the
+   key-value store — see `serviceAreaScope.ts`. Re-exported because every caller
+   of this file expects them here. */
+export { HOUSE_SCOPE, companyScope, serviceAreaKey } from "./serviceAreaScope.ts";
+import { HOUSE_SCOPE, serviceAreaKey } from "./serviceAreaScope.ts";
+
+/**
+ * The configured radius in miles, for one scope.
+ *
+ * THE HOUSE USED TO BE MOVABLE BY ANYBODY, and that is what this fixes. The
+ * resolution was a prefix scan over every `service_area_settings*` row, newest
+ * `updated_at` wins, across accounts — the file said so itself: "the last thing
+ * you saved is the thing that applies". With one company that was a sensible
+ * reading of a per-account key. With a licensee it is a defect: their save
+ * would decide whether Black Phoenix's customers are told they are out of area.
+ *
+ * So the house now has a key of its own, and the legacy scan is the FALLBACK
+ * rather than the rule — which keeps today's answer exactly where it was (the
+ * owner's 55 from 2026-09-27) until somebody saves again, and takes
+ * `:company:` rows out of it so a licensee can never be the newest row.
+ *
+ * A licensee reads their own key only. They do not inherit the house's radius:
+ * a number somebody else chose for a different patch is not a default, and the
+ * platform fallback is the honest answer until they set one.
+ */
+export async function configuredRadiusMiles(scope: string = HOUSE_SCOPE): Promise<number> {
   try {
+    const own = (await kv.get(serviceAreaKey(scope)).catch(() => null)) as any;
+    const ownRadius = Number(own?.service_area_radius);
+    if (Number.isFinite(ownRadius) && ownRadius > 0) return ownRadius;
+
+    /* A licensee has no legacy rows to fall back to, and must not read the
+       house's. */
+    if (scope !== HOUSE_SCOPE) return SERVICE_AREA_RADIUS_FALLBACK_MILES;
+
     const rows = await kv.entriesByPrefix("service_area_settings");
 
     let best: { radius: number; at: string } | null = null;
     for (const row of rows) {
+      /* Never a licensee's row, whatever its date. */
+      if (String(row?.key || "").includes(":company:")) continue;
       const v = (row?.value || {}) as any;
       const radius = Number(v.service_area_radius);
       if (!Number.isFinite(radius) || radius <= 0) continue;
