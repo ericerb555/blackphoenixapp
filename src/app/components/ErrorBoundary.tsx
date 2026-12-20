@@ -1,4 +1,5 @@
 import React, { Component, ReactNode } from 'react';
+import { reportAppError } from '../lib/errorReport';
 
 /**
  * A page chunk that no longer exists on the server.
@@ -119,6 +120,50 @@ export class ErrorBoundary extends Component<Props, State> {
     }
 
     console.error('❌ ErrorBoundary caught an error:', error, errorInfo);
+
+    /*
+     * AND TELL THE SERVER, because nothing else will.
+     *
+     * `installErrorReporting()` hooks `window.onerror` and
+     * `unhandledrejection`, which between them catch almost everything — but
+     * NOT a component that throws while rendering. React catches that itself
+     * and hands it here, so it never reaches either hook. Until 2026-12-20
+     * this method's only output was the `console.error` above, which means
+     * every white-screen a customer has ever hit left no trace anywhere a
+     * person could look afterwards.
+     *
+     * Eric, 2026-12-20, on a quote that would not open: "when i click view
+     * quote it says something went wrong". There was nothing in
+     * `app_error_log` to read, because of this.
+     *
+     * `unhandled` is the right kind — it is an exception nobody handled — and
+     * it is one of the four the table's CHECK constraint already allows, so
+     * this needs no migration. `feature` carries the route, which is the
+     * single most useful thing when the same boundary wraps every page.
+     *
+     * Deliberately NOT reported: stale chunks and network failures, both of
+     * which return above. A deploy would otherwise write one row per open tab
+     * and drown the real faults.
+     */
+    try {
+      const where = typeof window !== 'undefined'
+        ? `${window.location.pathname}${window.location.search}`
+        : 'unknown';
+      reportAppError({
+        kind: 'unhandled',
+        feature: `render${where === 'unknown' ? '' : ` ${where}`}`,
+        message: error?.message || String(error),
+        /* The component stack says WHICH element threw, which the message on
+           its own almost never does. */
+        detail: [error?.stack, errorInfo?.componentStack]
+          .filter(Boolean).join('\n--- component stack ---\n'),
+      });
+    } catch (reportingFailed) {
+      /* A reporter that throws inside an error boundary would replace a
+         readable failure with an unreadable one. */
+      console.error('[ErrorBoundary] could not report the error:', reportingFailed);
+    }
+
     this.setState({
       error,
       errorInfo,
