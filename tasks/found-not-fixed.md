@@ -3510,18 +3510,19 @@ are not reachable, and nothing imports them. If they go, `BrandingService`
 stays — `CompanyDocumentsManager`, `DataBackupRestore` and
 `DatabaseMigrationTool` all use it.
 
-### The real problem underneath, which is NOT fixed
+### The real problem underneath — FIXED 2026-12-20
 
-**The logo is in `localStorage`, so it is per-browser.** It is not on the
-server and it is not in the bundle. That means:
+**The logo was in localStorage, so it was per-browser.** It is now served from
+the companies table by `GET /public/branding`, and three readers ask for it:
+the company selector, the navigation header, and `CompanyHeader` — which puts
+it on invoices, contracts and quotes. localStorage is still used and is now a
+cache rather than the source.
 
-- a customer opening the site sees **no logo at all**, because they have never
-  had the key written in their browser
-- Eric on a second device sees no logo until he opens the Companies tab there
-- the logo on a quote or contract PDF depends on whose browser rendered it
-  (`QuoteToContractEditor.tsx:679` reads `company_branding_profile` the same way)
+Verified in production: the endpoint returns Black Phoenix Builds with an
+`https` storage URL and `#ea580c`, under
+`Cache-Control: public, max-age=300, stale-while-revalidate=3600`, and the
+deployed entry bundle `main-CR0d-3Ts-1797799770629.js` contains the call.
 
-The fix is to serve the logo from the company record rather than from browser
-storage, and it touches the header, the portals and the documents — it changes
-what every customer sees, so it needs Eric's go-ahead on the approach before
-anybody starts. **Do not treat this entry as an instruction to begin.**
+See `supabase/functions/server/publicBranding.ts` for which company is chosen
+when there is more than one, and `tests/publicBranding.test.ts` for what holds
+it. The two dead branding components above are still Eric's call.
