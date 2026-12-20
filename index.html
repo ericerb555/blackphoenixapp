@@ -134,29 +134,61 @@
     
     <script type="module" src="/src/main.tsx"></script>
     
-    <!-- Service Worker Registration DISABLED - Causes caching issues -->
+    <!-- The service worker, and the way back out. See public/sw.js. -->
     <script>
-      // FORCE UNREGISTER ALL SERVICE WORKERS
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then(function(registrations) {
-          for(let registration of registrations) {
-            registration.unregister();
-            console.log('🗑️ Service Worker unregistered from index.html');
+      /*
+       * THIS BLOCK USED TO BE THE SLEDGEHAMMER.
+       *
+       * It force-unregistered every service worker and deleted every cache on
+       * each page load, under the comment "Causes caching issues". That did
+       * stop stale builds, and it also meant web push could never keep a
+       * subscription: pushNotifications.ts registers /sw.js, and the next load
+       * threw it away. Production settled it — zero push_subscription: rows.
+       *
+       * The stale-build problem now lives in sw.js, which never caches the
+       * document, so a deploy is always picked up. What is left here is the
+       * registration and an escape hatch that is a URL rather than a deploy:
+       *
+       *   /?nosw=1   unregister, clear every cache, and REMEMBER
+       *   /?sw=1     forget it and register again
+       *
+       * The flag is remembered because a phone in trouble should not need a
+       * query string on every load to stay out of it.
+       */
+      (function () {
+        if (!('serviceWorker' in navigator)) return;
+
+        var asked = new URLSearchParams(location.search);
+        var off;
+        try {
+          if (asked.has('nosw')) localStorage.setItem('bp-sw-off', '1');
+          if (asked.has('sw')) localStorage.removeItem('bp-sw-off');
+          off = localStorage.getItem('bp-sw-off') === '1';
+        } catch (e) {
+          /* Private mode throws on localStorage; honour the URL alone. */
+          off = asked.has('nosw');
+        }
+
+        if (off) {
+          navigator.serviceWorker.getRegistrations()
+            .then(function (regs) { regs.forEach(function (r) { r.unregister(); }); })
+            .catch(function () {});
+          if ('caches' in window) {
+            caches.keys()
+              .then(function (names) { names.forEach(function (n) { caches.delete(n); }); })
+              .catch(function () {});
           }
+          console.log('[pwa] service worker is OFF for this browser. Visit /?sw=1 to turn it back on.');
+          return;
+        }
+
+        /* After load, so registration never competes with the first render. */
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('/sw.js').catch(function (err) {
+            console.error('[pwa] service worker did not register:', err && err.message);
+          });
         });
-      }
-      
-      // FORCE CLEAR ALL CACHES
-      if ('caches' in window) {
-        caches.keys().then(function(names) {
-          for (let name of names) {
-            caches.delete(name);
-            console.log('🗑️ Cache cleared from index.html:', name);
-          }
-        });
-      }
-      
-      console.log('✅ Cache cleanup complete - reloading fresh code');
+      })();
     </script>
   </body>
 </html>
