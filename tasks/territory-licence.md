@@ -64,6 +64,11 @@ for Eric on the day it ships.
 
 ## The slice I would build first
 
+0. ~~The rule itself~~ — **DONE 2026-12-20.** `territoryLicence.ts`, pure and
+   tested, holding "one licensee per town per trade" against the units the
+   Exchange already compiles (`exchange_territory.slug`, `exchange_category.id`).
+   No route, no writer, no billing: nothing live changed, and the rule can be
+   argued about in a test rather than discovered against money.
 1. **Scope the two settings above per company**, with Black Phoenix's current
    values preserved as the defaults, and a test that proves a second company
    cannot move the first's. Nothing about licensing yet — this is the thing that
@@ -79,10 +84,16 @@ for Eric on the day it ships.
 
 ## What is still Eric's to decide
 
-- **Exclusivity.** One licensee per territory, or several competing inside one?
-  His phrasing — "the app they are approved to" — reads as one approval per
-  licensee, but not necessarily one licensee per town. The answer changes
-  whether approval writes an exclusive claim or a plain grant.
+- ~~**Exclusivity.**~~ **ANSWERED 2026-12-20: "one licensee per town per
+  trade."** Two keys rather than one, and that is the whole model — a town alone
+  would sell Salem once and lock out every trade but the first; a trade alone
+  would sell "roofing" across New Hampshire to whoever asked first. Together
+  they make a grid with at most one holder per cell. The rule is built and
+  tested in `territoryLicence.ts` / `tests/territoryLicence`: what is taken,
+  what is free, that a lapsed licence releases its cell, that a holder does not
+  conflict with themselves, that holding `roofing` covers `roof-repair` but not
+  the reverse, and that two holders of one cell is a refusal rather than a
+  choice.
 - **What happens to an out-of-area lead before a territory is sold.** Today it
   is flagged and nothing more. The options are: hold it, route it to a
   subcontractor through the Exchange, or use it as the sales evidence for that
