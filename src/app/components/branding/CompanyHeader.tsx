@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Building2, Mail, Phone, Globe, MapPin } from 'lucide-react';
 import { companyInfo, getFullAddress } from '../../lib/config/companyInfo';
+import { loadPublicBranding, cachedBranding } from '../../lib/publicBranding';
 
 interface CompanyHeaderProps {
   variant?: 'invoice' | 'contract' | 'quote';
@@ -10,17 +11,25 @@ interface CompanyHeaderProps {
 export default function CompanyHeader({ variant = 'invoice', showFullDetails = true }: CompanyHeaderProps) {
   const [companyLogo, setCompanyLogo] = useState<string>('');
 
+  /*
+   * The logo on an invoice, a contract or a quote, FROM THE SERVER.
+   *
+   * This read `company_logo_variants` out of localStorage, which only the owner
+   * dashboard's Companies tab writes — so which logo a customer's invoice
+   * carried depended on whose browser had rendered it, and on a customer's own
+   * screen it carried none at all.
+   *
+   * On a document that is the worst place for it: an invoice with no logo is
+   * the one a customer forwards to their bank.
+   */
   useEffect(() => {
-    // Load company logo from localStorage
-    try {
-      const logoVariants = localStorage.getItem('company_logo_variants');
-      if (logoVariants) {
-        const parsed = JSON.parse(logoVariants);
-        setCompanyLogo(parsed.logo_primary || parsed.logo_secondary || '');
-      }
-    } catch (error) {
-      console.error('Failed to load company logo:', error);
-    }
+    let alive = true;
+    const cached = cachedBranding();
+    if (cached?.logo) setCompanyLogo(cached.logo);
+    loadPublicBranding().then((branding) => {
+      if (alive && branding.logo) setCompanyLogo(branding.logo);
+    });
+    return () => { alive = false; };
   }, []);
 
   const getDocumentTitle = () => {

@@ -449,6 +449,7 @@ import { phoenixChatRouter } from "./phoenix-chat.tsx";
 import { APP_URL, appUrl, money, toE164, resolveCompanyName } from "./serverPrimitives.ts";
 import imageUploadRouter from "./image-upload.tsx";
 import bigBoxProductsRouter from "./bigBoxProducts.tsx";
+import publicBrandingRouter from "./public-branding.tsx";
 import { cohortsRouter } from "./cohorts.tsx";
 import { ensureProviderOrg, isProviderType, makeUserFinder, providerName, providerEmail } from "./provider-orgs.tsx";
 import { vendorRecordFrom, vendorIdForApplication, conflictingVendor } from "./vendorRecord.ts";
@@ -2716,6 +2717,15 @@ app.route("/", aiActivityRouter);
  */
 app.route("/", phoenixChatRouter);
 app.route("/make-server-3eae23a6/big-box-products", bigBoxProductsRouter);
+
+/*
+ * The logo and colours, for anybody at all.
+ *
+ * Unauthenticated deliberately — the people who need it are strangers on the
+ * front page. Until 2026-12-20 the header read the logo out of the owner's own
+ * browser storage, so every customer saw none and nothing said so.
+ */
+app.route("/", publicBrandingRouter);
 
 // Cohorts — the subscription tiers, their pricing and what they earn. Mounted
 // at the function prefix because this router spells its paths as `/cohorts`

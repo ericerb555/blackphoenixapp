@@ -84,6 +84,7 @@ import { rememberReturnTo, clearReturnTo } from "./lib/returnTo";
 import ExitIntentPopup from "./components/ExitIntentPopup";
 import LiveChatWidget from "./components/LiveChatWidget";
 import { API_BASE_URL } from './lib/apiConfig';
+import { loadPublicBranding, cachedBranding } from './lib/publicBranding';
 import { useAuth, AuthProvider } from './contexts/AuthContext';
 
 // Create Navigation Context
@@ -212,6 +213,23 @@ function CompanySelector() {
         if (foundLogo && typeof foundLogo === 'string' && foundLogo.startsWith('https://')) {
           setLogo(foundLogo);
         }
+
+        /*
+         * THE SERVER IS THE SOURCE, AND THE TWO READS ABOVE ARE NOW A HEAD START.
+         *
+         * Everything above this line reads browser localStorage, which only the
+         * Companies tab of the owner dashboard ever writes. That is why no
+         * customer has ever seen a logo: the storage URL has been sitting in the
+         * companies table for months and the site never asked for it.
+         *
+         * The local reads stay because they paint instantly for somebody who has
+         * been here before. This overrides them the moment the answer arrives,
+         * so a stale cache can be wrong for one frame rather than for ever.
+         */
+        loadPublicBranding().then((branding) => {
+          if (branding.logo) setLogo(branding.logo);
+          if (branding.name) setDbaName(branding.name);
+        });
 
         // Load DBA name from branding profile
         const branding = localStorage.getItem('company_branding_profile');
@@ -1504,20 +1522,28 @@ function NavigationHeader({ currentPage, navigate }: { currentPage: string; navi
   const { user } = useUser();
   const [logo, setLogo] = useState<string>(phoenixLogo);
 
-  // Load company logo
+  /*
+   * The company logo, from the SERVER.
+   *
+   * This read `company_logo_variants` out of localStorage, which only the owner
+   * dashboard's Companies tab writes — so on every customer's screen the
+   * condition was false and the bundled phoenix stayed. It looked like a
+   * working default and it was a logo nobody could change.
+   *
+   * Worse, when the key WAS present it could set `null` (`|| null` on the end
+   * of the chain), replacing the bundled default with nothing at all.
+   *
+   * `phoenixLogo` remains the initial value, so there is never a gap: the
+   * bundled mark shows immediately and is replaced if the server has one.
+   */
   useEffect(() => {
-    const loadLogo = () => {
-      try {
-        const logoVariants = localStorage.getItem('company_logo_variants');
-        if (logoVariants && logoVariants !== 'undefined' && logoVariants !== 'null') {
-          const logos = JSON.parse(logoVariants);
-          setLogo(logos.logo_primary || logos.logo_horizontal || null);
-        }
-      } catch (error) {
-        console.error('Error loading logo:', error);
-      }
-    };
-    loadLogo();
+    let alive = true;
+    const cached = cachedBranding();
+    if (cached?.logo) setLogo(cached.logo);
+    loadPublicBranding().then((branding) => {
+      if (alive && branding.logo) setLogo(branding.logo);
+    });
+    return () => { alive = false; };
   }, []);
 
   return (
