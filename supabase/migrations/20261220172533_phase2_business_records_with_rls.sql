@@ -38,6 +38,20 @@
 -- every existing record unmatchable to its own history.
 -- ─────────────────────────────────────────────────────────────────────────────
 
+-- ─────────────────────────────────────────────────────────────────────────────
+-- APPLIED TO PRODUCTION on 2026-12-20, recorded as version 20261220172533 —
+-- which is why this file carries that stamp rather than the one it was written
+-- under. Eric approved the apply directly; the tested-off-production path was
+-- a Supabase branch, and he ruled that out on cost ("we have to have limits
+-- cost can not keep acumulationg"). The copy in Supabase's own migration
+-- history carries a condensed version of these comments; the schema is
+-- identical, and this file is the fuller record of why.
+--
+-- Verified by request, not by reading the catalogue: with the publishable key,
+-- `GET /rest/v1/{leads,quotes,jobs,orders}` returns 401/42501 and a `POST` to
+-- leads is refused, while products and deck_plans return 200 with [].
+-- ─────────────────────────────────────────────────────────────────────────────
+
 -- ── the common spine ─────────────────────────────────────────────────────────
 --
 -- `owner_id` is the account this belongs to, and it is NULLABLE on purpose: the
