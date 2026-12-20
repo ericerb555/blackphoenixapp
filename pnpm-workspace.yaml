@@ -1,5 +1,21 @@
+# The website is the package at the root and stays exactly where it is.
+#
+# `packages/*` was added on 2026-12-20 for the native junk app's shared wire
+# contract. The website was deliberately NOT moved into `apps/web`: moving it
+# would mean re-pointing Vercel's root directory, the build command and four
+# tsconfigs in one go, with the live site as the thing at risk, and it buys
+# nothing the shared package does not already buy.
+#
+# `apps/*` IS DELIBERATELY ABSENT. The phone app must not be a workspace
+# project: `pnpm install` at the root installs every workspace project, so the
+# Expo and React Native trees would land on the Vercel builder — which already
+# runs out of memory on this app's sourcemaps — on the critical path of every
+# site deploy. The phone app installs itself, and reaches the shared package by
+# path (see apps/junk/metro.config.js). Anything under `packages/` must stay
+# dependency-free for the same reason.
 packages:
   - '.'
+  - 'packages/*'
 supportedArchitectures:
   os:
     - linux
