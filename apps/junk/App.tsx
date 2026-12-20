@@ -31,7 +31,7 @@
  * behind it is a guess with a price on it, and this business does not sell
  * those.
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator, Image, Pressable, ScrollView, StyleSheet,
   Switch, Text, TextInput, View,
@@ -40,18 +40,47 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { readEstimate, JunkPricerError, MAX_IMAGES } from '@blackphoenix/junk-api';
 import type { JunkEstimate } from '@blackphoenix/junk-api';
+import type { Session } from '@supabase/supabase-js';
 import { apiConfig, isConfigured, CONFIG_KEYS } from './src/config';
 import { takePhoto, pickPhotos, roomLeft, PermissionRefused, type Shot } from './src/photos';
+import {
+  currentSession, onSessionChange, followAppState, signIn, signUp, signOut,
+} from './src/session';
 import { theme, dollars, amount } from './src/theme';
 
 export default function App() {
+  /*
+   * `undefined` means "not looked yet" and null means "nobody is signed in".
+   * Collapsing the two would flash the signed-out state for a frame on every
+   * cold start, which reads as having been logged out.
+   */
+  const [session, setSession] = useState<Session | null | undefined>(undefined);
+
+  useEffect(() => {
+    let alive = true;
+    currentSession().then((found) => { if (alive) setSession(found); });
+    const stopWatching = onSessionChange(setSession);
+    const stopRefreshing = followAppState();
+    return () => { alive = false; stopWatching(); stopRefreshing(); };
+  }, []);
+
   return (
     <SafeAreaProvider>
       <StatusBar style="light" />
       <SafeAreaView style={s.screen} edges={['top', 'bottom']}>
-        {isConfigured() ? <Pricer /> : <NotConfigured />}
+        {!isConfigured() ? <NotConfigured />
+          : session === undefined ? <Waiting />
+          : <Pricer session={session} />}
       </SafeAreaView>
     </SafeAreaProvider>
+  );
+}
+
+function Waiting() {
+  return (
+    <View style={[s.body, { justifyContent: 'center', alignItems: 'center' }]}>
+      <ActivityIndicator color={theme.orange} />
+    </View>
   );
 }
 
@@ -77,11 +106,14 @@ function NotConfigured() {
   );
 }
 
-function Pricer() {
+function Pricer({ session }: { session: Session | null }) {
   const [shots, setShots] = useState<Shot[]>([]);
   const [notes, setNotes] = useState('');
   const [scope, setScope] = useState('');
   const [zip, setZip] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+  /* Their name is already known once they have signed in; typing it again is
+     a question we have the answer to. They can still change it. */
   const [signedName, setSignedName] = useState('');
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -119,10 +151,16 @@ function Pricer() {
           zip: zip.trim() || undefined,
           signedName,
         },
-        /* No session yet in this build: anybody may price a job, and the server
-           counts an anonymous attempt per address per day. Signing in is the
-           next piece of work, and it only changes this one argument. */
-        apiConfig(null),
+        /*
+         * THE ONE PLACE SIGNING IN CHANGES ANYTHING.
+         *
+         * Null when nobody has signed in, and that is a supported case rather
+         * than a failure: anybody may price a job, the server falls back to the
+         * anon key and meters the attempt per address per day. Signing in
+         * attaches the estimate to their account and earns the signup discount,
+         * both worked out by the server.
+         */
+        apiConfig(session?.access_token ?? null),
       );
       setEstimate(result);
     } catch (err: any) {
@@ -145,8 +183,13 @@ function Pricer() {
 
   if (estimate) return <Estimate estimate={estimate} onStartOver={startOver} />;
 
+  if (signingIn) {
+    return <SignInScreen onDone={() => setSigningIn(false)} />;
+  }
+
   return (
     <ScrollView style={s.body} contentContainerStyle={s.bodyContent} keyboardShouldPersistTaps="handled">
+      <AccountBar session={session} onSignIn={() => setSigningIn(true)} />
       <Text style={s.kicker}>BLACK PHOENIX</Text>
       <Text style={s.h1}>What needs taking away?</Text>
       <Text style={s.p}>
@@ -325,6 +368,127 @@ function Estimate({ estimate, onStartOver }: { estimate: JunkEstimate; onStartOv
   );
 }
 
+/* ── signing in, which is never a gate ───────────────────────────────────── */
+
+/**
+ * Who is signed in, or an invitation that can be ignored.
+ *
+ * Deliberately a line at the top rather than a wall in front of the pricer:
+ * *"anyone can try the pricer"*. The discount is the reason to sign in, so it
+ * is the thing the line says.
+ */
+function AccountBar({ session, onSignIn }: { session: Session | null; onSignIn: () => void }) {
+  if (session) {
+    return (
+      <View style={s.account}>
+        <Text style={s.accountText} numberOfLines={1}>
+          Signed in as {session.user.email}
+        </Text>
+        <Pressable onPress={signOut} hitSlop={8}>
+          <Text style={s.accountAction}>Sign out</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  return (
+    <View style={s.account}>
+      <Text style={s.accountText}>Sign in and save 5%</Text>
+      <Pressable onPress={onSignIn} hitSlop={8}>
+        <Text style={s.accountAction}>Sign in</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function SignInScreen({ onDone }: { onDone: () => void }) {
+  const [mode, setMode] = useState<'in' | 'up'>('in');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [sentEmail, setSentEmail] = useState(false);
+
+  const go = async () => {
+    setBusy(true);
+    setProblem(null);
+    const attempt = mode === 'in'
+      ? await signIn(email, password)
+      : await signUp(email, password);
+    setBusy(false);
+
+    if (!attempt.ok) { setProblem(attempt.problem ?? 'That did not work.'); return; }
+    /* A confirmation email means there is no session yet, so staying here with
+       an explanation is the only honest thing to show. */
+    if (attempt.checkYourEmail) { setSentEmail(true); return; }
+    onDone();
+  };
+
+  if (sentEmail) {
+    return (
+      <ScrollView style={s.body} contentContainerStyle={s.bodyContent}>
+        <Text style={s.h1}>Check your email</Text>
+        <Text style={s.p}>
+          We have sent a link to {email.trim()}. Open it on this phone and you
+          will be signed in. You can price a job in the meantime without it.
+        </Text>
+        <Button label="Back to pricing" onPress={onDone} primary big />
+      </ScrollView>
+    );
+  }
+
+  return (
+    <ScrollView style={s.body} contentContainerStyle={s.bodyContent} keyboardShouldPersistTaps="handled">
+      <Text style={s.kicker}>BLACK PHOENIX</Text>
+      <Text style={s.h1}>{mode === 'in' ? 'Sign in' : 'Make an account'}</Text>
+      <Text style={s.p}>
+        An account keeps your estimates and takes 5% off. You do not need one to
+        get a price.
+      </Text>
+
+      <Field
+        label="Email"
+        placeholder="you@example.com"
+        value={email}
+        onChangeText={setEmail}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType="email-address"
+        textContentType="emailAddress"
+      />
+      <Field
+        label="Password"
+        placeholder={mode === 'up' ? 'Six characters or more' : ''}
+        value={password}
+        onChangeText={setPassword}
+        secureTextEntry
+        autoCapitalize="none"
+        autoCorrect={false}
+        /* Lets the password manager offer to save or fill it. */
+        textContentType={mode === 'up' ? 'newPassword' : 'password'}
+      />
+
+      {problem && <Text style={s.problem}>{problem}</Text>}
+
+      <Button
+        label={busy ? 'One moment…' : mode === 'in' ? 'Sign in' : 'Make the account'}
+        onPress={go}
+        disabled={busy || !email.trim() || !password}
+        primary
+        big
+      />
+      {busy && <ActivityIndicator color={theme.orange} style={{ marginTop: 12 }} />}
+
+      <Pressable onPress={() => { setMode(mode === 'in' ? 'up' : 'in'); setProblem(null); }} hitSlop={8}>
+        <Text style={s.link}>
+          {mode === 'in' ? 'I do not have an account' : 'I already have an account'}
+        </Text>
+      </Pressable>
+
+      <Button label="Carry on without an account" onPress={onDone} />
+    </ScrollView>
+  );
+}
+
 /* ── small pieces ─────────────────────────────────────────────────────────── */
 
 function Button({ label, onPress, disabled, primary, big }: {
@@ -387,6 +551,15 @@ const s = StyleSheet.create({
     color: theme.bad, fontSize: 15, lineHeight: 21, borderLeftWidth: 3,
     borderLeftColor: theme.bad, paddingLeft: 10, marginVertical: 4,
   },
+
+  account: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    gap: 12, paddingBottom: 12, marginBottom: 4,
+    borderBottomWidth: 1, borderBottomColor: theme.line,
+  },
+  accountText: { color: theme.dim, fontSize: 13, flexShrink: 1 },
+  accountAction: { color: theme.orange, fontSize: 14, fontWeight: '700' },
+  link: { color: theme.orange, fontSize: 15, fontWeight: '600', marginTop: 16, textAlign: 'center' },
 
   row: { flexDirection: 'row', gap: 10, marginTop: 8 },
   btn: { borderRadius: 10, paddingVertical: 14, paddingHorizontal: 16, flexGrow: 1, alignItems: 'center' },

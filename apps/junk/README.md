@@ -68,23 +68,50 @@ This app installs itself.
 
 Not placeholders in the code — real work and real accounts, in order:
 
-1. **`assets/icon.png`, `assets/splash.png`, `assets/adaptive-icon.png`.**
-   `app.json` names them and they do not exist, so a build will fail until they
-   do. 1024×1024 for the icon. The website's `public/pwa-icon-512.png` is the
-   right artwork at the wrong size.
-2. **`eas init`** — writes the real `extra.eas.projectId`, which currently reads
+1. **`eas init`** — writes the real `extra.eas.projectId`, which currently reads
    `SET-BY-EAS-INIT`.
-3. **The two env values in each EAS profile**, which are empty strings in
+2. **The two env values in each EAS profile**, which are empty strings in
    `eas.json` so that a build never silently ships pointing at nothing.
-4. **An Apple Developer Program account**, $99/year, in Eric's name. Nothing
+3. **An Apple Developer Program account**, $99/year, in Eric's name. Nothing
    reaches TestFlight or the store without it.
-5. **A privacy policy URL and the App Privacy answers.** The app collects
-   photographs and a typed name; the photographs are sent to our server and to
-   the model that reads them. That has to be declared accurately.
-6. **Sign-in.** This build prices anonymously, which the server allows and meters
-   per address per day. Signing in is one argument — `apiConfig(accessToken)` —
-   and it is what connects an estimate to a customer's account and the 5% signup
-   discount.
+4. **A privacy policy URL and the App Privacy answers.** The app collects
+   photographs, an email address and a typed name; the photographs are sent to
+   our server and to the model that reads them. That has to be declared
+   accurately.
+
+## The icons
+
+`assets/icon.png`, `assets/adaptive-icon.png` and `assets/splash.png` are
+generated from `public/bpb-phoenix-logo.png` by `node scripts/make-icons.mjs`.
+Re-run it whenever the logo changes rather than editing the PNGs.
+
+The phoenix is **recoloured**, and that is the whole point of the script. The
+logo is a black bird with a thin orange outline on transparency: perfect on the
+white website, invisible as an app icon, because iOS does not support
+transparency in app icons at all — it flattens alpha onto black, so a straight
+export would be a black bird on a black square. Every opaque pixel becomes
+Black Phoenix orange and the background becomes Black Phoenix black. The
+artwork's detail lives in the transparent gaps between the feather shapes, not
+in the fill, so inverting the fill keeps every line.
+
+`icon.png` is written with **no alpha channel at all** — not alpha that happens
+to be opaque, which App Store Connect also rejects.
+
+## Signing in
+
+Optional, and it must stay optional: *"anyone can try the pricer"*. The sign-in
+screen can be walked past, the account line at the top can be ignored, and
+`readEstimate` is called with a null token when nobody is signed in — the server
+falls back to the anon key and meters the attempt per address per day.
+
+What it buys is the server's business: the estimate attaches to the account
+rather than to an address and a day, and the signup discount applies. This app
+only decides which token to send, in exactly one place.
+
+Sessions persist in `AsyncStorage` under the same key the website uses, and the
+token refreshes only while the app is in front — React Native has no page
+lifecycle, so an unmanaged refresh timer runs into an iOS suspend and comes back
+with a stale token.
 
 ## Deliberate limitations
 

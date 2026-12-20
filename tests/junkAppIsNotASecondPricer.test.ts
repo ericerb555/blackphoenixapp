@@ -27,6 +27,7 @@ const app = read('apps/junk/App.tsx');
 const theme = read('apps/junk/src/theme.ts');
 const photos = read('apps/junk/src/photos.ts');
 const config = read('apps/junk/src/config.ts');
+const session = read('apps/junk/src/session.ts');
 const metro = read('apps/junk/metro.config.js');
 const appJson = JSON.parse(read('apps/junk/app.json'));
 const workspace = read('pnpm-workspace.yaml');
@@ -148,8 +149,12 @@ test('only publishable values are read from the environment', () => {
   assert.match(config, /EXPO_PUBLIC_SUPABASE_URL/);
   assert.match(config, /EXPO_PUBLIC_SUPABASE_ANON_KEY/);
   /* Expo inlines EXPO_PUBLIC_* into the bundle every phone gets. */
-  assert.ok(!/SERVICE_ROLE|service_role|SECRET_KEY/.test(config + app + photos),
+  assert.ok(!/SERVICE_ROLE|service_role|SECRET_KEY/.test(config + app + photos + session),
     'a secret key name appears in the phone app');
+  /* A key pasted in rather than read from the environment. Supabase keys are
+     JWTs or `sb_`-prefixed, and neither belongs in source. */
+  assert.ok(!/eyJ[A-Za-z0-9_-]{20,}|sb_secret_/.test(config + app + photos + session),
+    'a key is hardcoded in the phone app');
 });
 
 test('an unconfigured build says so instead of failing every estimate', () => {
@@ -204,16 +209,116 @@ test('the README says the app has never been run, and lists what is missing', ()
    */
   const readme = read('apps/junk/README.md');
   assert.match(readme, /never \*\*run\*\*|never run/i);
-  for (const missing of ['icon.png', 'eas init', 'Apple Developer Program', 'privacy policy', 'Sign-in']) {
+  for (const missing of ['eas init', 'Apple Developer Program', 'privacy policy']) {
     assert.ok(readme.includes(missing), `the README does not mention ${missing}`);
   }
 });
 
-test('the icons app.json names are listed as missing rather than faked', () => {
-  /* A zero-byte placeholder icon would pass a build and ship a black square. */
-  for (const asset of ['assets/icon.png', 'assets/splash.png', 'assets/adaptive-icon.png']) {
-    assert.ok(!existsSync(join(root, 'apps/junk', asset)),
-      `${asset} exists — if it is real artwork, update this test`);
+/* ── the icons ───────────────────────────────────────────────────────────── */
+
+/** Width, height and colour type, straight out of the PNG header. */
+function pngHeader(path: string) {
+  const buf = readFileSync(join(root, path));
+  assert.equal(buf.toString('ascii', 1, 4), 'PNG', `${path} is not a PNG`);
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+    bitDepth: buf[24],
+    colorType: buf[25],
+    bytes: buf.length,
+  };
+}
+
+test('every icon app.json names is a real file at the right size', () => {
+  /* A missing one fails the build; a zero-byte placeholder passes it and ships
+     a black square, which is worse because nobody finds out until review. */
+  for (const asset of ['assets/icon.png', 'assets/adaptive-icon.png', 'assets/splash.png']) {
+    const path = `apps/junk/${asset}`;
+    assert.ok(existsSync(join(root, path)), `${asset} is missing`);
+    const png = pngHeader(path);
+    assert.equal(png.width, 1024, `${asset} is ${png.width}px wide`);
+    assert.equal(png.height, 1024, `${asset} is ${png.height}px high`);
+    assert.ok(png.bytes > 10_000, `${asset} is ${png.bytes} bytes — too small to be artwork`);
   }
-  assert.match(read('apps/junk/README.md'), /`assets\/icon\.png`.*do not exist|do not exist/s);
+});
+
+test('the app icon has NO alpha channel', () => {
+  /*
+   * App Store Connect rejects an icon that merely HAS the channel, opaque or
+   * not. Colour type 2 is RGB; 6 would be RGBA. The other two keep theirs: the
+   * Android foreground is masked by the launcher and the splash is composited
+   * over `#0a0a0a`.
+   */
+  assert.equal(pngHeader('apps/junk/assets/icon.png').colorType, 2);
+  assert.equal(pngHeader('apps/junk/assets/adaptive-icon.png').colorType, 6);
+  assert.equal(pngHeader('apps/junk/assets/splash.png').colorType, 6);
+});
+
+test('the icons are generated from the logo, not drawn by hand', () => {
+  /* Binary assets with no recipe are the ones nobody dares change. */
+  const script = read('apps/junk/scripts/make-icons.mjs');
+  assert.match(script, /public', 'bpb-phoenix-logo\.png'/);
+  assert.match(script, /const ORANGE = \[0xea, 0x58, 0x0c\]/);
+  assert.match(script, /const BLACK = \[0x0a, 0x0a, 0x0a\]/);
+  assert.match(read('apps/junk/README.md'), /node scripts\/make-icons\.mjs/);
+});
+
+/* ── signing in is never a gate ──────────────────────────────────────────── */
+
+test('the pricer is reachable without an account', () => {
+  /*
+   * Eric: "anyone can try the pricer". The sign-in screen must be walkable
+   * past, and a null session must be an ordinary case rather than a branch
+   * that refuses to render the pricer.
+   */
+  assert.match(app, /Carry on without an account/);
+  assert.match(app, /session\?\.access_token \?\? null/);
+  /* Rendering the pricer must not be conditional on there being a session. */
+  assert.ok(!/session \? <Pricer|session && <Pricer/.test(app),
+    'the pricer is behind a session check');
+});
+
+test('signing in changes exactly one argument', () => {
+  const calls = [...app.matchAll(/apiConfig\(/g)];
+  assert.equal(calls.length, 1, 'more than one place decides which token is sent');
+});
+
+test('a cold start does not flash the signed-out state', () => {
+  /* undefined is "not looked yet"; null is "nobody is signed in". Collapsing
+     them shows "Sign in" for a frame to somebody who already is. */
+  assert.match(app, /useState<Session \| null \| undefined>\(undefined\)/);
+  assert.match(app, /session === undefined \? <Waiting \/>/);
+});
+
+test('the session is persisted, and refreshed only while the app is in front', () => {
+  /* React Native has no page lifecycle: an unmanaged refresh timer runs into an
+     iOS suspend and comes back with a stale token. */
+  assert.match(session, /storage: AsyncStorage/);
+  assert.match(session, /persistSession: true/);
+  assert.match(session, /detectSessionInUrl: false/);
+  assert.match(session, /AppState\.addEventListener/);
+  assert.match(session, /startAutoRefresh\(\)/);
+  assert.match(session, /stopAutoRefresh\(\)/);
+});
+
+test('a wrong password and an unknown address still read the same', () => {
+  /*
+   * Supabase answers both identically on purpose — saying which would tell a
+   * stranger whether an address has an account here. The friendly rewrite must
+   * not undo that, and signUp must not report an existing address either.
+   */
+  assert.match(session, /That email and password do not match an account\./);
+  assert.ok(!/already (registered|exists|has an account)/i.test(codeOnly(session)),
+    'the sign-up path distinguishes an existing address');
+});
+
+test('no password is ever logged', () => {
+  assert.ok(!/console\.(log|warn|error)\([^)]*password/i.test(session + app),
+    'a password reaches the console');
+});
+
+test('a sign-in failure never throws into the screen', () => {
+  /* It must always be possible to carry on and price a job. */
+  assert.match(session, /export interface Attempt/);
+  assert.ok(!/throw new/.test(codeOnly(session)), 'the session module throws');
 });
