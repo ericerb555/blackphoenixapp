@@ -184,13 +184,48 @@ test('the shared package is kept dependency-free, for the same reason', () => {
   assert.deepEqual(pkg.dependencies, undefined, 'the shared package grew a dependency');
 });
 
-test('Metro is told where the shared package is, and kept off the website\'s React', () => {
+test('Metro is told where the shared package is, and looks here first', () => {
   /* Two copies of React in one bundle is the "Invalid hook call" crash, and it
-     gets blamed on the app's own code. */
+     gets blamed on the app's own code. Searching this app's own node_modules
+     first is what prevents it. */
   assert.match(metro, /watchFolders = \[path\.resolve\(repoRoot, 'packages'\)\]/);
   assert.match(metro, /extraNodeModules = \{/);
   assert.match(metro, /nodeModulesPaths = \[path\.resolve\(projectRoot, 'node_modules'\)\]/);
-  assert.match(metro, /disableHierarchicalLookup = true/);
+});
+
+test('hierarchical lookup is NOT disabled, because that broke the app', () => {
+  /*
+   * This assertion used to require `disableHierarchicalLookup = true`. It was
+   * pinning a mistake: the setting looked like the thorough version of
+   * "search this app first", and it also stops Metro walking DOWN into a
+   * package's own nested dependencies. npm nests rather than hoists plenty of
+   * them, so the first real `expo start` — 2026-12-20, the first time this app
+   * had ever been run — died on:
+   *
+   *   Unable to resolve module expo-asset from node_modules/expo/src/Expo.fx.tsx
+   *
+   * because `expo-asset` sits at `node_modules/expo/node_modules/expo-asset`
+   * and the walk that finds it was the walk the setting switched off. The app
+   * could not start at all. With it gone the iOS bundle builds: 200, 6.1 MB.
+   *
+   * Written as a refusal rather than simply deleted, so that nobody re-adds it
+   * reasoning from the comment above about the website's React.
+   */
+  assert.ok(!/disableHierarchicalLookup/.test(codeOnly(metro)),
+    'disableHierarchicalLookup is back — it breaks nested dependency resolution');
+});
+
+test('babel-preset-expo is a declared dependency, not an accident', () => {
+  /*
+   * `babel.config.js` names it, and nothing installed it: the first bundle
+   * attempt was a 500 reading "Cannot find module 'babel-preset-expo'". It
+   * resolved only because `expo install` put it on disk — a fresh clone would
+   * have hit the same wall, which is the definition of a missing dependency.
+   */
+  const pkg = JSON.parse(read('apps/junk/package.json'));
+  const all = { ...pkg.dependencies, ...pkg.devDependencies };
+  assert.ok(all['babel-preset-expo'], 'babel-preset-expo is used but not declared');
+  assert.match(read('apps/junk/babel.config.js'), /presets: \['babel-preset-expo'\]/);
 });
 
 test('one mechanism resolves the shared package, not two that can disagree', () => {

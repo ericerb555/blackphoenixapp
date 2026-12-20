@@ -31,10 +31,28 @@ const config = getDefaultConfig(projectRoot);
 config.watchFolders = [path.resolve(repoRoot, 'packages')];
 
 /*
- * Resolve this app's own dependencies from this app only. Without this Metro
- * would also search the repository root's node_modules, which holds the
- * WEBSITE's React — two copies of React in one bundle is the "Invalid hook
- * call" crash, and it would be blamed on the app's own code.
+ * Look in this app's own node_modules FIRST.
+ *
+ * The repository root has its own install for the website, and two copies of
+ * React in one bundle is the "Invalid hook call" crash — which gets blamed on
+ * the app's own code every time. Putting this app's directory at the front of
+ * the search order is what keeps the app on its own React (19.1.0, installed
+ * here).
+ *
+ * `disableHierarchicalLookup` WAS SET HERE AND HAD TO COME OUT — 2026-12-20.
+ *
+ * It looked like the thorough version of the same idea: stop Metro walking up
+ * the tree at all. It also stops Metro walking DOWN into a package's own
+ * nested dependencies, and npm nests rather than hoists plenty of them. The
+ * first real `expo start` failed on exactly that:
+ *
+ *   Unable to resolve module expo-asset from node_modules/expo/src/Expo.fx.tsx
+ *
+ * because `expo-asset` lives at `node_modules/expo/node_modules/expo-asset`
+ * and the walk that finds it was the walk I had switched off. The app could
+ * not start at all. `nodeModulesPaths` alone gives the protection that was
+ * actually wanted — this directory is searched first — without breaking
+ * ordinary resolution.
  */
 config.resolver.nodeModulesPaths = [path.resolve(projectRoot, 'node_modules')];
 
@@ -47,6 +65,5 @@ config.resolver.nodeModulesPaths = [path.resolve(projectRoot, 'node_modules')];
 config.resolver.extraNodeModules = {
   '@blackphoenix/junk-api': path.resolve(repoRoot, 'packages/junk-api'),
 };
-config.resolver.disableHierarchicalLookup = true;
 
 module.exports = config;
