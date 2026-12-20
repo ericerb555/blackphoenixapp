@@ -1,0 +1,50 @@
+{
+  "expo": {
+    "name": "Black Phoenix Junk",
+    "slug": "blackphoenix-junk",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "blackphoenixjunk",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0a0a0a",
+    "primaryColor": "#ea580c",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0a0a0a"
+    },
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "bundleIdentifier": "com.blackphoenixbuilds.junk",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Black Phoenix uses the camera to photograph what needs taking away, so the pile can be priced.",
+        "NSPhotoLibraryUsageDescription": "Black Phoenix reads the photographs you choose of what needs taking away, so the pile can be priced.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.blackphoenixbuilds.junk",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0a0a0a"
+      },
+      "permissions": ["android.permission.CAMERA", "android.permission.READ_MEDIA_IMAGES"]
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Black Phoenix reads the photographs you choose of what needs taking away, so the pile can be priced.",
+          "cameraPermission": "Black Phoenix uses the camera to photograph what needs taking away, so the pile can be priced."
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "SET-BY-EAS-INIT"
+      }
+    }
+  }
+}
