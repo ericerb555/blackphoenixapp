@@ -263,6 +263,80 @@ test('the icons are generated from the logo, not drawn by hand', () => {
   assert.match(read('apps/junk/README.md'), /node scripts\/make-icons\.mjs/);
 });
 
+/* ── the privacy declaration tracks what is actually collected ───────────── */
+
+test('every field the app sends is accounted for in the privacy declaration', () => {
+  /*
+   * THE ONE THAT ROTS SILENTLY.
+   *
+   * An App Privacy answer is a statement to Apple and to customers about what
+   * leaves the phone. Add a field to the request and the declaration is wrong
+   * the moment it ships, with nothing anywhere to say so. So the declaration is
+   * checked against the shared contract: a new field in `ReadEstimateInput`
+   * fails here until somebody decides what it is and writes it down.
+   */
+  const contract = read('packages/junk-api/src/index.ts');
+  const body = contract.slice(
+    contract.indexOf('export interface ReadEstimateInput'),
+    contract.indexOf('export const MAX_IMAGES'),
+  );
+  const fields = [...body.matchAll(/^\s{2}(\w+)\??:/gm)].map((m) => m[1]);
+  assert.ok(fields.length >= 6, 'the request fields could not be read');
+
+  const privacy = read('apps/junk/PRIVACY.md');
+  /* What each request field is declared as, by name. `mediaRefs`,
+     `workRequestId` and `linkToken` are not sent by this app at all. */
+  const declared: Record<string, string> = {
+    images: 'Photos or Videos',
+    notes: 'Other User Content',
+    scope: 'Other User Content',
+    zip: 'Coarse Location',
+    signedName: 'Name',
+    mediaRefs: '',
+    workRequestId: '',
+    linkToken: '',
+  };
+  for (const field of fields) {
+    assert.ok(field in declared,
+      `the request has a new field "${field}" — decide what it is and add it to PRIVACY.md and to this test`);
+    const type = declared[field];
+    if (type) assert.ok(privacy.includes(type), `PRIVACY.md never declares ${type} for ${field}`);
+  }
+});
+
+test('the declaration says no tracking, and the dependencies agree', () => {
+  const privacy = read('apps/junk/PRIVACY.md');
+  assert.match(privacy, /## Tracking: \*\*No\*\*/);
+  const deps = Object.keys(JSON.parse(read('apps/junk/package.json')).dependencies);
+  for (const dep of deps) {
+    assert.ok(!/analytics|segment|amplitude|firebase|facebook|appsflyer|adjust|sentry|mixpanel|branch/i.test(dep),
+      `${dep} would make "no tracking" untrue`);
+  }
+});
+
+test('the two real privacy controls are claimed only because they exist', () => {
+  /* EXIF off and a re-encode is why Precise Location can be answered No, and
+     the hashed counter is why no IP address is stored. Both are claims about
+     code, so both are checked against it. */
+  assert.match(photos, /exif: false/);
+  const anon = read('supabase/functions/server/anonPricer.ts');
+  assert.match(anon, /export function ipDayKey/);
+  assert.ok(!/\$\{ip\}|: *ip *,/.test(anon.slice(anon.indexOf('export function ipDayKey'))),
+    'the raw address is used in the stored key');
+});
+
+test('the account-deletion blocker is written down, not forgotten', () => {
+  /*
+   * Apple 5.1.1(v): an app that creates accounts must delete them from inside
+   * the app. The app has sign-up and the server has no such route, so this is
+   * a rejection waiting to happen. When the route is built, this test is what
+   * says the note can come out.
+   */
+  const privacy = read('apps/junk/PRIVACY.md');
+  assert.match(privacy, /5\.1\.1\(v\)/);
+  assert.match(privacy, /delete it from inside\s*\*\*?the app|delete it from inside the app/);
+});
+
 /* ── the EAS build, and what it is allowed to carry ──────────────────────── */
 
 test('every build profile has a server, and none of them has a secret', () => {
