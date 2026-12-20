@@ -10,7 +10,12 @@
     "android": "expo start --android",
     "typecheck": "tsc --noEmit",
     "fix": "expo install --fix",
-    "doctor": "npx expo-doctor"
+    "doctor": "npx expo-doctor",
+    "icons": "node scripts/make-icons.mjs",
+    "preflight": "node scripts/check-eas.mjs",
+    "build:preview": "npm run preflight && eas build --profile preview --platform ios",
+    "build:production": "npm run preflight && eas build --profile production --platform ios",
+    "submit": "eas submit --profile production --platform ios"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "~2.2.0",

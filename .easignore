@@ -1,0 +1,40 @@
+# WHAT EAS BUILD DOES *NOT* NEED TO CARRY.
+#
+# EAS CLI archives from the GIT REPOSITORY ROOT, not from `apps/junk` — it
+# makes a shallow clone of the repository and copies the working directory into
+# it. That is exactly what the phone app needs, because `packages/junk-api`
+# lives above the app and would be missing from an app-directory-only archive.
+# It also means the entire website goes up with it unless this file says
+# otherwise, and the website is by far the larger half.
+#
+# So this is a list of things no React Native build can use. It is deliberately
+# conservative: everything the app or Metro could plausibly reach is kept, and
+# a slow upload is a far better failure than a build that cannot resolve a file.
+#
+# When `.easignore` exists, EAS uses it INSTEAD of `.gitignore`, so the usual
+# suspects have to be repeated here.
+
+# The usual suspects, which .gitignore would otherwise have covered.
+# `.git/` is deliberately NOT listed: EAS CLI uses git itself to find the root
+# and to make its clone, and telling it to ignore git is interfering with the
+# mechanism rather than trimming the payload.
+node_modules/
+dist/
+build/
+.expo/
+*.log
+
+# Other sessions' working trees. These are whole copies of this repository.
+.claude/worktrees/
+
+# The website's build output and its server bundle
+supabase/functions/server-dist/
+coverage/
+
+# The test suite and its fixtures. The phone app's own checks run before a
+# build is started, not on the builder.
+tests/
+
+# Editor backups. Their filenames carry a commit subject in parentheses and
+# some are tens of kilobytes.
+*~*

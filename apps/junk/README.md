@@ -64,17 +64,55 @@ would put a ~1 GB install on the Vercel builder — which already runs out of
 memory on this app's sourcemaps — on the critical path of every website deploy.
 This app installs itself.
 
+## Building it — EAS
+
+Run `npm run preflight` first, always. It checks everything that is knowable on
+this machine and would otherwise fail ten minutes into a build on a server: a
+missing or wrongly-sized icon, an icon with an alpha channel, an `eas.json`
+profile with no server in it, a secret key where a publishable one belongs, a
+Metro config that cannot see the shared package, an `.easignore` that would
+leave that package behind. `npm run build:preview` runs it for you.
+
+```sh
+npm run preflight        # say what is missing, if anything
+npx eas login            # Eric's Expo account
+npx eas init             # writes the real extra.eas.projectId into app.json
+npm run build:preview    # an installable build, no store involved
+npm run build:production # the one that goes to App Store Connect
+npm run submit
+```
+
+### Where the build gets its files
+
+EAS archives from the **git repository root**, not from `apps/junk` — it makes
+a shallow clone of the repository and copies the working directory into it.
+That is exactly what this app needs, because `packages/junk-api` lives above it
+and would be missing from an app-directory-only archive.
+
+It also means the whole website goes up with every build unless told otherwise,
+so there is an `.easignore` at the repository root. Note that when `.easignore`
+exists EAS uses it **instead of** `.gitignore`, which is why the usual suspects
+are repeated in it. It is deliberately conservative — a slow upload is a much
+better failure than a build that cannot resolve a file — and `preflight`
+refuses an `.easignore` that would exclude `packages/`.
+
+### The two environment values in `eas.json`
+
+Filled in, for all three profiles, with the same **publishable** pair the
+website already ships in its own bundle (`src/app/utils/supabase/info.tsx`).
+They are not secrets: `EXPO_PUBLIC_*` is inlined into the bundle every phone
+gets, which is exactly why only publishable values may ever appear there.
+`preflight` fails if a `sb_secret_` or service-role key turns up in one, and a
+test pins the values against the website's copy so the two cannot drift apart.
+
 ## What is still missing before the App Store
 
-Not placeholders in the code — real work and real accounts, in order:
+Accounts and decisions rather than code:
 
-1. **`eas init`** — writes the real `extra.eas.projectId`, which currently reads
-   `SET-BY-EAS-INIT`.
-2. **The two env values in each EAS profile**, which are empty strings in
-   `eas.json` so that a build never silently ships pointing at nothing.
-3. **An Apple Developer Program account**, $99/year, in Eric's name. Nothing
+1. **An Expo account**, for `eas login` and `eas init`. Free.
+2. **An Apple Developer Program account**, $99/year, in Eric's name. Nothing
    reaches TestFlight or the store without it.
-4. **A privacy policy URL and the App Privacy answers.** The app collects
+3. **A privacy policy URL and the App Privacy answers.** The app collects
    photographs, an email address and a typed name; the photographs are sent to
    our server and to the model that reads them. That has to be declared
    accurately.

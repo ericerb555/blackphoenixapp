@@ -263,6 +263,82 @@ test('the icons are generated from the logo, not drawn by hand', () => {
   assert.match(read('apps/junk/README.md'), /node scripts\/make-icons\.mjs/);
 });
 
+/* ── the EAS build, and what it is allowed to carry ──────────────────────── */
+
+test('every build profile has a server, and none of them has a secret', () => {
+  /*
+   * An empty profile produces an app that starts, says "Not configured" and
+   * looks like a code fault. A secret one is worse: EXPO_PUBLIC_* is inlined
+   * into the bundle every phone gets, so a service-role key there is published.
+   */
+  const eas = JSON.parse(read('apps/junk/eas.json'));
+  const profiles = Object.entries<any>(eas.build);
+  assert.ok(profiles.length >= 3, 'a build profile disappeared');
+  for (const [name, profile] of profiles) {
+    assert.match(profile.env?.EXPO_PUBLIC_SUPABASE_URL ?? '', /^https:\/\/[a-z0-9]+\.supabase\.co$/,
+      `${name} has no server`);
+    assert.ok((profile.env?.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '').length > 100, `${name} has no key`);
+    assert.ok(!/sb_secret_|service_role/.test(JSON.stringify(profile.env)),
+      `${name} carries a secret key`);
+  }
+});
+
+test('the phone and the website point at the same project', () => {
+  /* eas.json cannot import a TypeScript file, so the pair is restated there —
+     and pinned here, because two copies that drift is how a build ships
+     pointing at a project nobody is using. */
+  const info = read('src/app/utils/supabase/info.tsx');
+  const ref = /projectId = "([a-z0-9]+)"/.exec(info)![1];
+  const key = /publicAnonKey = "([A-Za-z0-9_.-]+)"/.exec(info)![1];
+  const eas = JSON.parse(read('apps/junk/eas.json'));
+  for (const [name, profile] of Object.entries<any>(eas.build)) {
+    assert.equal(profile.env.EXPO_PUBLIC_SUPABASE_URL, `https://${ref}.supabase.co`, name);
+    assert.equal(profile.env.EXPO_PUBLIC_SUPABASE_ANON_KEY, key, name);
+  }
+});
+
+test('the archive keeps the shared package, which lives outside the app', () => {
+  /*
+   * EAS archives from the GIT ROOT rather than from apps/junk, which is what
+   * carries packages/ up with the app. An .easignore that excluded it would
+   * upload an app whose shared code is missing, and the failure would appear
+   * as a Metro resolution error on a server ten minutes later.
+   */
+  const rules = read('.easignore').split('\n')
+    .map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  assert.ok(!rules.some((r) => /^packages\/?$|^packages\/junk-api/.test(r)),
+    '.easignore excludes the shared package');
+  assert.ok(!rules.some((r) => /^apps\/?$|^apps\/junk/.test(r)),
+    '.easignore excludes the app itself');
+  /* When .easignore exists EAS uses it INSTEAD of .gitignore, so node_modules
+     has to be repeated or a gigabyte goes up with every build. */
+  assert.ok(rules.includes('node_modules/'), '.easignore does not exclude node_modules');
+});
+
+test('a build is checked before it is started, not after it fails', () => {
+  const pkg = JSON.parse(read('apps/junk/package.json'));
+  assert.equal(pkg.scripts.preflight, 'node scripts/check-eas.mjs');
+  for (const script of ['build:preview', 'build:production']) {
+    assert.match(pkg.scripts[script], /^npm run preflight && eas build/,
+      `${script} can start a build without the checks`);
+  }
+});
+
+test('the preflight refuses the things that actually fail a build', () => {
+  const check = read('apps/junk/scripts/check-eas.mjs');
+  for (const [what, needle] of [
+    ['an unrun eas init', /SET-BY-EAS-INIT/],
+    ['an icon with alpha', /has an alpha channel/],
+    ['a wrong icon size', /1024x1024/],
+    ['an empty profile', /the build ships an app with no server/],
+    ['a secret in a profile', /carries a SECRET key/],
+    ['a Metro config that cannot see the package', /extraNodeModules/],
+    ['an easignore that drops the package', /excludes packages\//],
+  ]) {
+    assert.match(check, needle as RegExp, `the preflight does not catch ${what}`);
+  }
+});
+
 /* ── signing in is never a gate ──────────────────────────────────────────── */
 
 test('the pricer is reachable without an account', () => {
