@@ -214,7 +214,14 @@ model call and the spend is recorded after it.
    verifies its signature, but the endpoint is **not registered in the Resend
    dashboard** — 79 send rows, 0 with a delivery result. Eric's action, one
    dashboard field.
-4. **`CompanyBrandingCenter` is imported and rendered nowhere.**
+4. **`CompanyBrandingCenter` is imported and rendered nowhere** — RESOLVED
+   2026-12-20, and not by mounting it. `SimpleCompanyManager` is already the
+   reachable editor for the same `company_logo_variants` key, and rewrites it
+   from the companies table on every load, so a second editor would have been
+   silently overwritten. The unused import is removed; see
+   `tasks/found-not-fixed.md`. The real problem it uncovered — the logo lives
+   in browser storage, so customers see none — is recorded there and is Eric's
+   call.
 5. **A 51 KB merge artifact is committed** as
    `EnterpriseBrandCreator.tsx~1b95ab06 (…)` with no plain file beside it — it
    may be the only copy of that work. Needs Eric's call.

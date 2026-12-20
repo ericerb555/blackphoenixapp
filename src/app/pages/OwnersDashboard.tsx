@@ -55,7 +55,23 @@ import InvestmentDetailsManager from '../components/InvestmentDetailsManager';
 import ServiceAreaSettings from '../components/ServiceAreaSettings';
 import DataBackupRestore from '../components/DataBackupRestore';
 import DatabaseMigrationTool from '../components/DatabaseMigrationTool';
-import CompanyBrandingCenter from '../components/CompanyBrandingCenter';
+/*
+ * `CompanyBrandingCenter` WAS IMPORTED HERE AND NEVER RENDERED.
+ *
+ * Removed 2026-12-20, and the import is worth a note because mounting it is
+ * the obvious fix and it is the wrong one. `SimpleCompanyManager`, on the
+ * Companies tab below, is already the editor for the same thing: both write
+ * `company_logo_variants`, the key `App.tsx` reads first for the header logo,
+ * and SimpleCompanyManager rewrites that key from the companies table every
+ * time this page loads — so a second editor's work would be overwritten by
+ * simply reopening the screen.
+ *
+ * An unused import is what made this look like a missing feature in the first
+ * place (`AUDIT.md` listed it as a placeholder), so it goes rather than staying
+ * as a breadcrumb. The breadcrumb is in `tasks/found-not-fixed.md`, with the
+ * real question underneath it: the logo lives in browser storage, so it is
+ * invisible to every customer and to every other device.
+ */
 import { CompanySwitcher } from '../components/CompanySwitcher';
 import PortalInviteEmailEditor from '../components/PortalInviteEmailEditor';
 import PricingAttentionBanner from '../components/PricingAttentionBanner';

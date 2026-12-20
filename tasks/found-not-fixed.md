@@ -3467,3 +3467,61 @@ those twelve paths and nothing else - they are hardcoded, and it reads nothing
 from the request. It needs one authenticated POST, which this session was not
 permitted to make. Once it has run, delete the function; if the files are to
 stay, delete the function anyway.
+
+## The site logo lives in one browser, and two screens fight over it — 2026-12-20
+
+Found while clearing `AUDIT.md`'s placeholder item *"`CompanyBrandingCenter` is
+imported and rendered nowhere"*. It was. Mounting it is the obvious fix and it
+is the wrong one — twice over.
+
+### What the chain is
+
+Four places decide which logo to show by reading `company_logo_variants` out of
+**browser localStorage**:
+
+- `App.tsx:192` and `App.tsx:1511` — the site header
+- `src/app/components/branding/CompanyHeader.tsx:16`
+- `src/app/components/portals/SubcontractorPortal.tsx:167`
+
+Two components write that key:
+
+- **`SimpleCompanyManager`** — mounted on the Owners Dashboard → Companies tab,
+  so reachable today. Writes it in three places (`:300`, `:693`, `:764`), one of
+  them on **every load**, derived from the companies table.
+- **`MultiLogoManager`** — reachable only through `CompanyBrandingCenter`, which
+  nothing rendered. Writes the same key (`:167`, `:184`, `:211`) from a
+  different server store, the branding profile via `BrandingService`.
+
+### Why the import was removed rather than the component mounted
+
+Mounting it would have put two editors on one tab writing one value, where
+simply reopening the Companies tab overwrites whatever the other just saved —
+because `SimpleCompanyManager` rebuilds the key from the companies table on
+load. That is a far worse bug than an unused import, and invisible.
+
+So: the unused import is gone (an unused import is what made this look like a
+missing feature), `CompanyBrandingCenter` and `MultiLogoManager` are left in
+place and unreferenced, and `tests/logoEditorIsReachable.test.ts` holds the
+state — one reachable editor, the duplicate unmounted, and both facts
+explained.
+
+**Deleting the two dead components is Eric's call.** They are real work, they
+are not reachable, and nothing imports them. If they go, `BrandingService`
+stays — `CompanyDocumentsManager`, `DataBackupRestore` and
+`DatabaseMigrationTool` all use it.
+
+### The real problem underneath, which is NOT fixed
+
+**The logo is in `localStorage`, so it is per-browser.** It is not on the
+server and it is not in the bundle. That means:
+
+- a customer opening the site sees **no logo at all**, because they have never
+  had the key written in their browser
+- Eric on a second device sees no logo until he opens the Companies tab there
+- the logo on a quote or contract PDF depends on whose browser rendered it
+  (`QuoteToContractEditor.tsx:679` reads `company_branding_profile` the same way)
+
+The fix is to serve the logo from the company record rather than from browser
+storage, and it touches the header, the portals and the documents — it changes
+what every customer sees, so it needs Eric's go-ahead on the approach before
+anybody starts. **Do not treat this entry as an instruction to begin.**
