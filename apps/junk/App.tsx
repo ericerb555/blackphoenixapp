@@ -47,7 +47,14 @@ import {
   currentSession, onSessionChange, followAppState, signIn, signUp, signOut,
   deletionPreview, deleteAccount, type DeletionPreview,
 } from './src/session';
+import { reportFailure, installAppReporting } from './src/report';
 import { theme, dollars, amount } from './src/theme';
+
+/*
+ * Installed at module load, before anything renders, so a crash during the
+ * first render is reported too. That is the one most worth having.
+ */
+installAppReporting();
 
 export default function App() {
   /*
@@ -133,8 +140,20 @@ function Pricer({ session }: { session: Session | null }) {
     } catch (err: any) {
       /* A refused permission is not a crash and is not our fault — say what to
          do about it in the words iOS uses for the setting. */
-      setProblem(err instanceof PermissionRefused ? err.message
+      const refused = err instanceof PermissionRefused;
+      setProblem(refused ? err.message
         : err?.message || 'That photograph could not be read on this phone.');
+
+      /* A refused permission is the user's choice and not worth a row. A photo
+         that would not convert is a defect and is. */
+      if (!refused) {
+        reportFailure({
+          kind: 'unhandled',
+          feature: 'junk-app camera',
+          message: String(err?.message || err),
+          detail: err?.stack ? String(err.stack) : null,
+        });
+      }
     }
   };
 
@@ -167,8 +186,25 @@ function Pricer({ session }: { session: Session | null }) {
       setEstimate(result);
     } catch (err: any) {
       /* The server's refusals are written for a customer to read. Show them. */
-      setProblem(err instanceof JunkPricerError ? err.message
+      const refusal = err instanceof JunkPricerError;
+      setProblem(refusal ? err.message
         : 'Could not reach us just now. Check your signal and try again.');
+
+      /*
+       * AND TELL US. This is the failure that matters most and the one that
+       * was invisible: until now a customer could press Price it, be refused,
+       * and nothing anywhere recorded that it had happened. The message is
+       * the server's own words where there are any, and the raw error where
+       * the request never arrived — which is the case worth knowing about.
+       */
+      reportFailure({
+        kind: refusal ? 'fetch' : 'unhandled',
+        feature: 'junk-app price',
+        message: refusal ? err.message : String(err?.message || err),
+        status: refusal ? err.status : undefined,
+        /* How many photographs, not the photographs. */
+        detail: `${shots.length} photo(s), signedIn=${Boolean(session)}`,
+      });
     } finally {
       setBusy(false);
     }

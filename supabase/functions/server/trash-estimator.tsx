@@ -904,7 +904,53 @@ trashEstimatorRouter.post("/read", async (c: any) => {
      *
      * The estimate is still recorded and still appears in the dashboard list,
      * so nothing is lost — it is just not worth a phone buzzing.
+     *
+     * ── EXCEPT WHEN IT COULD NOT BE PRICED — added 2026-12-20 ───────────────
+     *
+     * Eric, after the phone app's first real run: *"what can we do to make
+     * sure the app store app will always give a price and send it to me?"*
+     *
+     * The rule above still holds for an estimate that WORKED: somebody trying
+     * the tool is not news. But an estimate the reader could not price is the
+     * opposite of somebody trying the tool — it is a person who wanted a
+     * number, did the work of photographing their junk, and got nothing. They
+     * will not ask for a confirmation, because there is nothing to confirm,
+     * so the one notification Eric kept can never fire. That job leaves
+     * silently, and until now the only trace was a row nobody reads.
+     *
+     * So: silent when it priced, told when it did not. That is the narrowest
+     * change that answers the question without undoing the decision — the
+     * office still hears once per job, and now it also hears about the jobs
+     * that were about to be lost.
      */
+    const couldNotPrice = !(Number(estimate.cost?.high) > 0);
+    if (couldNotPrice) {
+      try {
+        notifyStaffInBackground("estimate", {
+          subject: "A customer's photographs could not be priced",
+          heading: "Somebody wanted a junk quote and the reader could not price it — worth a human look",
+          rows: [
+            ["Customer", email || "not signed in"],
+            ["Estimate", String(estimate.id || "—")],
+            ["Photographs", String(blocks.length)],
+            ["What was read", `${observations.items?.length || 0} item(s) identified`],
+            ["Needs a visit", estimate.needsSiteVisit
+              ? `yes — ${(estimate.siteVisitReasons || []).join("; ")}`
+              : "not flagged"],
+            ["Could not see", estimate.unseenCuYd ? `about ${estimate.unseenCuYd} cu yd` : "nothing flagged"],
+            ["They said", notes || scope || "—"],
+            ["ZIP", zip || "—"],
+          ],
+          smsRows: ["Customer", "Photographs", "ZIP"],
+          ctaLabel: "Open the estimate",
+          ctaPath: "/owners-dashboard",
+        });
+      } catch (err) {
+        /* A notification problem must never fail an estimate that otherwise
+           worked — the customer's answer matters more than our telling. */
+        console.log(`[trash-estimator] could not notify on an unpriced estimate: ${err}`);
+      }
+    }
     /*
      * STAFF GET THE WORKING, EVERYBODY ELSE GETS THE PRICE.
      *
